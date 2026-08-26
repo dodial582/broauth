@@ -1,0 +1,344 @@
+//! Real, database-backed integration tests for the account recovery
+//! secret (docs/NEXT_PHASE_PLAN.md Phase 2) against the actual `Router`,
+//! following the same real-HTTP-call, no-mocked-layer discipline every
+//! other test file in this crate already uses.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use broauth_opaque::{client_register_finish, client_register_start};
+// Rate-limit-free: the permanent-lock test in particular drives more than
+// `rate_limit::LOGIN_RATE_LIMIT` requests at the recovery endpoint on
+// purpose, to prove *account*-level permanent lock, not site-wide rate
+// limiting (see `tests/rate_limit_tests.rs` for that; the real,
+// rate-limited `router` is used only there).
+use broauth_server::routes::router_without_rate_limits as router;
+use broauth_server::state::AppState;
+use broauth_token::create_dpop_proof;
+use ed25519_dalek::SigningKey;
+use http_body_util::BodyExt;
+use rand_core::RngCore;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tower::ServiceExt;
+
+mod common;
+
+fn b64(bytes: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn random_signing_key() -> SigningKey {
+    let mut seed = [0u8; 32];
+    rand_core::OsRng.fill_bytes(&mut seed);
+    SigningKey::from_bytes(&seed)
+}
+
+async fn test_state(pool: PgPool) -> (AppState, common::SignerGuard) {
+    let (issuer, http_client, signers) = common::spawn_test_issuer().await;
+    (
+        AppState {
+            pool,
+            issuer: Arc::new(issuer),
+            issuer_url: "https://broauth.test".to_string(),
+            http_client,
+            at_rest_identity: Arc::new(age::x25519::Identity::generate()),
+            dpop_validity_seconds: 60,
+            dpop_prune_interval_seconds: 300,
+        },
+        signers,
+    )
+}
+
+async fn send(
+    app: &Router,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    dpop: Option<&str>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(path);
+    if let Some(proof) = dpop {
+        builder = builder.header("DPoP", proof);
+    }
+    let request = match body {
+        Some(json_body) => builder
+            .header("content-type", "application/json")
+            .body(Body::from(serde_json::to_vec(&json_body).unwrap()))
+            .unwrap(),
+        None => builder.body(Body::empty()).unwrap(),
+    };
+
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let json_body = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    (status, json_body)
+}
+
+/// Runs a full, honest registration and returns `(user_id, device signing
+/// key never used again - recovery always submits a fresh device_pk)`.
+async fn register_user(app: &Router, email: &str, password: &[u8]) -> String {
+    let mut rng = rand::rngs::OsRng;
+    let (msg1, client_state) = client_register_start(&mut rng, password).unwrap();
+    let (status, body) = send(
+        app,
+        "POST",
+        "/v1/auth/register/start",
+        Some(json!({ "email": email, "opaque_message1": b64(&msg1) })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "register/start: {body:?}");
+    let registration_id = body["registration_id"].as_str().unwrap().to_string();
+    let msg2 = URL_SAFE_NO_PAD
+        .decode(body["opaque_message2"].as_str().unwrap())
+        .unwrap();
+
+    let (msg3, _export_key) =
+        client_register_finish(&mut rng, client_state, password, &msg2).unwrap();
+    let device_pk = random_signing_key().verifying_key().to_bytes();
+
+    let (status, body) = send(
+        app,
+        "POST",
+        "/v1/auth/register/finish",
+        Some(json!({
+            "registration_id": registration_id,
+            "opaque_message3": b64(&msg3),
+            "device_pk": b64(&device_pk),
+            "claims": {"role": "user"},
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "register/finish: {body:?}");
+    body["user_id"].as_str().unwrap().to_string()
+}
+
+/// Logs in via OPAQUE and returns a fresh DPoP-authenticated `(session,
+/// dpop_key)` - needed to reach `POST /v1/auth/recovery/register`, which
+/// requires an existing authenticated session by design (see
+/// `routes::recovery::register`'s doc comment).
+async fn login_user(app: &Router, email: &str, password: &[u8]) -> SigningKey {
+    let mut rng = rand::rngs::OsRng;
+    let (msg1, client_state) = broauth_opaque::client_login_start(&mut rng, password).unwrap();
+    let (status, body) = send(
+        app,
+        "POST",
+        "/v1/auth/login/start",
+        Some(json!({ "email": email, "opaque_message1": b64(&msg1) })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "login/start: {body:?}");
+    let login_id = body["login_id"].as_str().unwrap().to_string();
+    let msg2 = URL_SAFE_NO_PAD
+        .decode(body["opaque_message2"].as_str().unwrap())
+        .unwrap();
+
+    let (msg3, _session_key, _export_key) =
+        broauth_opaque::client_login_finish(&mut rng, client_state, password, &msg2).unwrap();
+
+    let dpop_key = random_signing_key();
+    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/auth/login/finish");
+    let (status, body) = send(
+        app,
+        "POST",
+        "/v1/auth/login/finish",
+        Some(json!({ "login_id": login_id, "opaque_message3": b64(&msg3) })),
+        Some(&proof),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "login/finish: {body:?}");
+    dpop_key
+}
+
+/// Registers a recovery secret for an already-authenticated user and
+/// returns the plaintext secret - the one and only time it's ever visible,
+/// mirroring `routes::recovery::register`'s own doc comment.
+async fn register_recovery_secret(app: &Router, dpop_key: &SigningKey) -> String {
+    let proof = create_dpop_proof(dpop_key, "POST", "/v1/auth/recovery/register");
+    let (status, body) = send(
+        app,
+        "POST",
+        "/v1/auth/recovery/register",
+        None,
+        Some(&proof),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "recovery/register: {body:?}");
+    body["recovery_secret"].as_str().unwrap().to_string()
+}
+
+fn redeem_body(email: &str, recovery_secret: &str) -> Value {
+    let device_pk = random_signing_key().verifying_key().to_bytes();
+    json!({
+        "email": email,
+        "recovery_secret": recovery_secret,
+        "device_pk": b64(&device_pk),
+        "claims": {"role": "user"},
+    })
+}
+
+#[sqlx::test]
+async fn recovery_register_requires_authentication(pool: PgPool) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state);
+
+    let (status, _) = send(&app, "POST", "/v1/auth/recovery/register", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+
+#[sqlx::test]
+async fn recovery_redeem_succeeds_and_revokes_existing_sessions(pool: PgPool) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state);
+    let email = "recover-me@example.com";
+    let password = b"correct horse battery staple";
+
+    register_user(&app, email, password).await;
+    let dpop_key = login_user(&app, email, password).await;
+    let recovery_secret = register_recovery_secret(&app, &dpop_key).await;
+
+    // The pre-recovery session is genuinely active before redemption.
+    let me_proof = create_dpop_proof(&dpop_key, "GET", "/v1/me");
+    let (status, _) = send(&app, "GET", "/v1/me", None, Some(&me_proof)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/v1/auth/recovery/redeem",
+        Some(redeem_body(email, &recovery_secret)),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "recovery/redeem: {body:?}");
+    assert!(body["credential"]["issuer_signature"].is_array());
+    assert!(
+        !body["credential"]["issuer_signature"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // Recovery revokes every pre-existing session - the old DPoP key's
+    // session no longer authenticates anything, even with a fresh proof.
+    let me_proof_again = create_dpop_proof(&dpop_key, "GET", "/v1/me");
+    let (status, _) = send(&app, "GET", "/v1/me", None, Some(&me_proof_again)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+
+#[sqlx::test]
+async fn recovery_redeem_locks_permanently_after_max_failed_attempts(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state);
+    let email = "gets-locked@example.com";
+    let password = b"correct horse battery staple";
+
+    register_user(&app, email, password).await;
+    let dpop_key = login_user(&app, email, password).await;
+    let real_secret = register_recovery_secret(&app, &dpop_key).await;
+
+    // MAX_RECOVERY_ATTEMPTS is 5 (repository::recovery_secrets). The first
+    // 4 wrong attempts are ordinary, indistinguishable failures; the 5th
+    // is the one that crosses the threshold and must report the
+    // permanent, distinguishable lock instead.
+    for attempt in 1..=4 {
+        let (status, body) = send(
+            &app,
+            "POST",
+            "/v1/auth/recovery/redeem",
+            Some(redeem_body(email, "definitely-the-wrong-secret")),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "attempt {attempt}: {body:?}"
+        );
+        assert_eq!(body["error_code"], "recovery_invalid", "attempt {attempt}");
+    }
+
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/v1/auth/recovery/redeem",
+        Some(redeem_body(email, "definitely-the-wrong-secret")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "5th attempt: {body:?}");
+    assert_eq!(body["error_code"], "recovery_locked");
+
+    // Honest, permanent loss: even the *correct* secret is rejected once
+    // locked - this is not a quota that resets, it is dead.
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/v1/auth/recovery/redeem",
+        Some(redeem_body(email, &real_secret)),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "correct secret after lock: {body:?}"
+    );
+    assert_eq!(body["error_code"], "recovery_locked");
+    Ok(())
+}
+
+#[sqlx::test]
+async fn recovery_redeem_indistinguishable_for_every_non_success_case(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state);
+    let email = "has-no-recovery-secret@example.com";
+    let password = b"correct horse battery staple";
+    register_user(&app, email, password).await;
+
+    // Case 1: no account exists at all for this email.
+    let (status_a, body_a) = send(
+        &app,
+        "POST",
+        "/v1/auth/recovery/redeem",
+        Some(redeem_body("nobody-here@example.com", "whatever")),
+        None,
+    )
+    .await;
+
+    // Case 2: the account exists but never registered a recovery secret.
+    let (status_b, body_b) = send(
+        &app,
+        "POST",
+        "/v1/auth/recovery/redeem",
+        Some(redeem_body(email, "whatever")),
+        None,
+    )
+    .await;
+
+    assert_eq!(status_a, StatusCode::UNAUTHORIZED);
+    assert_eq!(status_a, status_b);
+    assert_eq!(body_a["error_code"], "recovery_invalid");
+    assert_eq!(body_a["error_code"], body_b["error_code"]);
+    assert_eq!(body_a["message"], body_b["message"]);
+    Ok(())
+}

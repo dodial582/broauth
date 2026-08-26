@@ -1,0 +1,62 @@
+[package]
+name = "broauth-server"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+axum = "0.8.9"
+axum-extra = { version = "0.12.6", features = ["cookie"] }
+base64 = "0.23.1"
+chrono = { version = "0.4.45", features = ["serde"] }
+ed25519-dalek.workspace = true
+rand = { version = "0.8", features = ["getrandom"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+sha2 = "0.11.0"
+sqlx = { version = "0.9.0", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls", "macros", "uuid", "chrono", "json", "migrate"] }
+thiserror = "2.0.20"
+tokio = { version = "1.53.1", features = ["full"] }
+uuid = { version = "1.25.0", features = ["v4", "serde"] }
+broauth-frost = { version = "0.1.0", path = "../broauth-frost" }
+broauth-opaque = { version = "0.1.0", path = "../broauth-opaque" }
+broauth-signing-input = { version = "0.1.0", path = "../broauth-signing-input" }
+broauth-token = { version = "0.1.0", path = "../broauth-token" }
+url = "2.5.8"
+subtle = "2.6.1"
+time = "0.3.55"
+tower-http = { version = "0.7.0", features = ["fs"] }
+reqwest = { version = "0.13.4", default-features = false, features = ["json", "rustls"] }
+age = { version = "0.12.1", default-features = false }
+totp-rs = { version = "6.0.0", default-features = false, features = ["otpauth", "std"] }
+# `prune::spawn_dpop_jti_prune_task`'s run/error logging. Already present in
+# Cargo.lock as a transitive dependency of axum/tokio/sqlx before this - not
+# new dependency-tree weight, just the first place this crate uses it
+# directly rather than only linking against it through another crate's API.
+tracing = "0.1.44"
+# Without an installed subscriber, `tracing` events are real no-ops -
+# nothing prints anywhere, ever. `main.rs` installs a minimal one so the
+# prune task's debug/info logging is actually visible, not just structurally
+# emitted.
+tracing-subscriber = { version = "0.3.20", features = ["env-filter"] }
+prometheus = { version = "0.14.0", default-features = false }
+aws-lc-rs = { version = "1.18.0", features = ["ring-io"] }
+
+[dev-dependencies]
+broauth-signer = { version = "0.1.0", path = "../broauth-signer" }
+http-body-util = "0.1.3"
+# Rate limiting itself is now Postgres-backed middleware (`rate_limit.rs`,
+# docs/DESIGN_DELTA.md), not a `tower` layer stack - `tower` is a
+# dev-dependency only, for `ServiceExt::oneshot` in the integration tests.
+tower = { version = "0.5.2", features = ["util"] }
+# Separate from the workspace's `rand = "0.8"`: ed25519-dalek 3.0.0 wants a
+# newer rand_core than opaque-ke/frost-ed25519 do (the same version split
+# broauth-cli already carries as `rand`/`rand_core` - see its Cargo.toml).
+# Used here only to fill a random 32-byte seed for `SigningKey::from_bytes`,
+# not to call the newer `rand::rng()` free function directly, so one old
+# rand_core is all these tests need.
+rand_core = { version = "0.6", features = ["getrandom"] }
+
+[lints]
+workspace = true

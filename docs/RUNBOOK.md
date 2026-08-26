@@ -1,0 +1,76 @@
+# Runbook — `/health`, `/metrics`, and the manual test suites
+
+What an on-call operator needs when `/health` goes red, an alert fires off
+`/metrics`, or a real-signer-topology incident needs one of this project's
+`#[ignore]`d manual test suites run by hand. Every claim below is sourced
+from the actual handler code (`crates/broauth-server/src/routes/observability.rs`,
+`crates/broauth-server/src/metrics.rs`) or the actual test files it names,
+not assumed.
+
+## `GET /health`
+
+Unauthenticated, outside all three rate-limit tiers (`docs/DEPLOYMENT.md`
+§4's old "no health endpoint exists" gap - closed as of release blocker
+B2; this document supersedes that section of `DEPLOYMENT.md`, which should
+be read as historical). Returns:
+
+- **`200 {"status":"healthy"}`** - Postgres answered `SELECT 1`, every
+  currently-configured signer answered an HTTP request within 2 seconds,
+  and enough signers are configured to ever reach `min_signers` again.
+- **`503 {"status":"unhealthy","reason":"..."}`** - one or more of the
+  above failed. `reason` joins every failure with `"; "` - never a single
+  generic message. Possible components, and what to do about each:
+
+| Reason text contains | What it means | Operator action |
+|---|---|---|
+| `database unreachable: ...` | The real query `SELECT 1` against `AppState.pool` failed - Postgres is down, network-partitioned from this coordinator, or the connection pool is exhausted. | Check Postgres is up and reachable (`pg_isready -h <host> -p <port>`). Check `DATABASE_URL`'s role hasn't been revoked/expired. If the DB is healthy but this still fires intermittently, check pool exhaustion (connection count vs. `PgPoolOptions` max). |
+| `DKG/FROST setup incomplete: N of M required signers configured` | `secrets/signers.json` currently lists fewer signers than `issuer.min_signers` needs - an operator edited it down (or restored a partial file) without re-running `dkg-setup`. | Restore the full, correct `signers.json` this coordinator was actually provisioned with, or run a new DKG ceremony (`docs/DEPLOYMENT.md` §3 step 5) if this is a genuine, deliberate topology change - understand that re-running `dkg-setup` invalidates every credential issued under the old group key. |
+| `signer N (http://host:port) unreachable` | A plain `GET` to that signer's `base_url` didn't complete within 2 seconds - connection refused, timeout, or DNS failure. Does **not** mean a signing ceremony against it has actually been attempted; this is a liveness ping, not a ceremony probe. | Check that signer process is actually running and reachable from the coordinator's network path. If it's down and it's inside the *active* `min_signers`-sized prefix of `signers.json` (`docs/DEPLOYMENT.md` §5), every credential/token issuance is failing right now, not just this health check - this is the higher-priority signal. If it's a spare signer outside the active prefix, issuance is currently unaffected, but you have zero redundancy left if another active signer also goes down. |
+| `a signer health check task panicked` | The `tokio::spawn`ed check for one signer panicked rather than returning a result - not a normal failure mode. | Treat as a bug, not an operational event. Check `broauth-server`'s own logs around the panic; file it, don't just retry. |
+
+**A `200` does not prove a signing ceremony would succeed right now** -
+`/health` only pings each signer's base URL with a plain `GET` (deliberately,
+so it never mints and abandons real single-use FROST nonces). The only
+proof of that is a real register→login→verify cycle
+(`docs/DEPLOYMENT.md` §4, §7 item 7) - this remains true after B2.
+
+## `GET /metrics`
+
+Prometheus text exposition format (`prometheus::TextEncoder`), gathered
+live from the real, process-wide `metrics::REGISTRY` on every scrape.
+**Important scrape-order caveat**: `IntCounterVec`/`Histogram`/`IntCounter`
+statics only appear in this output once actually incremented/observed at
+least once in this process's lifetime (Rust `LazyLock` registers a metric
+the first time it's dereferenced, not at process start) - a freshly booted
+coordinator that hasn't yet processed a login, a DPoP proof, a rate-limit
+rejection, or a credential/token issuance will legitimately be missing
+those families from `/metrics` until the first real occurrence of each.
+`active_sessions_total` is the one exception - `metrics_handler` sets it
+directly on every scrape, so it always appears.
+
+| Metric | Type | What fires it | What resolves it |
+|---|---|---|---|
+| `auth_attempts_total{result="success"\|"failure"}` | Counter, labeled | Incremented once per `POST /v1/auth/login/finish` call, regardless of which internal check (OPAQUE, account lock, TOTP) produced the outcome. | Not itself actionable - a rising `failure` rate is a **leading indicator**, not an incident on its own. Alert on a sustained spike in the `failure`/`success` ratio (credential-stuffing, a broken client release, or an outage making every login fail the same way) - correlate with `rate_limit_rejected_total{tier="login"}` and application logs before paging anyone. |
+| `dpop_replay_rejected_total` | Counter | Incremented only in `dpop::verify_fresh_dpop_proof` when a proof's `jti` had already been seen (a genuine replay) - not for a malformed proof, wrong `htm`/`htu`, or stale `iat`, which reject the same way but aren't counted here. | A nonzero, rising rate is a real signal of either a client bug (retrying a request with the exact same DPoP proof instead of minting a fresh one) or an active replay attempt. Check which accounts/IPs are producing it (application logs, not this counter alone) before deciding which. |
+| `signer_latency_seconds` | Histogram | Observed once per `credential::frost_sign` call (both credential issuance and ID-token signing share this one instrumentation point), on **both** success and failure - a down signer still burns wall-clock time before the call errors out. | Alert on p99 latency exceeding your signers' expected same-host/private-network round-trip by a wide margin (per `docs/OPERATIONS.md`, single-digit milliseconds is the expectation) - a rising tail is the earliest signal of a slow or intermittently-unreachable signer, usually before `/health` itself goes red. |
+| `rate_limit_rejected_total{tier="login"\|"admin"\|"default"}` | Counter, labeled | Incremented in `rate_limit::enforce`, the single choke point all three tiers' middleware share, whenever a request is rejected as over budget. | A sustained nonzero rate on `login` may mean real credential-stuffing traffic (correlate with `auth_attempts_total{result="failure"}`) or a legitimate client retrying too aggressively - check source IP/account distribution before assuming attack. A spike on `admin` warrants immediate attention - this tier should see near-zero legitimate traffic. |
+| `active_sessions_total` | Gauge | Set directly from a live `SELECT count(*) FROM sessions WHERE revoked_at IS NULL AND expires_at > now()` on every `/metrics` scrape - always present, always current as of scrape time. | Not an alerting signal by itself - a capacity/trend metric. A sudden drop to near-zero across a fleet is worth investigating (mass session revocation, an incident, or a bug in the revocation path over-firing) more than any single absolute value. |
+
+## Manual (`#[ignore]`d) test suites
+
+These are excluded from routine `cargo test --workspace` because they spawn
+real subprocesses, bind real ports, or require `DATABASE_URL` set outside
+the sandboxed per-test transaction `#[sqlx::test]` otherwise provides. Run
+them by hand when investigating a real signer-topology or DKG incident, or
+before a release, not as part of normal CI.
+
+| Test file | What it proves | How to run |
+|---|---|---|
+| `crates/broauth-server/tests/e2e_real_processes.rs` | A full DKG ceremony + credential issuance against `broauth-signer`, `dkg-setup`, and `broauth-server` as genuinely separate **OS processes** (not just separate Tokio tasks in the test binary), independently verified against the real DKG group key. | `DATABASE_URL=postgres://... cargo test -p broauth-server --test e2e_real_processes -- --ignored --test-threads=1` |
+| `crates/broauth-server/tests/byzantine_signer_tests.rs` | A malicious signer stand-in (wrong key material, post-DKG) is rejected by `broauth_frost::aggregate` with a named culprit identifier, not silently accepted; a second test confirms outright-malformed share bytes are rejected too. | `cargo test -p broauth-server --test byzantine_signer_tests -- --ignored --test-threads=1` |
+| `crates/broauth-server/tests/failure_tests.rs` (release blocker B3) | Test A: a DB fault injected mid-recovery leaves the recovery secret unconsumed and no partial session behind. Test B: TOTP survives being cleared by a recovery redemption - old codes are rejected, re-enrollment works. Test C: a 2-of-3 signing ceremony completes when one signer goes unreachable *after* DKG, using genuinely separate signer processes. | `cargo test -p broauth-server --test failure_tests -- --ignored --test-threads=1` |
+
+**Why `--test-threads=1` for the process-spawning ones**: several bind
+real TCP ports (signer HTTP servers); running them concurrently in the
+same invocation risks port collisions that have nothing to do with the
+property under test.

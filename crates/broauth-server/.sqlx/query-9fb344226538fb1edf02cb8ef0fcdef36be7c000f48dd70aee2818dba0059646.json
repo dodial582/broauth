@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE recovery_secrets SET failed_attempts = 0, updated_at = now()\n               WHERE user_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9fb344226538fb1edf02cb8ef0fcdef36be7c000f48dd70aee2818dba0059646"
+}

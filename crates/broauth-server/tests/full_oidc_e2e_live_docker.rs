@@ -1,0 +1,401 @@
+//! Release-gate re-verification, P3: full OIDC E2E against the REAL,
+//! currently-running Docker deployment at `http://localhost:8080` - not
+//! just the WASM browser login (which only proves the OPAQUE exchange
+//! itself, not the OAuth2/OIDC protocol machinery around it). Drives the
+//! complete, real relying-party flow: dynamic client registration ->
+//! `/authorize` (redirected to login, no session yet) -> real OPAQUE
+//! login -> `/authorize/complete` (sets the browser-session cookie) ->
+//! `/authorize` again (now redirects to the RP with a real code) ->
+//! `/token` (PKCE-verified, DPoP-bound) -> independently verify the
+//! `id_token`'s signature against the live `/.well-known/jwks.json` ->
+//! `/userinfo` -> confirm `sub` agrees between the two.
+//!
+//! Requires a live `docker compose up --wait` broauth-server at
+//! `http://localhost:8080`, same as `dpop_negative_matrix_live_docker.rs`.
+//! Run explicitly:
+//! `cargo test --test full_oidc_e2e_live_docker -- --ignored --nocapture`.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use broauth_opaque::{
+    client_login_finish, client_login_start, client_register_finish, client_register_start,
+};
+use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
+use rand_core::RngCore;
+use sha2::{Digest, Sha256};
+
+const BASE: &str = "http://localhost:8080";
+
+fn b64(bytes: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn random_key() -> SigningKey {
+    let mut seed = [0u8; 32];
+    rand_core::OsRng.fill_bytes(&mut seed);
+    SigningKey::from_bytes(&seed)
+}
+
+fn random_jti() -> String {
+    let mut bytes = [0u8; 16];
+    rand_core::OsRng.fill_bytes(&mut bytes);
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+fn build_proof(key: &SigningKey, htm: &str, htu: &str) -> String {
+    let x = b64(key.verifying_key().as_bytes());
+    let header = serde_json::json!({
+        "alg": "EdDSA", "typ": "dpop+jwt",
+        "jwk": {"kty": "OKP", "crv": "Ed25519", "x": x},
+    });
+    let payload = serde_json::json!({"htm": htm, "htu": htu, "iat": now(), "jti": random_jti()});
+    let header_b64 = b64(&serde_json::to_vec(&header).unwrap());
+    let payload_b64 = b64(&serde_json::to_vec(&payload).unwrap());
+    let signature = key.sign(format!("{header_b64}.{payload_b64}").as_bytes());
+    format!("{header_b64}.{payload_b64}.{}", b64(&signature.to_bytes()))
+}
+
+fn random_suffix() -> String {
+    let mut bytes = [0u8; 8];
+    rand_core::OsRng.fill_bytes(&mut bytes);
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[tokio::test]
+#[ignore = "requires a live `docker compose up` broauth-server at localhost:8080"]
+async fn full_oidc_authorize_to_userinfo_flow_against_live_docker_server() {
+    let client = reqwest::Client::new();
+    // Randomized per run: `redirect_uri` has a real, database-enforced
+    // uniqueness constraint across all registered clients (DESIGN_DELTA
+    // item 50) - a fixed value would collide with whatever this same test
+    // registered on its last run, which is the real constraint working
+    // correctly, not a bug to route around with a fixed value.
+    let redirect_uri = format!("http://localhost:9999/callback-{}", random_suffix());
+    let redirect_uri = redirect_uri.as_str();
+
+    // Step 1: real Dynamic Client Registration (RFC 7591), public client.
+    let register_response = client
+        .post(format!("{BASE}/v1/oidc/register"))
+        .json(&serde_json::json!({
+            "redirect_uris": [redirect_uri],
+            "client_name": "p3-e2e-test-client",
+        }))
+        .send()
+        .await
+        .unwrap();
+    let register_status = register_response.status();
+    let register_body = register_response.text().await.unwrap();
+    println!("Step 1 register status={register_status} body={register_body}");
+    let register: serde_json::Value = serde_json::from_str(&register_body).unwrap();
+    let client_id = register["client_id"]
+        .as_str()
+        .expect("client_id")
+        .to_string();
+    println!("Step 1 client registration: client_id={client_id}");
+
+    // PKCE S256.
+    let code_verifier = random_suffix() + &random_suffix() + &random_suffix() + &random_suffix();
+    let code_challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(code_verifier.as_bytes()));
+    let state_param = "p3-state-xyz";
+
+    let authorize_query = format!(
+        "response_type=code&client_id={client_id}&redirect_uri={}&scope=openid&state={state_param}\
+         &code_challenge={code_challenge}&code_challenge_method=S256",
+        urlencoding_encode(redirect_uri)
+    );
+
+    // Step 2: GET /authorize with no session - real relying-party navigation.
+    let no_redirect = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let first_authorize = no_redirect
+        .get(format!("{BASE}/v1/oidc/authorize?{authorize_query}"))
+        .send()
+        .await
+        .unwrap();
+    let status = first_authorize.status();
+    let location = first_authorize
+        .headers()
+        .get("location")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    println!("Step 2 authorize (no session): {status} -> {location}");
+    assert!(status.is_redirection(), "expected a redirect, got {status}");
+    assert!(
+        location.starts_with("/v1/oidc/login?"),
+        "no browser session yet must redirect to the login page: {location}"
+    );
+
+    // Step 3: real OPAQUE registration + login (the actual account this
+    // flow authenticates as).
+    let email = format!("p3-e2e-{}@broauth.local", random_suffix());
+    let password = b"a-fine-real-password-9!";
+    let mut rng = rand::rngs::OsRng;
+
+    let (msg1, client_state) = client_register_start(&mut rng, password).unwrap();
+    let start: serde_json::Value = client
+        .post(format!("{BASE}/v1/auth/register/start"))
+        .json(&serde_json::json!({ "email": email, "opaque_message1": b64(&msg1) }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let registration_id = start["registration_id"].as_str().unwrap();
+    let msg2 = URL_SAFE_NO_PAD
+        .decode(start["opaque_message2"].as_str().unwrap())
+        .unwrap();
+    let (msg3, _export_key) =
+        client_register_finish(&mut rng, client_state, password, &msg2).unwrap();
+    let mut device_pk_seed = [0u8; 32];
+    rand_core::OsRng.fill_bytes(&mut device_pk_seed);
+    let device_pk = SigningKey::from_bytes(&device_pk_seed)
+        .verifying_key()
+        .to_bytes();
+    let register_finish = client
+        .post(format!("{BASE}/v1/auth/register/finish"))
+        .json(&serde_json::json!({
+            "registration_id": registration_id,
+            "opaque_message3": b64(&msg3),
+            "device_pk": b64(&device_pk),
+            "claims": {},
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(register_finish.status(), reqwest::StatusCode::CREATED);
+    let expected_user_id = register_finish.json::<serde_json::Value>().await.unwrap()["user_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    println!("Step 3 real account registered: user_id={expected_user_id}");
+
+    let (login_msg1, login_state) = client_login_start(&mut rng, password).unwrap();
+    let login_start: serde_json::Value = client
+        .post(format!("{BASE}/v1/auth/login/start"))
+        .json(&serde_json::json!({ "email": email, "opaque_message1": b64(&login_msg1) }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let login_id = login_start["login_id"].as_str().unwrap();
+    let login_msg2 = URL_SAFE_NO_PAD
+        .decode(login_start["opaque_message2"].as_str().unwrap())
+        .unwrap();
+    let (login_msg3, _session_key, _export_key) =
+        client_login_finish(&mut rng, login_state, password, &login_msg2).unwrap();
+
+    let login_dpop_key = random_key();
+    let login_proof = build_proof(&login_dpop_key, "POST", "/v1/auth/login/finish");
+    let login_finish = client
+        .post(format!("{BASE}/v1/auth/login/finish"))
+        .header("DPoP", login_proof)
+        .json(&serde_json::json!({ "login_id": login_id, "opaque_message3": b64(&login_msg3) }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(login_finish.status(), reqwest::StatusCode::OK);
+    println!("Step 3 real login completed");
+
+    // Step 4: POST /authorize/complete - the login page's own fetch() call,
+    // DPoP-authenticated with the just-established session's key, carrying
+    // the original authorize params so it can hand back the exact same
+    // request context.
+    let complete_proof = build_proof(&login_dpop_key, "POST", "/v1/oidc/authorize/complete");
+    let complete = no_redirect
+        .post(format!(
+            "{BASE}/v1/oidc/authorize/complete?{authorize_query}"
+        ))
+        .header("DPoP", complete_proof)
+        .send()
+        .await
+        .unwrap();
+    let complete_status = complete.status();
+    let complete_headers = complete.headers().clone();
+    let complete_body = complete.text().await.unwrap();
+    println!("Step 4 authorize/complete status={complete_status} body={complete_body}");
+    let set_cookie = complete_headers
+        .get("set-cookie")
+        .and_then(|v| v.to_str().ok())
+        .expect("authorize/complete must set the browser_sessions cookie")
+        .to_string();
+    let cookie_pair = set_cookie.split(';').next().unwrap().to_string();
+    println!("Step 4 authorize/complete: {complete_status}, cookie={cookie_pair}");
+    assert!(
+        complete_status.is_redirection(),
+        "authorize/complete must redirect: {complete_status}"
+    );
+
+    // Step 5: GET /authorize again, now with the real session cookie -
+    // must redirect to the relying party with a real authorization code.
+    let second_authorize = no_redirect
+        .get(format!("{BASE}/v1/oidc/authorize?{authorize_query}"))
+        .header("Cookie", &cookie_pair)
+        .send()
+        .await
+        .unwrap();
+    let second_status = second_authorize.status();
+    let rp_location = second_authorize
+        .headers()
+        .get("location")
+        .and_then(|v| v.to_str().ok())
+        .expect("authorize with a real session must redirect to the relying party")
+        .to_string();
+    println!("Step 5 authorize (with session): {second_status} -> {rp_location}");
+    assert!(
+        rp_location.starts_with(redirect_uri),
+        "must redirect back to this client's own redirect_uri: {rp_location}"
+    );
+    let code = url::Url::parse(&rp_location)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .map(|(_, v)| v.to_string())
+        .expect("redirect must carry a real authorization code");
+    let returned_state = url::Url::parse(&rp_location)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .map(|(_, v)| v.to_string());
+    assert_eq!(
+        returned_state.as_deref(),
+        Some(state_param),
+        "state must round-trip unchanged"
+    );
+    println!("Step 5 real authorization code captured");
+
+    // Step 6: POST /token - PKCE-verified, DPoP-bound (a fresh key, per
+    // docs/DESIGN_DELTA.md item 34 - the token-request key need not match
+    // the login-step key).
+    let token_dpop_key = random_key();
+    let token_proof = build_proof(&token_dpop_key, "POST", "/v1/oidc/token");
+    let form_body = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("grant_type", "authorization_code")
+        .append_pair("code", &code)
+        .append_pair("redirect_uri", redirect_uri)
+        .append_pair("client_id", &client_id)
+        .append_pair("code_verifier", &code_verifier)
+        .finish();
+    let token_response: serde_json::Value = client
+        .post(format!("{BASE}/v1/oidc/token"))
+        .header("DPoP", token_proof)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(form_body)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    println!(
+        "Step 6 /token response: token_type={:?} expires_in={:?}",
+        token_response["token_type"], token_response["expires_in"]
+    );
+    let id_token = token_response["id_token"]
+        .as_str()
+        .expect("id_token present")
+        .to_string();
+    let access_token = token_response["access_token"]
+        .as_str()
+        .expect("access_token present")
+        .to_string();
+    assert_eq!(token_response["token_type"], "DPoP");
+
+    // Step 7: independently verify the id_token's signature against the
+    // LIVE /.well-known/jwks.json - not trusted blindly.
+    let jwks: serde_json::Value = client
+        .get(format!("{BASE}/.well-known/jwks.json"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let key = jwks["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["kty"] == "OKP" && k["crv"] == "Ed25519")
+        .expect("an EdDSA/OKP key must be published");
+    let pubkey_bytes: [u8; 32] = URL_SAFE_NO_PAD
+        .decode(key["x"].as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let verifying_key = VerifyingKey::from_bytes(&pubkey_bytes).unwrap();
+
+    let mut segments = id_token.split('.');
+    let header_b64 = segments.next().unwrap();
+    let payload_b64 = segments.next().unwrap();
+    let sig_b64 = segments.next().unwrap();
+    let signing_input = format!("{header_b64}.{payload_b64}");
+    let sig_bytes: [u8; 64] = URL_SAFE_NO_PAD.decode(sig_b64).unwrap().try_into().unwrap();
+    let signature = ed25519_dalek::Signature::from_bytes(&sig_bytes);
+    verifying_key
+        .verify_strict(signing_input.as_bytes(), &signature)
+        .expect("id_token signature must verify against the live JWKS key - this is the actual FROST-signed token, not a mock");
+    println!("Step 7 id_token signature independently VERIFIED against live JWKS");
+
+    let claims: serde_json::Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload_b64).unwrap()).unwrap();
+    assert_eq!(
+        claims["sub"], expected_user_id,
+        "id_token sub must match the account that logged in"
+    );
+    assert_eq!(
+        claims["aud"], client_id,
+        "id_token aud must match the requesting client"
+    );
+    println!(
+        "Step 7 id_token claims: sub={} aud={} exp={}",
+        claims["sub"], claims["aud"], claims["exp"]
+    );
+
+    // Step 8: GET /userinfo with the access token's DPoP binding (same key
+    // used at /token, since that request created the session jkt is bound
+    // to).
+    let userinfo_proof = build_proof(&token_dpop_key, "GET", "/v1/oidc/userinfo");
+    let userinfo: serde_json::Value = client
+        .get(format!("{BASE}/v1/oidc/userinfo"))
+        .header("DPoP", userinfo_proof)
+        .header("Authorization", format!("DPoP {access_token}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    println!("Step 8 /userinfo: {userinfo}");
+    assert_eq!(
+        userinfo["sub"], claims["sub"],
+        "id_token sub and userinfo sub must agree - both describe the same authenticated user"
+    );
+
+    println!("\n=== FULL OIDC E2E: all 8 steps completed against the live Docker server ===");
+}
+
+/// Minimal percent-encoding for the one query value that needs it
+/// (`redirect_uri` itself, embedded inside another query string) - avoids
+/// pulling in a whole crate for one `://` and a few slashes.
+fn urlencoding_encode(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            ':' => "%3A".to_string(),
+            '/' => "%2F".to_string(),
+            other => other.to_string(),
+        })
+        .collect()
+}

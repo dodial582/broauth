@@ -1,0 +1,28 @@
+[package]
+name = "broauth-frost-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+# See crates/broauth-token/fuzz/Cargo.toml for why this empty [workspace]
+# table is required, not cosmetic: `cargo fuzz init` run inside a member of
+# the root `broauth` workspace resolves "the crate being fuzzed" to the
+# first member listed in the root Cargo.toml (`broauth-cli`), not the crate
+# it was actually run in - confirmed a fourth time here.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.broauth-frost]
+path = ".."
+
+[[bin]]
+name = "frost_wire_formats"
+path = "fuzz_targets/frost_wire_formats.rs"
+test = false
+doc = false
+bench = false

@@ -1,0 +1,77 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE recovery_secrets\n               SET failed_attempts = failed_attempts + 1,\n                   permanently_locked = (failed_attempts + 1 >= $2),\n                   updated_at = now()\n               WHERE user_id = $1 AND permanently_locked = FALSE\n               RETURNING id, user_id, secret_hash, failed_attempts, permanently_locked",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "recovery_secrets",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "recovery_secrets",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "secret_hash",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "recovery_secrets",
+            "name": "secret_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "failed_attempts",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "recovery_secrets",
+            "name": "failed_attempts"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "permanently_locked",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "recovery_secrets",
+            "name": "permanently_locked"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "3a95c9e477eabd3e19dcf303171e34747450e8818482debda75e8e4e628f7772"
+}

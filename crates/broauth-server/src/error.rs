@@ -1,0 +1,256 @@
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use serde::Serialize;
+use thiserror::Error;
+
+/// One top-level error type for every handler, matching the format
+/// docs/API_DESIGN.md specifies: `{ "error_code": "...", "message": "..." }`.
+///
+/// The `AuthenticationFailed` variant is the one carrying real security
+/// weight: docs/PROTOCOL_SPEC.md's error protocol and this task's own
+/// requirement both call for wrong-email and wrong-password to be completely
+/// indistinguishable - same error_code, same message, same HTTP status, same
+/// code path (see `routes::login` - both cases run through the identical
+/// OPAQUE call with `Option<OpaqueRecord>` rather than branching before it).
+/// There is deliberately only one variant for this, not a `WrongEmail` and a
+/// `WrongPassword` that just happen to render the same - a second variant
+/// would be a standing invitation for a future change to accidentally handle
+/// them differently.
+#[derive(Debug, Error)]
+pub enum ServerError {
+    #[error("authentication or registration failed")]
+    AuthenticationFailed,
+
+    #[error("malformed request")]
+    MalformedRequest,
+
+    /// Closes the coordinator-authorization-invariant gap
+    /// docs/AUDIT_NOTES.md's "what an auditor should look at first" section
+    /// names in the abstract: `admin_id` and `jkt` (unconditionally) and
+    /// `role` set to exactly `"admin"` are the `claims` values
+    /// `admin::AdminSession` trusts to grant admin authority, and
+    /// `issue_credential`/`issue_credential_with_lifetime` sign whatever
+    /// `claims` they are handed through a real FROST ceremony with no way
+    /// to tell "issued by `bin/admin-setup.rs`" apart from "issued by the
+    /// public, unauthenticated `register/finish`/`recovery/redeem`
+    /// endpoints." Before this variant existed, a self-registered account
+    /// (or anyone who obtained a recovery secret) could request
+    /// `claims: {"role": "admin", ...}` and receive a genuinely, correctly
+    /// FROST-signed admin credential back - a complete authentication
+    /// bypass of the entire admin surface. Ordinary, non-admin `role`
+    /// values (every existing registration already sends
+    /// `claims: {"role": "user"}`) are unaffected. See
+    /// `routes::register::claims_as_map` (the single choke point both
+    /// public paths share) and docs/DESIGN_DELTA.md's
+    /// coordinator-authorization-review entry for the full account.
+    #[error("claims may not set a reserved key")]
+    ReservedClaimKey,
+
+    #[error("account is locked")]
+    AccountLocked,
+
+    /// Distinct from `AccountLocked` (temporary, failed-attempt-driven) -
+    /// this is the permanent state `routes::session::delete_me` sets. Like
+    /// `AccountLocked`, only ever returned *after* `server_login_finish`
+    /// has already succeeded (see routes::login::login_finish) - revealing
+    /// "this account was deleted" before proving password knowledge would
+    /// be exactly the enumeration oracle this build's anti-enumeration
+    /// requirement exists to prevent.
+    #[error("account is disabled")]
+    AccountDisabled,
+
+    #[error("not found")]
+    NotFound,
+
+    /// Deliberately a *separate, distinguishable* case from
+    /// `AuthenticationFailed` - registration conflicts are not the same
+    /// security concern as the login-time email/password ambiguity this
+    /// task calls for. Telling a registering client "that email is already
+    /// registered" is normal, expected registration-flow behavior (every
+    /// mainstream signup form does this); the anti-enumeration requirement
+    /// is scoped to authentication, not account creation.
+    #[error("email already registered")]
+    EmailTaken,
+
+    #[error("DPoP proof missing or invalid")]
+    DpopInvalid,
+
+    /// Same anti-enumeration discipline as `AuthenticationFailed`: "no
+    /// account", "no recovery secret registered for this account", and
+    /// "wrong recovery secret" are all this one variant - a second,
+    /// distinguishable variant here would be the same standing invitation
+    /// for a future change to accidentally leak which case occurred that
+    /// `AuthenticationFailed`'s own doc comment already warns against.
+    #[error("recovery failed")]
+    RecoveryInvalid,
+
+    /// Deliberately distinct from `RecoveryInvalid` - once
+    /// `MAX_RECOVERY_ATTEMPTS` is reached the account's recovery secret is
+    /// permanently, honestly dead (docs/NEXT_PHASE_PLAN.md Question 1's
+    /// primary-source finding: this is the same tradeoff WhatsApp's Backup
+    /// Key Vault and Apple's iCloud Keychain escrow both make, not a
+    /// broauth-specific gap). Telling the caller "this is permanently gone"
+    /// rather than an indistinguishable "invalid" is a deliberate honesty
+    /// choice - unlike login's password-guessing case, there is no secret
+    /// left to protect an oracle for once the row is locked; every future
+    /// attempt against it fails identically regardless of what's presented.
+    #[error("recovery permanently unavailable for this account")]
+    RecoveryLocked,
+
+    /// Covers every way `admin::AdminSession` can reject a request: no
+    /// `X-Admin-Credential` header, malformed credential JSON, a
+    /// credential whose `issuer_signature` doesn't verify, wrong
+    /// `role`/expired/mismatched `jkt`. Deliberately one variant, not one
+    /// per failure mode - the same anti-enumeration-style reasoning
+    /// `AuthenticationFailed`'s doc comment gives, applied here so a
+    /// caller probing this endpoint can't learn *which* part of a forged
+    /// or stolen credential was wrong.
+    #[error("admin authentication failed")]
+    AdminInvalid,
+
+    /// This account has TOTP enrolled and `login_finish` was called
+    /// without a `totp_code` - a real, distinguishable nudge for the
+    /// client to prompt for one and retry, not a security-relevant leak
+    /// (whether an account has a second factor enrolled is not the kind
+    /// of secret `AuthenticationFailed`'s anti-enumeration collapsing
+    /// exists to protect).
+    #[error("a TOTP code is required to complete login")]
+    TotpRequired,
+
+    /// A `totp_code` was presented but did not verify - wrong code,
+    /// already-used code (the mandatory replay cache,
+    /// docs/THREAT_MODEL.md #6), or too far outside the accepted skew
+    /// window.
+    #[error("TOTP code invalid")]
+    TotpInvalid,
+
+    /// The pending TOTP secret `routes::totp::confirm` was asked to
+    /// confirm has passed its 10-minute `pending_expires_at` window (or,
+    /// in the narrow race `routes::totp::confirm`'s own doc comment
+    /// describes, was confirmed/replaced between the code check and the
+    /// atomic confirm write) - distinct from `TotpInvalid` so a client
+    /// can tell the user to re-enroll rather than just retype the code.
+    #[error("TOTP enrollment has expired; enroll again")]
+    TotpEnrollmentExpired,
+
+    #[error("database error: {0}")]
+    Database(#[from] sqlx::Error),
+
+    #[error("token layer failed: {0}")]
+    Token(#[from] broauth_token::VerifyError),
+
+    #[error("OPAQUE layer failed: {0}")]
+    Opaque(#[from] broauth_opaque::OpaqueError),
+
+    #[error("FROST layer failed: {0}")]
+    Frost(#[from] broauth_frost::FrostError),
+
+    #[error("serialization error: {0}")]
+    Json(#[from] serde_json::Error),
+
+    #[error("internal error: {0}")]
+    Internal(String),
+}
+
+#[derive(Serialize)]
+struct ErrorBody {
+    error_code: &'static str,
+    message: &'static str,
+}
+
+impl ServerError {
+    fn parts(&self) -> (StatusCode, &'static str, &'static str) {
+        match self {
+            ServerError::AuthenticationFailed => (
+                StatusCode::UNAUTHORIZED,
+                "authentication_failed",
+                "authentication or registration failed",
+            ),
+            ServerError::MalformedRequest => (
+                StatusCode::BAD_REQUEST,
+                "malformed_request",
+                "the request could not be parsed",
+            ),
+            ServerError::ReservedClaimKey => (
+                StatusCode::BAD_REQUEST,
+                "reserved_claim_key",
+                "claims may not set admin_id or jkt, or role to \"admin\"",
+            ),
+            ServerError::AccountLocked => (
+                StatusCode::LOCKED,
+                "account_locked",
+                "this account is temporarily locked",
+            ),
+            ServerError::AccountDisabled => (
+                StatusCode::FORBIDDEN,
+                "account_disabled",
+                "this account has been disabled",
+            ),
+            ServerError::NotFound => (StatusCode::NOT_FOUND, "not_found", "not found"),
+            ServerError::EmailTaken => (
+                StatusCode::CONFLICT,
+                "email_taken",
+                "an account with this email already exists",
+            ),
+            ServerError::DpopInvalid => (
+                StatusCode::UNAUTHORIZED,
+                "dpop_invalid",
+                "DPoP proof missing or invalid",
+            ),
+            ServerError::RecoveryInvalid => (
+                StatusCode::UNAUTHORIZED,
+                "recovery_invalid",
+                "recovery failed",
+            ),
+            ServerError::RecoveryLocked => (
+                StatusCode::FORBIDDEN,
+                "recovery_locked",
+                "recovery is permanently unavailable for this account",
+            ),
+            ServerError::AdminInvalid => (
+                StatusCode::UNAUTHORIZED,
+                "admin_invalid",
+                "admin authentication failed",
+            ),
+            ServerError::TotpRequired => (
+                StatusCode::UNAUTHORIZED,
+                "totp_required",
+                "a TOTP code is required to complete login",
+            ),
+            ServerError::TotpInvalid => (
+                StatusCode::UNAUTHORIZED,
+                "totp_invalid",
+                "TOTP code invalid",
+            ),
+            ServerError::TotpEnrollmentExpired => (
+                StatusCode::GONE,
+                "totp_enrollment_expired",
+                "TOTP enrollment has expired; enroll again",
+            ),
+            ServerError::Database(_)
+            | ServerError::Token(_)
+            | ServerError::Opaque(_)
+            | ServerError::Frost(_)
+            | ServerError::Json(_)
+            | ServerError::Internal(_) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "an internal error occurred",
+            ),
+        }
+    }
+}
+
+impl IntoResponse for ServerError {
+    fn into_response(self) -> Response {
+        let (status, error_code, message) = self.parts();
+        (
+            status,
+            axum::Json(ErrorBody {
+                error_code,
+                message,
+            }),
+        )
+            .into_response()
+    }
+}

@@ -1,0 +1,29 @@
+[package]
+name = "broauth-opaque"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+# opaque-ke depends on digest 0.10, so sha2 must be 0.10.x here too - a 0.11.x
+# sha2::Sha512 would be a distinct, incompatible type from opaque-ke's point of
+# view even though the name is the same, since Rust treats different major
+# versions of a crate as unrelated types. Verified against opaque-ke's own
+# Cargo.toml (`[dependencies.digest] version = "0.10"`), not assumed.
+opaque-ke = { version = "4.0.1", features = ["argon2"] }
+rand_core = "0.6"
+sha2 = "0.10.9"
+subtle = "2.6.1"
+thiserror = "2.0.20"
+zeroize = { version = "1.9.0", features = ["derive"] }
+
+[dev-dependencies]
+rand = { version = "0.8", features = ["getrandom"] }
+# Deliberately not a direct `rand` dependency: opaque-ke re-exports its own
+# `rand` (pub use rand;) pinned to the version its RngCore/CryptoRng bounds
+# actually require (0.8.x) - using that re-export instead of adding a
+# separate `rand` avoids a repeat of the sha2 version-mismatch mistake above.
+
+[lints]
+workspace = true

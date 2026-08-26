@@ -1,0 +1,47 @@
+[package]
+name = "broauth-token-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+# Detaches this fuzz crate from the parent workspace root - required here,
+# not cosmetic: running `cargo fuzz init` from within `crates/broauth-token`
+# (a member of the root `broauth` workspace with no root package of its
+# own) resolved the "crate being fuzzed" to the *first* member listed in
+# the root Cargo.toml's `members` array (`broauth-cli`) instead of
+# `broauth-token` - a real, confirmed cargo-fuzz behavior when invoked
+# inside a nested member of a virtual-root workspace, not a typo. This
+# empty `[workspace]` table makes this directory its own workspace root,
+# so `cargo fuzz`'s package resolution is unambiguous.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+ed25519-dalek = "3.0.0"
+
+[dependencies.broauth-token]
+path = ".."
+
+[[bin]]
+name = "dpop_proof"
+path = "fuzz_targets/dpop_proof.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jws_verify"
+path = "fuzz_targets/jws_verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "verifier_registry_kid_dispatch"
+path = "fuzz_targets/verifier_registry_kid_dispatch.rs"
+test = false
+doc = false
+bench = false

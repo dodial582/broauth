@@ -1,0 +1,34 @@
+[workspace]
+resolver = "2"
+members = ["crates/broauth-cli","crates/broauth-frost","crates/broauth-opaque", "crates/broauth-server", "crates/broauth-signer","crates/broauth-signing-input", "crates/broauth-token", "crates/broauth-web"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/REPLACE_ME/broauth"
+
+[workspace.dependencies]
+# Pinned once, here, so broauth-token's Ed25519 verifier and
+# broauth-cli's device-keypair derivation are guaranteed to construct the
+# exact same `VerifyingKey`/`SigningKey` types - not just semver-compatible
+# ones. This does NOT collide with opaque-ke's own optional ed25519-dalek 2.2.0
+# (confirmed via `cargo tree -p broauth-opaque -i ed25519-dalek@2.2.0`,
+# which prints nothing: that dependency sits dormant in Cargo.lock behind
+# opaque-ke's "ed25519" feature, which nothing in this workspace activates) -
+# it never crosses broauth-opaque's public API, which only exposes raw
+# bytes. This pin exists to keep it that way as broauth-cli starts using
+# ed25519-dalek directly, not to fix an active conflict that doesn't exist yet.
+ed25519-dalek = { version = "3.0.0", features = ["rand_core"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+# `cargo kani` sets `--cfg kani` to select proof-harness modules
+# (`#[cfg(kani)]`) at verification time; registered here so a normal build
+# doesn't trip `-D warnings` on `unexpected_cfgs` for a cfg that's real,
+# just never set outside `cargo kani` itself (docs/DESIGN_DELTA.md,
+# Kani harness entry).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"

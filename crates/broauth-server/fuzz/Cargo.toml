@@ -1,0 +1,45 @@
+[package]
+name = "broauth-server-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+# See crates/broauth-token/fuzz/Cargo.toml for why this empty [workspace]
+# table is required, not cosmetic: `cargo fuzz init` run inside a member of
+# the root `broauth` workspace (a virtual-root workspace with no package of
+# its own) resolves "the crate being fuzzed" to the first member listed in
+# the root Cargo.toml (`broauth-cli`), not the crate whose directory it was
+# actually run in - confirmed a second time here, so not a one-off fluke.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+serde_json = "1.0.151"
+serde_urlencoded = "0.7"
+
+[dependencies.broauth-server]
+path = ".."
+
+[[bin]]
+name = "authorize_params"
+path = "fuzz_targets/authorize_params.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "token_request"
+path = "fuzz_targets/token_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "register_client_request"
+path = "fuzz_targets/register_client_request.rs"
+test = false
+doc = false
+bench = false

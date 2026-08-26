@@ -1,0 +1,790 @@
+//! Real, database-backed integration tests for the OIDC provider surface
+//! (Phase 3): `/v1/oidc/authorize`, `/v1/oidc/token`, `/v1/oidc/userinfo`.
+//! Same standard as `tests/api_tests.rs`: the actual `Router` via
+//! `tower::ServiceExt::oneshot`, a real migrated Postgres database via
+//! `#[sqlx::test]`, no mocks. `/v1/oidc/authorize`'s browser-session cookie
+//! is seeded directly via `BrowserSessionRepository` in these tests, since
+//! the interactive login page that would normally set it is Phase 4's
+//! deliverable, not this one's - Phase 3 tests its own protocol machinery
+//! in isolation, per the plan.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use broauth_opaque::{
+    client_login_finish, client_login_start, client_register_finish, client_register_start,
+};
+use broauth_server::repository::{BrowserSessionRepository, OAuthClientRepository};
+use broauth_server::routes::oidc::BROWSER_SESSION_COOKIE;
+// Rate-limit-free: this file tests the OIDC provider surface, not rate
+// limiting itself (see `tests/rate_limit_tests.rs` for that; the real,
+// rate-limited `router` is used only there).
+use broauth_server::routes::router_without_rate_limits as router;
+use broauth_server::state::AppState;
+use broauth_token::create_dpop_proof;
+use chrono::Utc;
+use ed25519_dalek::SigningKey;
+use http_body_util::BodyExt;
+use rand_core::RngCore;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+mod common;
+
+fn b64(bytes: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn unb64(s: &str) -> Vec<u8> {
+    URL_SAFE_NO_PAD.decode(s).unwrap()
+}
+
+fn random_signing_key() -> SigningKey {
+    let mut seed = [0u8; 32];
+    rand_core::OsRng.fill_bytes(&mut seed);
+    SigningKey::from_bytes(&seed)
+}
+
+async fn test_state(pool: PgPool) -> (AppState, common::SignerGuard) {
+    let (issuer, http_client, signers) = common::spawn_test_issuer().await;
+    (
+        AppState {
+            pool,
+            issuer: Arc::new(issuer),
+            issuer_url: "https://broauth.test".to_string(),
+            http_client,
+            at_rest_identity: Arc::new(age::x25519::Identity::generate()),
+            dpop_validity_seconds: 60,
+            dpop_prune_interval_seconds: 300,
+        },
+        signers,
+    )
+}
+
+async fn register_user(app: &Router, email: &str, password: &[u8]) -> String {
+    let mut rng = rand::rngs::OsRng;
+    let (msg1, client_state) = client_register_start(&mut rng, password).unwrap();
+    let (status, body) = send(
+        app,
+        "POST",
+        "/v1/auth/register/start",
+        Some(json!({ "email": email, "opaque_message1": b64(&msg1) })),
+        &[],
+    )
+    .await
+    .0;
+    assert_eq!(status, StatusCode::OK, "register/start: {body:?}");
+    let registration_id = body["registration_id"].as_str().unwrap().to_string();
+    let msg2 = unb64(body["opaque_message2"].as_str().unwrap());
+
+    let (msg3, _export_key) =
+        client_register_finish(&mut rng, client_state, password, &msg2).unwrap();
+    let device_pk = random_signing_key().verifying_key().to_bytes();
+
+    let (status, body) = send(
+        app,
+        "POST",
+        "/v1/auth/register/finish",
+        Some(json!({
+            "registration_id": registration_id,
+            "opaque_message3": b64(&msg3),
+            "device_pk": b64(&device_pk),
+            "claims": {"role": "user"},
+        })),
+        &[],
+    )
+    .await
+    .0;
+    assert_eq!(status, StatusCode::CREATED, "register/finish: {body:?}");
+    body["user_id"].as_str().unwrap().to_string()
+}
+
+/// Sends a JSON request (or a bodyless one if `body` is `None`) with extra
+/// headers, returning `((status, json_body), location_header)`.
+async fn send(
+    app: &Router,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    extra_headers: &[(&str, &str)],
+) -> ((StatusCode, Value), Option<String>) {
+    let mut builder = Request::builder().method(method).uri(path);
+    for (name, value) in extra_headers {
+        builder = builder.header(*name, *value);
+    }
+    let request = match body {
+        Some(json_body) => builder
+            .header("content-type", "application/json")
+            .body(Body::from(serde_json::to_vec(&json_body).unwrap()))
+            .unwrap(),
+        None => builder.body(Body::empty()).unwrap(),
+    };
+
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let location = response
+        .headers()
+        .get("location")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let json_body = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    ((status, json_body), location)
+}
+
+async fn send_form(
+    app: &Router,
+    path: &str,
+    form: &[(&str, &str)],
+    extra_headers: &[(&str, &str)],
+) -> (StatusCode, Value) {
+    let body = form
+        .iter()
+        .map(|(k, v)| format!("{k}={}", urlencoding_lite(v)))
+        .collect::<Vec<_>>()
+        .join("&");
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri(path)
+        .header("content-type", "application/x-www-form-urlencoded");
+    for (name, value) in extra_headers {
+        builder = builder.header(*name, *value);
+    }
+    let request = builder.body(Body::from(body)).unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let json_body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, json_body)
+}
+
+/// Minimal percent-encoding sufficient for the fixed set of test-controlled
+/// values sent here (base64url strings, redirect URLs, plain identifiers) -
+/// not a general-purpose encoder.
+fn urlencoding_lite(s: &str) -> String {
+    let mut out = String::new();
+    for byte in s.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+fn pkce_pair() -> (String, String) {
+    let verifier = b64(&{
+        let mut bytes = [0u8; 48];
+        rand_core::OsRng.fill_bytes(&mut bytes);
+        bytes
+    });
+    let challenge = b64(&Sha256::digest(verifier.as_bytes()));
+    (verifier, challenge)
+}
+
+async fn seed_client(app_state: &AppState, client_id: &str, redirect_uri: &str) {
+    OAuthClientRepository::new(&app_state.pool)
+        .create(client_id, None, &[redirect_uri.to_string()])
+        .await
+        .unwrap();
+}
+
+async fn seed_browser_session(app_state: &AppState, user_id: Uuid) -> Uuid {
+    BrowserSessionRepository::new(&app_state.pool)
+        .create(user_id, Utc::now() + chrono::Duration::minutes(10))
+        .await
+        .unwrap()
+}
+
+/// Runs a full, honest login (not a direct-DB-seeded shortcut) and returns
+/// `(session_id, dpop_key)` - the actual mechanism the login page's own
+/// wasm-driven flow will use.
+async fn login_user(app: &Router, email: &str, password: &[u8]) -> (String, SigningKey) {
+    let mut rng = rand::rngs::OsRng;
+    let (msg1, client_state) = client_login_start(&mut rng, password).unwrap();
+    let ((status, body), _) = send(
+        app,
+        "POST",
+        "/v1/auth/login/start",
+        Some(json!({ "email": email, "opaque_message1": b64(&msg1) })),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "login/start: {body:?}");
+    let login_id = body["login_id"].as_str().unwrap().to_string();
+    let msg2 = unb64(body["opaque_message2"].as_str().unwrap());
+
+    let (msg3, _session_key, _export_key) =
+        client_login_finish(&mut rng, client_state, password, &msg2).unwrap();
+
+    let dpop_key = random_signing_key();
+    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/auth/login/finish");
+    let ((status, body), _) = send(
+        app,
+        "POST",
+        "/v1/auth/login/finish",
+        Some(json!({ "login_id": login_id, "opaque_message3": b64(&msg3) })),
+        &[("DPoP", &proof)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "login/finish: {body:?}");
+    (body["session_id"].as_str().unwrap().to_string(), dpop_key)
+}
+
+/// The real, full path: a real login (not a DB-seeded browser session)
+/// followed by `authorize_complete` (the endpoint the Phase 4 login page's
+/// `fetch()` call hits), which sets the cookie `authorize` then reads,
+/// exactly as an actual browser round trip through the login page would.
+#[sqlx::test]
+async fn oidc_authorize_complete_sets_cookie_and_completes_the_flow(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state.clone());
+
+    let email = "oidc-complete-user@example.com";
+    let password = b"yet another real oidc password";
+    register_user(&app, email, password).await;
+    seed_client(&state, "test-client", "https://rp.example.com/callback").await;
+
+    let (_session_id, dpop_key) = login_user(&app, email, password).await;
+
+    let (verifier, challenge) = pkce_pair();
+    let complete_path = format!(
+        "/v1/oidc/authorize/complete?response_type=code&client_id=test-client&redirect_uri={}&scope=openid&state=abc&code_challenge={}&code_challenge_method=S256",
+        urlencoding_lite("https://rp.example.com/callback"),
+        challenge,
+    );
+    let complete_proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/authorize/complete");
+    let request = Request::builder()
+        .method("POST")
+        .uri(&complete_path)
+        .header("DPoP", &complete_proof)
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert!(
+        response.status().is_redirection(),
+        "authorize/complete: {}",
+        response.status()
+    );
+    let set_cookie = response
+        .headers()
+        .get("set-cookie")
+        .and_then(|v| v.to_str().ok())
+        .expect("authorize/complete must set a cookie")
+        .to_string();
+    let authorize_redirect = response
+        .headers()
+        .get("location")
+        .and_then(|v| v.to_str().ok())
+        .unwrap()
+        .to_string();
+    assert!(authorize_redirect.starts_with("/v1/oidc/authorize?"));
+    assert!(set_cookie.contains(BROWSER_SESSION_COOKIE));
+    assert!(set_cookie.to_lowercase().contains("httponly"));
+
+    let cookie_pair = set_cookie.split(';').next().unwrap().to_string();
+    let ((status, _), location) = send(
+        &app,
+        "GET",
+        &authorize_redirect,
+        None,
+        &[("cookie", &cookie_pair)],
+    )
+    .await;
+    assert!(status.is_redirection());
+    let location = location.expect("authorize must redirect to the RP with a code");
+    assert!(location.starts_with("https://rp.example.com/callback"));
+
+    let code = url::Url::parse(&location)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .map(|(_, v)| v.to_string())
+        .unwrap();
+
+    // A fresh, separate key for the token endpoint - RFC 9449 (confirmed by
+    // direct reading, docs/DESIGN_DELTA.md item 34) does not require this
+    // to be the same key as the browser login step used, and reusing it
+    // here would collide with the unique-while-active index on
+    // `sessions.dpop_jkt` (the same key is already bound to the native
+    // login session created above).
+    let rp_dpop_key = random_signing_key();
+    let token_proof = create_dpop_proof(&rp_dpop_key, "POST", "/v1/oidc/token");
+    let (status, body) = send_form(
+        &app,
+        "/v1/oidc/token",
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", code.as_str()),
+            ("redirect_uri", "https://rp.example.com/callback"),
+            ("client_id", "test-client"),
+            ("code_verifier", verifier.as_str()),
+        ],
+        &[("DPoP", &token_proof)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "token: {body:?}");
+    assert_eq!(body["token_type"], "DPoP");
+
+    Ok(())
+}
+
+#[sqlx::test]
+async fn oidc_authorization_code_flow_with_pkce_succeeds(pool: PgPool) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state.clone());
+
+    let email = "oidc-user@example.com";
+    let password = b"a real oidc password";
+    let user_id_str = register_user(&app, email, password).await;
+    let user_id: Uuid = user_id_str.parse().unwrap();
+
+    seed_client(&state, "test-client", "https://rp.example.com/callback").await;
+    let browser_session_id = seed_browser_session(&state, user_id).await;
+    let cookie = format!("{BROWSER_SESSION_COOKIE}={browser_session_id}");
+
+    let (verifier, challenge) = pkce_pair();
+    let authorize_path = format!(
+        "/v1/oidc/authorize?response_type=code&client_id=test-client&redirect_uri={}&scope=openid&state=xyz&code_challenge={}&code_challenge_method=S256",
+        urlencoding_lite("https://rp.example.com/callback"),
+        challenge,
+    );
+
+    let ((status, _), location) =
+        send(&app, "GET", &authorize_path, None, &[("cookie", &cookie)]).await;
+    assert!(status.is_redirection(), "expected a redirect, got {status}");
+    let location = location.expect("authorize must set a Location header");
+    assert!(location.starts_with("https://rp.example.com/callback"));
+    assert!(location.contains("state=xyz"));
+
+    let code = url::Url::parse(&location)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .map(|(_, v)| v.to_string())
+        .expect("redirect must include a code");
+
+    let dpop_key = random_signing_key();
+    let token_proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let (status, body) = send_form(
+        &app,
+        "/v1/oidc/token",
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("redirect_uri", "https://rp.example.com/callback"),
+            ("client_id", "test-client"),
+            ("code_verifier", &verifier),
+        ],
+        &[("DPoP", &token_proof)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "token endpoint: {body:?}");
+    assert_eq!(body["token_type"], "DPoP");
+    assert!(body["access_token"].as_str().is_some());
+    assert!(body["id_token"].as_str().is_some());
+
+    let userinfo_proof = create_dpop_proof(&dpop_key, "GET", "/v1/oidc/userinfo");
+    let ((status, body), _) = send(
+        &app,
+        "GET",
+        "/v1/oidc/userinfo",
+        None,
+        &[("DPoP", &userinfo_proof)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "userinfo: {body:?}");
+    assert_eq!(body["sub"], user_id_str);
+    assert_eq!(body["email"], email);
+
+    Ok(())
+}
+
+#[sqlx::test]
+async fn authorize_rejects_mismatched_redirect_uri(pool: PgPool) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state.clone());
+    seed_client(&state, "test-client", "https://rp.example.com/callback").await;
+
+    let (_verifier, challenge) = pkce_pair();
+    let path = format!(
+        "/v1/oidc/authorize?response_type=code&client_id=test-client&redirect_uri={}&scope=openid&code_challenge={}&code_challenge_method=S256",
+        urlencoding_lite("https://attacker.example.com/callback"),
+        challenge,
+    );
+    let ((status, body), _) = send(&app, "GET", &path, None, &[]).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"], "invalid_client");
+
+    Ok(())
+}
+
+#[sqlx::test]
+async fn authorize_rejects_unregistered_client(pool: PgPool) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state);
+
+    let (_verifier, challenge) = pkce_pair();
+    let path = format!(
+        "/v1/oidc/authorize?response_type=code&client_id=no-such-client&redirect_uri={}&scope=openid&code_challenge={}&code_challenge_method=S256",
+        urlencoding_lite("https://rp.example.com/callback"),
+        challenge,
+    );
+    let ((status, body), _) = send(&app, "GET", &path, None, &[]).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"], "invalid_client");
+
+    Ok(())
+}
+
+#[sqlx::test]
+async fn authorize_redirects_to_login_when_no_session(pool: PgPool) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state.clone());
+    seed_client(&state, "test-client", "https://rp.example.com/callback").await;
+
+    let (_verifier, challenge) = pkce_pair();
+    let path = format!(
+        "/v1/oidc/authorize?response_type=code&client_id=test-client&redirect_uri={}&scope=openid&code_challenge={}&code_challenge_method=S256",
+        urlencoding_lite("https://rp.example.com/callback"),
+        challenge,
+    );
+    let ((status, _), location) = send(&app, "GET", &path, None, &[]).await;
+    assert!(status.is_redirection());
+    assert!(location.unwrap().starts_with("/v1/oidc/login?"));
+
+    Ok(())
+}
+
+async fn setup_valid_code(app: &Router, state: &AppState) -> (String, String, Uuid) {
+    let email = "oidc-code-user@example.com";
+    let password = b"another real oidc password";
+    let user_id: Uuid = register_user(app, email, password).await.parse().unwrap();
+    seed_client(state, "test-client", "https://rp.example.com/callback").await;
+    let browser_session_id = seed_browser_session(state, user_id).await;
+    let cookie = format!("{BROWSER_SESSION_COOKIE}={browser_session_id}");
+
+    let (verifier, challenge) = pkce_pair();
+    let authorize_path = format!(
+        "/v1/oidc/authorize?response_type=code&client_id=test-client&redirect_uri={}&scope=openid&code_challenge={}&code_challenge_method=S256",
+        urlencoding_lite("https://rp.example.com/callback"),
+        challenge,
+    );
+    let ((_, _), location) = send(app, "GET", &authorize_path, None, &[("cookie", &cookie)]).await;
+    let code = url::Url::parse(&location.unwrap())
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .map(|(_, v)| v.to_string())
+        .unwrap();
+    (code, verifier, user_id)
+}
+
+#[sqlx::test]
+async fn token_rejects_reused_authorization_code(pool: PgPool) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state.clone());
+    let (code, verifier, _user_id) = setup_valid_code(&app, &state).await;
+
+    let dpop_key = random_signing_key();
+    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let form = [
+        ("grant_type", "authorization_code"),
+        ("code", code.as_str()),
+        ("redirect_uri", "https://rp.example.com/callback"),
+        ("client_id", "test-client"),
+        ("code_verifier", verifier.as_str()),
+    ];
+
+    let (status_first, _) = send_form(&app, "/v1/oidc/token", &form, &[("DPoP", &proof)]).await;
+    assert_eq!(status_first, StatusCode::OK);
+
+    let proof2 = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let (status_second, body_second) =
+        send_form(&app, "/v1/oidc/token", &form, &[("DPoP", &proof2)]).await;
+    assert_eq!(status_second, StatusCode::BAD_REQUEST);
+    assert_eq!(body_second["error"], "invalid_grant");
+
+    Ok(())
+}
+
+#[sqlx::test]
+async fn token_rejects_wrong_code_verifier(pool: PgPool) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state.clone());
+    let (code, _verifier, _user_id) = setup_valid_code(&app, &state).await;
+
+    let dpop_key = random_signing_key();
+    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let (status, body) = send_form(
+        &app,
+        "/v1/oidc/token",
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", code.as_str()),
+            ("redirect_uri", "https://rp.example.com/callback"),
+            ("client_id", "test-client"),
+            (
+                "code_verifier",
+                "the-wrong-verifier-entirely-0000000000000000",
+            ),
+        ],
+        &[("DPoP", &proof)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "invalid_grant");
+
+    Ok(())
+}
+
+/// RFC 7591 Dynamic Client Registration tests (docs/DESIGN_DELTA.md items
+/// 49-54). `register_client` returns no `client_secret` for the default,
+/// unspecified `token_endpoint_auth_method` ("none" here, not the spec's
+/// own "client_secret_basic" default - see item 50 for why).
+#[sqlx::test]
+async fn register_client_succeeds_and_is_usable_in_the_full_authorize_to_token_flow(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state.clone());
+
+    let email = "dcr-user@example.com";
+    let password = b"a real dcr test password";
+    let user_id: Uuid = register_user(&app, email, password).await.parse().unwrap();
+
+    let ((status, body), _) = send(
+        &app,
+        "POST",
+        "/v1/oidc/register",
+        Some(json!({
+            "redirect_uris": ["https://dcr-rp.example.com/callback"],
+            "client_name": "Dynamically Registered Test Client",
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "register: {body:?}");
+    assert!(body["client_id"].as_str().is_some());
+    // token_endpoint_auth_method defaulted to "none" - a public client, so
+    // no secret is issued (RFC 7591: "does not have a client secret").
+    assert!(body["client_secret"].is_null());
+    assert_eq!(body["token_endpoint_auth_method"], "none");
+    assert_eq!(body["grant_types"], json!(["authorization_code"]));
+    assert_eq!(body["response_types"], json!(["code"]));
+    let client_id = body["client_id"].as_str().unwrap().to_string();
+
+    // Use the dynamically-registered client_id in the real, full
+    // authorize -> token -> userinfo flow - not a DB-seeded shortcut.
+    let browser_session_id = seed_browser_session(&state, user_id).await;
+    let cookie = format!("{BROWSER_SESSION_COOKIE}={browser_session_id}");
+    let (verifier, challenge) = pkce_pair();
+    let authorize_path = format!(
+        "/v1/oidc/authorize?response_type=code&client_id={}&redirect_uri={}&scope=openid&code_challenge={}&code_challenge_method=S256",
+        client_id,
+        urlencoding_lite("https://dcr-rp.example.com/callback"),
+        challenge,
+    );
+    let ((status, _), location) =
+        send(&app, "GET", &authorize_path, None, &[("cookie", &cookie)]).await;
+    assert!(status.is_redirection(), "authorize: {status}");
+    let location = location.unwrap();
+    assert!(location.starts_with("https://dcr-rp.example.com/callback"));
+    let code = url::Url::parse(&location)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .map(|(_, v)| v.to_string())
+        .unwrap();
+
+    let dpop_key = random_signing_key();
+    let token_proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let (status, body) = send_form(
+        &app,
+        "/v1/oidc/token",
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", code.as_str()),
+            ("redirect_uri", "https://dcr-rp.example.com/callback"),
+            ("client_id", client_id.as_str()),
+            ("code_verifier", verifier.as_str()),
+        ],
+        &[("DPoP", &token_proof)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "token: {body:?}");
+    assert_eq!(body["token_type"], "DPoP");
+    assert!(body["id_token"].as_str().is_some());
+
+    Ok(())
+}
+
+#[sqlx::test]
+async fn register_client_rejects_a_redirect_uri_already_claimed_by_another_client(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state);
+
+    let ((status, body), _) = send(
+        &app,
+        "POST",
+        "/v1/oidc/register",
+        Some(json!({ "redirect_uris": ["https://shared-rp.example.com/callback"] })),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "first registration: {body:?}");
+
+    // A second, entirely different client attempting to claim the exact
+    // same redirect_uri - the real attack this constraint exists to
+    // prevent (docs/DESIGN_DELTA.md item 53), not just a literal-string
+    // coincidence.
+    let ((status, body), _) = send(
+        &app,
+        "POST",
+        "/v1/oidc/register",
+        Some(json!({ "redirect_uris": ["https://shared-rp.example.com/callback"] })),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "second registration: {body:?}"
+    );
+    assert_eq!(body["error"], "invalid_redirect_uri");
+
+    Ok(())
+}
+
+#[sqlx::test]
+async fn register_client_rejects_empty_redirect_uris(pool: PgPool) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state);
+
+    let ((status, body), _) = send(
+        &app,
+        "POST",
+        "/v1/oidc/register",
+        Some(json!({ "redirect_uris": [] })),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "invalid_redirect_uri");
+
+    Ok(())
+}
+
+#[sqlx::test]
+async fn register_confidential_client_issues_a_secret_usable_at_the_token_endpoint(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state.clone());
+
+    let email = "dcr-confidential-user@example.com";
+    let password = b"a real confidential dcr password";
+    let user_id: Uuid = register_user(&app, email, password).await.parse().unwrap();
+
+    let ((status, body), _) = send(
+        &app,
+        "POST",
+        "/v1/oidc/register",
+        Some(json!({
+            "redirect_uris": ["https://confidential-rp.example.com/callback"],
+            "token_endpoint_auth_method": "client_secret_post",
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "register: {body:?}");
+    let client_id = body["client_id"].as_str().unwrap().to_string();
+    let client_secret = body["client_secret"]
+        .as_str()
+        .expect("a confidential client must receive a client_secret")
+        .to_string();
+    assert_eq!(body["client_secret_expires_at"], 0);
+
+    let browser_session_id = seed_browser_session(&state, user_id).await;
+    let cookie = format!("{BROWSER_SESSION_COOKIE}={browser_session_id}");
+    let (verifier, challenge) = pkce_pair();
+    let authorize_path = format!(
+        "/v1/oidc/authorize?response_type=code&client_id={}&redirect_uri={}&scope=openid&code_challenge={}&code_challenge_method=S256",
+        client_id,
+        urlencoding_lite("https://confidential-rp.example.com/callback"),
+        challenge,
+    );
+    let ((_, _), location) = send(&app, "GET", &authorize_path, None, &[("cookie", &cookie)]).await;
+    let code = url::Url::parse(&location.unwrap())
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .map(|(_, v)| v.to_string())
+        .unwrap();
+
+    // Wrong secret is rejected.
+    let dpop_key = random_signing_key();
+    let bad_proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let (status, body) = send_form(
+        &app,
+        "/v1/oidc/token",
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", code.as_str()),
+            (
+                "redirect_uri",
+                "https://confidential-rp.example.com/callback",
+            ),
+            ("client_id", client_id.as_str()),
+            ("client_secret", "the-wrong-secret"),
+            ("code_verifier", verifier.as_str()),
+        ],
+        &[("DPoP", &bad_proof)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "wrong secret: {body:?}");
+    assert_eq!(body["error"], "invalid_client");
+
+    // The real secret works, and the code is still unconsumed (the
+    // rejected attempt above must not have burned it).
+    let good_proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let (status, body) = send_form(
+        &app,
+        "/v1/oidc/token",
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", code.as_str()),
+            (
+                "redirect_uri",
+                "https://confidential-rp.example.com/callback",
+            ),
+            ("client_id", client_id.as_str()),
+            ("client_secret", client_secret.as_str()),
+            ("code_verifier", verifier.as_str()),
+        ],
+        &[("DPoP", &good_proof)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "correct secret: {body:?}");
+    assert_eq!(body["token_type"], "DPoP");
+
+    Ok(())
+}

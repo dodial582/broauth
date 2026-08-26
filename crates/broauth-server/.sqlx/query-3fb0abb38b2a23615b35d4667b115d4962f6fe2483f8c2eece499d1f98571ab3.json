@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO dpop_jti_replay (jti) VALUES ($1) ON CONFLICT (jti) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3fb0abb38b2a23615b35d4667b115d4962f6fe2483f8c2eece499d1f98571ab3"
+}

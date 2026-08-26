@@ -1,0 +1,53 @@
+use axum::Json;
+use axum::extract::State;
+use serde_json::{Value, json};
+
+use crate::state::AppState;
+
+/// `GET /.well-known/openid-configuration`. Publishes exactly the fields
+/// OpenID Connect Discovery 1.0 Section 3 marks REQUIRED (verified against
+/// the live spec text, not recalled) - `issuer`, `authorization_endpoint`,
+/// `token_endpoint`, `jwks_uri`, `response_types_supported`,
+/// `subject_types_supported`, `id_token_signing_alg_values_supported` -
+/// plus a handful of RECOMMENDED fields (`userinfo_endpoint`,
+/// `scopes_supported`, `grant_types_supported`,
+/// `code_challenge_methods_supported`) that cost nothing extra to publish
+/// and describe real, already-decided behavior (PKCE-S256-only,
+/// authorization_code-only).
+///
+/// `id_token_signing_alg_values_supported: ["EdDSA"]` is a deliberate,
+/// documented non-conformance: the spec text says "The algorithm RS256
+/// MUST be included." broauth stays Ed25519-only, consistent with the
+/// rest of the system's alg-confusion-proof design - see
+/// docs/DESIGN_DELTA.md for this phase.
+///
+/// `registration_endpoint` publishes the real RFC 7591 Dynamic Client
+/// Registration endpoint now that one exists - OIDC Discovery lists it as
+/// RECOMMENDED once a provider supports it.
+pub async fn discovery(State(state): State<AppState>) -> Json<Value> {
+    let issuer = &state.issuer_url;
+    // Release blocker B4: additive, opt-in RS256 (docs/DESIGN_DELTA.md,
+    // `rsa_signing`'s own module doc comment). `["EdDSA"]` alone remains
+    // the documented non-conformance (item 33) whenever
+    // `BROAUTH_SIGNING_ALG` is unset/`"EdDSA"`; `RS256` is only ever added
+    // to this list, never substituted in place of `EdDSA`.
+    let mut id_token_signing_alg_values_supported = vec!["EdDSA"];
+    if state.issuer.rsa_signing_key.is_some() {
+        id_token_signing_alg_values_supported.push("RS256");
+    }
+    Json(json!({
+        "issuer": issuer,
+        "authorization_endpoint": format!("{issuer}/v1/oidc/authorize"),
+        "token_endpoint": format!("{issuer}/v1/oidc/token"),
+        "userinfo_endpoint": format!("{issuer}/v1/oidc/userinfo"),
+        "jwks_uri": format!("{issuer}/.well-known/jwks.json"),
+        "registration_endpoint": format!("{issuer}/v1/oidc/register"),
+        "response_types_supported": ["code"],
+        "subject_types_supported": ["public"],
+        "id_token_signing_alg_values_supported": id_token_signing_alg_values_supported,
+        "grant_types_supported": ["authorization_code"],
+        "scopes_supported": ["openid"],
+        "code_challenge_methods_supported": ["S256"],
+        "token_endpoint_auth_methods_supported": ["none", "client_secret_post"],
+    }))
+}

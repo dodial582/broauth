@@ -1,0 +1,14 @@
+# Keeps the Docker build context small and avoids ever shipping local
+# dev secrets into an image layer. `target/` alone is tens of GB on a
+# machine that has run the workspace test suite - without this file every
+# `docker build` would try to send all of it as build context.
+target/
+docs/
+scripts/
+secrets/
+.signer1/
+.signer2/
+.signer3/
+*.log
+.git/
+.gitignore

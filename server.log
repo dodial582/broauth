@@ -1,0 +1,3 @@
+[2m2026-08-25T19:37:17.673320Z[0m [32m INFO[0m [2msqlx::postgres::notice[0m[2m:[0m relation "_sqlx_migrations" already exists, skipping
+broauth-server listening on 127.0.0.1:8080
+[2m2026-08-25T19:42:17.794661Z[0m [32m INFO[0m [2mbroauth_server::prune[0m[2m:[0m dpop_jti_replay prune: 2 rows deleted

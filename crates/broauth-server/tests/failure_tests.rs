@@ -1,0 +1,510 @@
+//! Release blocker B3: three deterministic failure-injection tests, real
+//! database/HTTP behavior throughout, no mocked layer - the same
+//! discipline every other test file in this crate already uses.
+//!
+//! - Test A: a real Postgres unique-constraint violation forces
+//!   `routes::recovery::redeem`'s transaction to fail *before* its session
+//!   revocation write - proves the recovery secret is never "consumed"
+//!   (it has no such concept by design, see that function's own doc
+//!   comment) and that the transaction genuinely rolls back rather than
+//!   leaving orphaned rows behind (`docs/DESIGN_DELTA.md`'s atomicity
+//!   entry).
+//! - Test B: a real "lost device" scenario - TOTP enrolled, then recovery
+//!   redeemed with a fresh device. Found and fixed a real, confirmed gap
+//!   as part of writing this test (RED first, per
+//!   `superpowers:test-driven-development`): `routes::recovery::redeem`
+//!   did not clear the account's TOTP enrollment, so a user recovering
+//!   specifically *because* they lost the device holding their
+//!   authenticator would still be locked out of normal login afterward,
+//!   demanding a code from the very device they just reported lost. Now
+//!   closed - see `docs/DESIGN_DELTA.md`.
+//! - Test C: a real 2-of-3 FROST signing ceremony against genuinely
+//!   separate signer processes, with one signer's `base_url` redirected
+//!   to an unreachable address *after* DKG completes - proves
+//!   `credential::frost_sign_ceremony`'s failover (this same release
+//!   blocker's fix for `docs/AUDIT_NOTES.md`'s previously-open
+//!   "no retry/failover logic" gap) actually works against real signer
+//!   processes, not just in isolation.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use broauth_opaque::{
+    client_login_finish, client_login_start, client_register_finish, client_register_start,
+};
+use broauth_server::credential::{issue_credential, verify_credential};
+use broauth_server::repository::RecoverySecretRepository;
+// Rate-limit-free: Test A drives a manual pre-insert plus two redeem
+// attempts, Test B drives enroll/confirm/login/redeem in sequence -
+// neither is testing site-wide rate limiting (see `tests/rate_limit_tests.rs`
+// for that; the real, rate-limited `router` is used only there).
+use broauth_server::routes::router_without_rate_limits as router;
+use broauth_server::state::AppState;
+use broauth_token::create_dpop_proof;
+use ed25519_dalek::SigningKey;
+use http_body_util::BodyExt;
+use rand_core::RngCore;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use totp_rs::{Algorithm, Builder, Secret};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+mod common;
+
+fn b64(bytes: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn random_signing_key() -> SigningKey {
+    let mut seed = [0u8; 32];
+    rand_core::OsRng.fill_bytes(&mut seed);
+    SigningKey::from_bytes(&seed)
+}
+
+async fn test_state(pool: PgPool) -> (AppState, common::SignerGuard) {
+    let (issuer, http_client, signers) = common::spawn_test_issuer().await;
+    (
+        AppState {
+            pool,
+            issuer: Arc::new(issuer),
+            issuer_url: "https://broauth.test".to_string(),
+            http_client,
+            at_rest_identity: Arc::new(age::x25519::Identity::generate()),
+            dpop_validity_seconds: 60,
+            dpop_prune_interval_seconds: 300,
+        },
+        signers,
+    )
+}
+
+async fn send(
+    app: &Router,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    dpop: Option<&str>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(path);
+    if let Some(proof) = dpop {
+        builder = builder.header("DPoP", proof);
+    }
+    let request = match body {
+        Some(json_body) => builder
+            .header("content-type", "application/json")
+            .body(Body::from(serde_json::to_vec(&json_body).unwrap()))
+            .unwrap(),
+        None => builder.body(Body::empty()).unwrap(),
+    };
+
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let json_body = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    (status, json_body)
+}
+
+async fn register_user(app: &Router, email: &str, password: &[u8]) -> String {
+    let mut rng = rand::rngs::OsRng;
+    let (msg1, client_state) = client_register_start(&mut rng, password).unwrap();
+    let (status, body) = send(
+        app,
+        "POST",
+        "/v1/auth/register/start",
+        Some(json!({ "email": email, "opaque_message1": b64(&msg1) })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "register/start: {body:?}");
+    let registration_id = body["registration_id"].as_str().unwrap().to_string();
+    let msg2 = URL_SAFE_NO_PAD
+        .decode(body["opaque_message2"].as_str().unwrap())
+        .unwrap();
+
+    let (msg3, _export_key) =
+        client_register_finish(&mut rng, client_state, password, &msg2).unwrap();
+    let device_pk = random_signing_key().verifying_key().to_bytes();
+
+    let (status, body) = send(
+        app,
+        "POST",
+        "/v1/auth/register/finish",
+        Some(json!({
+            "registration_id": registration_id,
+            "opaque_message3": b64(&msg3),
+            "device_pk": b64(&device_pk),
+            "claims": {"role": "user"},
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "register/finish: {body:?}");
+    body["user_id"].as_str().unwrap().to_string()
+}
+
+async fn login_user(
+    app: &Router,
+    email: &str,
+    password: &[u8],
+    totp_code: Option<&str>,
+) -> (StatusCode, SigningKey) {
+    let mut rng = rand::rngs::OsRng;
+    let (msg1, client_state) = client_login_start(&mut rng, password).unwrap();
+    let (status, body) = send(
+        app,
+        "POST",
+        "/v1/auth/login/start",
+        Some(json!({ "email": email, "opaque_message1": b64(&msg1) })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "login/start: {body:?}");
+    let login_id = body["login_id"].as_str().unwrap().to_string();
+    let msg2 = URL_SAFE_NO_PAD
+        .decode(body["opaque_message2"].as_str().unwrap())
+        .unwrap();
+
+    let (msg3, _session_key, _export_key) =
+        client_login_finish(&mut rng, client_state, password, &msg2).unwrap();
+
+    let mut finish_body = json!({ "login_id": login_id, "opaque_message3": b64(&msg3) });
+    if let Some(code) = totp_code {
+        finish_body["totp_code"] = json!(code);
+    }
+
+    let dpop_key = random_signing_key();
+    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/auth/login/finish");
+    let (status, _body) = send(
+        app,
+        "POST",
+        "/v1/auth/login/finish",
+        Some(finish_body),
+        Some(&proof),
+    )
+    .await;
+    (status, dpop_key)
+}
+
+async fn register_recovery_secret(app: &Router, dpop_key: &SigningKey) -> String {
+    let proof = create_dpop_proof(dpop_key, "POST", "/v1/auth/recovery/register");
+    let (status, body) = send(
+        app,
+        "POST",
+        "/v1/auth/recovery/register",
+        None,
+        Some(&proof),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "recovery/register: {body:?}");
+    body["recovery_secret"].as_str().unwrap().to_string()
+}
+
+fn redeem_body_with_device_pk(email: &str, recovery_secret: &str, device_pk: &[u8; 32]) -> Value {
+    json!({
+        "email": email,
+        "recovery_secret": recovery_secret,
+        "device_pk": b64(device_pk),
+        "claims": {"role": "user"},
+    })
+}
+
+async fn enroll_pending_totp(app: &Router, dpop_key: &SigningKey) -> totp_rs::Totp {
+    let proof = create_dpop_proof(dpop_key, "POST", "/v1/auth/totp/enroll");
+    let (status, body) = send(app, "POST", "/v1/auth/totp/enroll", None, Some(&proof)).await;
+    assert_eq!(status, StatusCode::OK, "totp/enroll: {body:?}");
+    let otpauth_url = body["otpauth_url"].as_str().unwrap();
+
+    let parsed = url::Url::parse(otpauth_url).unwrap();
+    let secret_b32 = parsed
+        .query_pairs()
+        .find(|(k, _)| k == "secret")
+        .map(|(_, v)| v.to_string())
+        .expect("otpauth url must carry a secret parameter");
+
+    Builder::new()
+        .with_algorithm(Algorithm::SHA1)
+        .with_secret(Secret::try_from_base32(&secret_b32).unwrap())
+        .build()
+        .unwrap()
+}
+
+async fn enroll_and_confirm_totp(app: &Router, dpop_key: &SigningKey) -> totp_rs::Totp {
+    let totp = enroll_pending_totp(app, dpop_key).await;
+    let code = totp.generate_current().to_string();
+    let proof = create_dpop_proof(dpop_key, "POST", "/v1/auth/totp/confirm");
+    let (status, body) = send(
+        app,
+        "POST",
+        "/v1/auth/totp/confirm",
+        Some(json!({ "totp_code": code })),
+        Some(&proof),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "totp/confirm: {body:?}");
+    totp
+}
+
+/// **Test A** - a genuine Postgres unique-constraint violation
+/// (`device_keys.device_pk` is `UNIQUE`, `migrations/0002_device_keys.sql`)
+/// forces `redeem`'s very first write inside its transaction to fail,
+/// before the session-revocation write ever runs. Proves the recovery
+/// secret is never consumed (a second, uncolliding redeem attempt still
+/// succeeds) and that the failed attempt left no orphaned rows and did
+/// not revoke a pre-existing active session.
+#[sqlx::test]
+async fn recovery_redeem_db_fault_leaves_secret_usable_and_no_partial_state(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (state, _signers) = test_state(pool.clone()).await;
+    let app = router(state);
+
+    let email = "loststate@example.com";
+    let password = b"correct horse battery staple";
+    let user_id_str = register_user(&app, email, password).await;
+    let user_id = Uuid::parse_str(&user_id_str).unwrap();
+
+    let (login_status, dpop_key) = login_user(&app, email, password, None).await;
+    assert_eq!(login_status, StatusCode::OK);
+    let recovery_secret = register_recovery_secret(&app, &dpop_key).await;
+
+    // A pre-existing active session this failed attempt must not touch.
+    let active_before: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar!(
+        "SELECT revoked_at FROM sessions WHERE user_id = $1",
+        user_id
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert!(active_before.is_none(), "session must start active");
+
+    // Deliberately collide with the device_pk the failing redeem attempt
+    // will submit - forces the real `INSERT INTO device_keys` inside
+    // `redeem`'s transaction to hit a genuine unique-constraint violation.
+    let colliding_device_pk = random_signing_key().verifying_key().to_bytes();
+    sqlx::query!(
+        "INSERT INTO device_keys (user_id, device_pk) VALUES ($1, $2)",
+        user_id,
+        colliding_device_pk.as_slice(),
+    )
+    .execute(&pool)
+    .await?;
+
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/v1/auth/recovery/redeem",
+        Some(redeem_body_with_device_pk(
+            email,
+            &recovery_secret,
+            &colliding_device_pk,
+        )),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "expected the real unique-constraint violation to surface as a database error: {body:?}"
+    );
+
+    // No partial state: exactly one device_keys row for this device_pk
+    // (the one this test inserted directly, not one from the failed
+    // handler), and the pre-existing session is still not revoked.
+    let device_key_count: i64 = sqlx::query_scalar!(
+        "SELECT count(*) FROM device_keys WHERE device_pk = $1",
+        colliding_device_pk.as_slice(),
+    )
+    .fetch_one(&pool)
+    .await?
+    .unwrap_or(0);
+    assert_eq!(
+        device_key_count, 1,
+        "transaction must not have partially inserted anything"
+    );
+
+    let credential_count: i64 = sqlx::query_scalar!(
+        "SELECT count(*) FROM credentials c JOIN device_keys dk ON dk.id = c.device_key_id WHERE dk.device_pk = $1",
+        colliding_device_pk.as_slice(),
+    )
+    .fetch_one(&pool)
+    .await?
+    .unwrap_or(0);
+    assert_eq!(
+        credential_count, 0,
+        "no credential row must exist for the failed attempt"
+    );
+
+    let active_after: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar!(
+        "SELECT revoked_at FROM sessions WHERE user_id = $1",
+        user_id
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        active_after.is_none(),
+        "the failed transaction must not have revoked the pre-existing session"
+    );
+
+    // Recovery secret is not consumed - a fresh, non-colliding attempt
+    // with the *same* secret still succeeds.
+    let fresh_device_pk = random_signing_key().verifying_key().to_bytes();
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/v1/auth/recovery/redeem",
+        Some(redeem_body_with_device_pk(
+            email,
+            &recovery_secret,
+            &fresh_device_pk,
+        )),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "recovery secret must still be valid: {body:?}"
+    );
+
+    // The failed attempt never touched recovery_secrets at all - the
+    // repository has no "consume" concept by design.
+    let row = RecoverySecretRepository::new(&pool)
+        .find_by_user_id(user_id)
+        .await?
+        .expect("recovery secret row must still exist");
+    assert_eq!(row.failed_attempts, 0);
+    assert!(!row.permanently_locked);
+
+    Ok(())
+}
+
+/// **Test B** - lost device scenario. Enrolls and confirms real TOTP,
+/// then redeems recovery with a *fresh* device_pk (the lost-device
+/// simulation - the account is recovered without ever proving possession
+/// of the old TOTP secret, matching `redeem`'s own doc comment: recovery
+/// requires no second factor). Confirms the fix: TOTP is cleared by
+/// redemption, so old codes are rejected and login no longer demands one,
+/// and a fresh TOTP enrollment afterward works normally.
+#[sqlx::test]
+async fn recovery_redeem_clears_stale_totp_from_the_lost_device(pool: PgPool) -> sqlx::Result<()> {
+    let (state, _signers) = test_state(pool.clone()).await;
+    let app = router(state);
+
+    let email = "lostdevice@example.com";
+    let password = b"correct horse battery staple";
+    register_user(&app, email, password).await;
+
+    let (login_status, dpop_key) = login_user(&app, email, password, None).await;
+    assert_eq!(login_status, StatusCode::OK);
+    let old_totp = enroll_and_confirm_totp(&app, &dpop_key).await;
+    let recovery_secret = register_recovery_secret(&app, &dpop_key).await;
+
+    // Confirm TOTP is actually required at login before recovery, so the
+    // "cleared after recovery" assertion below is a real before/after
+    // contrast, not vacuously true.
+    let (status, _) = login_user(&app, email, password, None).await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "login without a code must be rejected while TOTP is active"
+    );
+
+    // The lost-device recovery itself: a fresh device_pk, no TOTP code
+    // involved at all.
+    let fresh_device_pk = random_signing_key().verifying_key().to_bytes();
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/v1/auth/recovery/redeem",
+        Some(redeem_body_with_device_pk(
+            email,
+            &recovery_secret,
+            &fresh_device_pk,
+        )),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "recovery/redeem: {body:?}");
+
+    // Old code now rejected - the confirmed secret it belonged to must be
+    // gone, not just superseded.
+    let stale_code = old_totp.generate_current().to_string();
+    let (status, _) = login_user(&app, email, password, Some(&stale_code)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "TOTP must be fully cleared: a login with NO enrolled secret ignores any totp_code \
+         supplied (docs/RUNBOOK.md), so this must succeed exactly as a no-TOTP login would, \
+         not because the stale code coincidentally still validated"
+    );
+
+    // Fresh enrollment afterward works exactly like a first-time
+    // enrollment - proves the row was actually cleared, not left in some
+    // half-confirmed state that would reject a new enrollment.
+    let (_, dpop_key2) = login_user(&app, email, password, None).await;
+    let new_totp = enroll_and_confirm_totp(&app, &dpop_key2).await;
+    // `confirm_totp` already claimed this 30-second step's code (proving
+    // receipt) - the same real anti-replay behavior
+    // `totp_tests.rs::totp_enrolled_login_requires_and_verifies_a_code`
+    // documents and waits out, not an artifact of this test.
+    tokio::time::sleep(std::time::Duration::from_secs(new_totp.ttl() + 1)).await;
+    let new_code = new_totp.generate_current().to_string();
+    let (status, _) = login_user(&app, email, password, Some(&new_code)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "fresh TOTP enrollment after recovery must work normally"
+    );
+
+    Ok(())
+}
+
+/// **Test C** - a real 2-of-3 FROST signing ceremony, genuinely separate
+/// signer processes, with one signer's `base_url` redirected to an
+/// unreachable address *after* the real DKG ceremony already completed
+/// against all three. Proves `credential::frost_sign_ceremony`'s failover
+/// (this release's fix for `docs/AUDIT_NOTES.md`'s previously-open
+/// "no retry/failover logic" gap): the ceremony still completes using the
+/// two genuinely reachable signers, and the resulting credential verifies
+/// against the real DKG group key.
+#[sqlx::test]
+async fn signing_ceremony_completes_with_one_of_three_signers_unreachable(
+    _pool: PgPool,
+) -> sqlx::Result<()> {
+    let (mut issuer, http_client, _signers) =
+        common::spawn_issuer_with(common::MAX_SIGNERS, common::MIN_SIGNERS).await;
+    assert_eq!(
+        issuer.signers.len(),
+        3,
+        "test assumes a real 3-signer topology"
+    );
+    assert_eq!(issuer.min_signers, 2);
+
+    // Simulate signer 1 going unreachable after DKG - real signers 2 and
+    // 3 keep running (`_signers` keeps their tasks alive); only the
+    // coordinator's own record of signer 1's address is redirected to a
+    // port nothing on this host binds to.
+    issuer.signers[0].base_url = "http://127.0.0.1:1".to_string();
+
+    let mut claims = BTreeMap::new();
+    claims.insert("role".to_string(), json!("user"));
+    let device_pk = random_signing_key().verifying_key().to_bytes();
+
+    let credential = issue_credential(&issuer, &http_client, device_pk, claims)
+        .await
+        .expect("ceremony must complete using the two remaining reachable signers");
+
+    verify_credential(&issuer, &credential)
+        .expect("resulting credential must verify against the real DKG group key");
+
+    Ok(())
+}

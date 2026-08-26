@@ -1,0 +1,27 @@
+[package]
+name = "broauth-cli"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+clap = { version = "4.6.6", features = ["derive"] }
+ed25519-dalek.workspace = true
+hkdf = "0.13.0"
+rand = { version = "0.8", features = ["getrandom"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+sha2 = "0.11"
+thiserror = "2.0.20"
+broauth-frost = { version = "0.1.0", path = "../broauth-frost" }
+broauth-opaque = { version = "0.1.0", path = "../broauth-opaque" }
+broauth-token = { version = "0.1.0", path = "../broauth-token" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+base64 = "0.23.1"
+frost-ed25519 = "3.0.0"

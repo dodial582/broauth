@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO admin_credential_revocations (admin_id) VALUES ($1)\n               ON CONFLICT (admin_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a977506f0530ce33d3664b770788435817bf20212399c25fbafc5db3d008673a"
+}

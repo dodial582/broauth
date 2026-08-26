@@ -1,0 +1,132 @@
+# Deployment
+
+What an operator must do to take this system from "tests pass locally" to
+"real users can register and log in." This document assumes
+`docs/OPERATIONS.md` (signer topology, age identities) has been read first —
+it is not repeated here except where this document adds something
+`OPERATIONS.md` doesn't already cover. Every claim below is sourced from
+this codebase's actual code or CI configuration, not assumed; where
+something genuinely isn't known or doesn't exist yet, that is stated
+directly, per this project's own standing convention.
+
+## 1. Minimum requirements
+
+| Requirement | Value | Source |
+|---|---|---|
+| PostgreSQL | 18 (verified; this project's own dev/CI database) | `IMPL_STATUS.md`: "a real, project-local PostgreSQL 18 instance." Nothing in the migrations or `sqlx` query code uses a version-18-specific feature — older versions likely work — but only 18 has actually been run against this schema. Don't assume an older version without testing it yourself first. |
+| Rust (to build from source) | **1.94.0 or newer** | Not the edition-2024 language minimum - the real binding constraint is `sqlx 0.9.0`'s own requirement, hit and quoted verbatim in `docs/DESIGN_DELTA.md` item 55: `sqlx@0.9.0 requires rustc 1.94.0`. This session's toolchain (1.98.0) is what every test/lint/fuzz pass in this document's history was actually verified against. |
+| `broauth-signer` process count (`max_signers`) | **3 at minimum** | Reasoning below - not a value the code enforces as a floor. |
+| FROST threshold (`min_signers`) | **2 at minimum, out of at least 3** | Reasoning below. |
+
+**Why `min_signers` ≥ 2, not 1:** this system's entire threshold-signing guarantee is "no single compromise can forge a credential — forging requires ≥`min_signers` signers to cooperate" (`docs/AUDIT_SUMMARY.md`). At `min_signers = 1`, that guarantee is vacuous: one compromised signer's single share *is* sufficient to sign. `min_signers = 2` is the smallest value at which "compromising one signer" and "compromising enough signers to forge" are actually different events.
+
+**Why `max_signers` ≥ 3, not 2 (i.e., don't run an exact 2-of-2):** `frost_sign_ceremony` (`crates/broauth-server/src/credential.rs`) tries every configured signer in list order and uses the first `min_signers` that actually answer round1 - a genuinely unreachable signer is skipped in favor of the next configured one (release blocker B3 closed the previous fixed-prefix limitation this section used to describe). A 2-of-2 topology still has **zero spare capacity by construction**, failover or not: with only two signers configured at all, either one going down still leaves fewer than `min_signers` reachable, and the ceremony fails - there is no third signer to fail over *to*. A 3-of-2 topology (or larger) is what actually benefits from this failover - one signer can go down entirely and issuance keeps working automatically, no manual restart required (contrast with §5's still-real, narrower remaining gap: a signer that goes down *between* round1 and round2 of the same ceremony, after already being selected, is not failed over mid-ceremony).
+
+## 2. Required environment variables
+
+No variable in this table has a default that is safe to leave unexamined in production. Where a default exists, it is a **development convenience**, not a production recommendation - each row says explicitly whether you must override it.
+
+### `broauth-server` (coordinator)
+
+| Variable | Required? | Default | Production guidance |
+|---|---|---|---|
+| `DATABASE_URL` | **Required** - no default (`main.rs:29`, refuses to start) | — | A `postgres://` URL. Use a role scoped to this application's own schema, not a superuser (see §7 checklist). |
+| `SECRETS_DIR` | Optional | `secrets` (relative to CWD) | Override to an absolute path outside the application's working/deploy directory in production - a relative default is a footgun the moment the process is started from a different working directory (e.g. by systemd vs. a shell). |
+| `BIND_ADDR` | Optional | `127.0.0.1:8080` | **Must override** - the loopback default means nothing outside the host can reach it. Bind to the real interface your reverse proxy/load balancer connects to. |
+| `ISSUER_URL` | Optional | `http://localhost:8080` | **Must override, and use real HTTPS.** This becomes the OIDC `issuer` value in `/.well-known/openid-configuration` and (transitively) every ID token's `iss` claim. Shipping the `localhost` default to production silently breaks every relying party that validates `iss`, and serving OIDC over plain HTTP is a real credential/token-interception risk independent of anything else in this document. |
+| `DPOP_VALIDITY_SECONDS` | Optional | `60` | The window a DPoP proof is considered fresh, and (since `docs/DESIGN_DELTA.md` item 92) the same value the `dpop_jti_replay` prune job uses for retention - the two cannot drift apart because there is only one field. 60s matches this project's own tested default; only change it with a specific reason. |
+| `DPOP_PRUNE_INTERVAL_SECONDS` | Optional | `300` | How often the replay-table prune sweep runs. Purely operational; no correctness coupling to anything else. |
+| `BROAUTH_AGE_IDENTITY` or `BROAUTH_AGE_IDENTITY_FILE` | **Required, exactly one** - no default, no fallback (`age_identity.rs`, refuses to start with neither) | — | See `docs/OPERATIONS.md` §2 in full before touching this. **Distinct from every signer's own identity - never reuse one across processes.** |
+| `RUST_LOG` | Optional | `info` | Standard `tracing` filter syntax (e.g. `broauth_server=debug`). Not security-sensitive, but be aware verbose levels may log request metadata. |
+
+### `broauth-signer` (each instance - `main.rs`)
+
+| Variable | Required? | Default | Production guidance |
+|---|---|---|---|
+| `SIGNER_IDENTIFIER` | **Required** - no default | — | A small positive integer, unique per signer, matching the identifier used in `dkg-setup`'s ceremony and the coordinator's `secrets/signers.json`. |
+| `SIGNER_MAX_SIGNERS` | **Required** - no default | — | Must be identical across every signer in the topology and match what `dkg-setup` was run with. |
+| `SIGNER_MIN_SIGNERS` | **Required** - no default | — | Same as above. |
+| `SIGNER_BEARER_TOKEN` | **Required** - no default | — | The secret the coordinator authenticates to *this* signer with. **Generate a real random value per signer; never a shared or predictable one** - see §7. |
+| `SIGNER_SECRETS_DIR` | **Required** - no default | — | A directory this process, and only this process, owns. Holds `key-package.age` after DKG. |
+| `SIGNER_BIND_ADDR` | Optional | `127.0.0.1:9100` | **Must override for any real (multi-machine) deployment** - the loopback default is only reachable from the coordinator if both processes happen to share a host. |
+| `BROAUTH_AGE_IDENTITY` or `BROAUTH_AGE_IDENTITY_FILE` | **Required, exactly one** - no default, no fallback | — | This signer's own distinct identity - see `docs/OPERATIONS.md`. |
+
+### `dkg-setup` and `admin-setup` (one-shot operator binaries)
+
+| Variable | Required? | Default | Production guidance |
+|---|---|---|---|
+| `SECRETS_DIR` | Optional | `secrets` | Must match the coordinator's own `SECRETS_DIR` - both binaries read/write the same `secrets/signers.json`/`issuer-frost.json`/admin-credential files the coordinator later loads. |
+| `BROAUTH_AGE_IDENTITY`/`_FILE` | `admin-setup` only, required (calls `config::load`, same as the coordinator) | — | `dkg-setup` itself needs neither - it only talks HTTP to already-running signers and writes `issuer-frost.json`, which is public data. |
+
+## 3. Startup sequence
+
+Order is load-bearing - the coordinator's own `config::load` has **no generation fallback** and refuses to start without files only the steps below can produce.
+
+1. **Provision one distinct age identity per process** (every signer, plus the coordinator) via `age-keygen`, before anything else starts. See `docs/OPERATIONS.md` §2.
+2. **Start every `broauth-signer` process first**, `max_signers` of them, each with its own identity/bearer token/secrets dir. On first boot each has no `key-package.age` yet and logs "no key package yet, awaiting DKG" - this is expected, not an error.
+3. **Write `secrets/signers.json`** (coordinator-side) listing every signer's `identifier`/`base_url`/`bearer_token`, plus `min_signers`. Exact shape in `docs/OPERATIONS.md` §1.
+4. **Run `dkg-setup` exactly once**, pointed at that `secrets/` directory. It drives the real 3-round DKG ceremony against the now-running signers and writes `secrets/issuer-frost.json` - the group public key, safe to treat as public data.
+5. **If `dkg-setup` is run a second time**: it refuses outright. `docs/OPERATIONS.md` §1 names this explicitly - it exists specifically so a re-run can't silently orphan every credential already issued under the current group key. If you genuinely need a new key (rotation, disaster recovery), that is a deliberate act: move `issuer-frost.json` aside first, understand every previously-issued credential becomes unverifiable against the new key, and re-run.
+6. **Start `broauth-server`.** `main.rs` runs `sqlx::migrate!("./migrations")` against `DATABASE_URL` automatically on every boot - migrations are not a separate manual step, but they do mean the DB role in `DATABASE_URL` needs schema-migration privileges (see §7), not just read/write on existing tables.
+7. **Run `admin-setup` once** to mint the first admin credential - it needs the same `SECRETS_DIR`/age identity/`issuer-frost.json` the now-running coordinator uses, because minting an admin credential means running a real signing ceremony against the real signers, identical to any other credential issuance. See §7 for what to do with its output immediately.
+
+## 3a. Docker Compose deployment (the `docker-compose.yml` quickstart)
+
+**A real, previously-missing section** - `docker-compose.yml`'s own top comment has pointed here ("see docs/DEPLOYMENT.md's new 'Docker Compose Deployment' section") since it was written; this document never actually had it until now. Found and fixed during release-prep review, not assumed to already exist.
+
+`docker compose up --wait --build` on a clean checkout performs exactly the seven-step sequence in §3 above, automated: `postgres` → `signer1`/`signer2`/`signer3` (healthy) → `dkg-setup` (runs the real 3-round ceremony once, writes `issuer-frost.json`, exits 0) → `broauth-server` (runs migrations on boot, then serves). No manual `age-keygen` or `secrets/signers.json` authoring is needed for this path - the compose file does both for you.
+
+**Every literal secret value in `docker-compose.yml` is a real, working, but LOCAL-DEV-ONLY value, not a redacted placeholder** - three signer bearer tokens, four `age` identities (one per signer plus the coordinator), and the Postgres password are all generated once and hardcoded directly in the file, exactly as its own inline comments say. This is deliberate for a one-command local quickstart, and exactly what §7's pre-launch checklist items 1 and 2 exist to catch before this ever reaches production:
+
+- **Item 1 (distinct age identities):** already satisfied structurally - `docker-compose.yml` already gives each signer and the coordinator their own `BROAUTH_AGE_IDENTITY`, never a shared one. What still must change for production: these four values are public (checked into this repository) - generate four *new* ones with `age-keygen` and inject them via your real secrets manager, never carry the checked-in values forward.
+- **Item 2 (bearer tokens rotated):** the three `SIGNER_BEARER_TOKEN` values in the file are exactly the "value copied from a doc example" that item explicitly warns against. Rotate all three before anything beyond local development touches this stack.
+
+**What this quickstart does not do**: it is not §7's pre-launch checklist satisfied - `ISSUER_URL` is still `http://localhost:8080` (fails item 5), `BIND_ADDR` equivalents are not overridden for external reachability (item 6), and no admin credential has been minted or moved off `SECRETS_DIR` (item 8). Treat `docker compose up` as the fastest path to a real, working, register→login→verify cycle for development and evaluation - not as a shortcut past any item in §7.
+
+## 4. Health verification
+
+**Closed** (release blocker B2 - this section previously stated no health endpoint existed; it now does, wired into `routes::router`/`routes::router_without_rate_limits` directly, see `docs/RUNBOOK.md` for full detail): `GET /health` on `broauth-server` returns `200 {"status":"healthy"}` only when Postgres answers `SELECT 1`, enough signers are configured to ever reach `min_signers` again, and every configured signer answers a plain `GET` within 2 seconds - otherwise `503 {"status":"unhealthy","reason":"..."}` naming exactly which component(s) failed. `docs/RUNBOOK.md` documents every possible `reason` string and the operator action for each; that document, not this section, is the source of truth for `/health` going forward.
+
+`broauth-signer` still has no unauthenticated ping endpoint of its own - every one of its routes requires `auth::BearerAuth` (`docs/AUDIT_NOTES.md`'s own table: "Every route requires this extractor"). A plain TCP connect/port check remains the only signer-level liveness signal available without a bearer token; `broauth-server`'s own `/health` above already performs exactly that check against every configured signer on the coordinator's behalf, so a monitoring setup pointed at the coordinator's `/health` does not need a separate per-signer check for basic reachability.
+
+**A `200` from `/health` still does not prove a signing ceremony would actually succeed right now** - it pings each signer's base URL with a plain `GET`, deliberately never starting a real ceremony (which would mint and then abandon real single-use FROST nonces). The only full proof remains a real register → login → verify cycle succeeding end-to-end (§7 item 7) - this is unchanged by B2 and remains this project's own standard for "does the system actually work," per every phase in `docs/IMPL_STATUS.md` that claims "verified live," not just "compiles."
+
+## 5. When a signer goes unreachable
+
+**During normal operation (no signing in progress):** **closed, automatic failover** (release blocker B3, `docs/DESIGN_DELTA.md`): `frost_sign_ceremony` tries every configured signer in `secrets/signers.json`'s array order and uses the first `min_signers` that actually answer round1. If one signer is down, the next configured spare is used automatically - no manual `signers.json` edit or coordinator restart required, as long as at least `min_signers` of the configured signers are reachable. Proven for real, with genuinely separate signer processes, by `crates/broauth-server/tests/failure_tests.rs`'s Test C. If *fewer* than `min_signers` signers are reachable at all, issuance still fails - there is no protection below that floor, automatic or otherwise.
+
+**During an in-progress signing ceremony (a signer that answers round1 but goes down before round2 of the *same* ceremony):** still open, honestly - `docs/AUDIT_NOTES.md`'s consolidated gap list is direct about this narrower remaining case: once a signer has been selected as a participant for a specific ceremony (its round1 commitment is already baked into that ceremony's `signing_package`), a substitute signer cannot be swapped in for round2 - it never saw round1 for this ceremony and has no matching commitment/nonce. The caller (a `register/finish` or `/v1/oidc/token` request) gets an error response for that one request; no partial or corrupted state is left behind (each ceremony round either completes or the whole attempt is abandoned). Retry the request - by then, the down signer is either back up (round1 succeeds against it again) or the failover above picks a different signer instead.
+
+**Recommended operational practice, given both of the above**: monitor every configured signer's reachability continuously, not just after an issuance failure - automatic failover means single-signer outages are now self-healing for new signing attempts, but running for any length of time with only `min_signers` (not more) reachable leaves zero further margin.
+
+## 6. Backup and recovery for age-encrypted shards
+
+Read in full before assuming anything here is recoverable. This section states the honest limits directly, per this document's own instruction not to soften it - and matches `docs/OPERATIONS.md` §2's own "What happens on key loss" section, which already says the same thing; this is not a weaker or stronger claim than that document makes, just repeated here in the deployment-checklist context where it matters most.
+
+**What "backup" actually means here**: back up the **age identity** (the private key that decrypts a shard), not just the encrypted shard file itself. The encrypted file (`key-package.age`, `opaque-server-config.age`) is inert ciphertext without its identity - backing up only the ciphertext backs up nothing useful on its own, and backing up only the identity without the ciphertext is equally useless. Both must be backed up, together, through your actual secrets-manager mechanism (the same one that provisions the identity in the first place) - there is no automated backup tooling in this codebase.
+
+**What is permanently, genuinely unrecoverable if a shard's identity is lost, with no backup - stated plainly, not softened:**
+
+- **One signer's `key-package.age`, identity lost**: that signer's FROST share is gone forever. This is real encryption, not obfuscation - there is no master key, no recovery path, no vendor backdoor. If enough *other* signers remain to meet `min_signers`, the group can still sign without that share ever being recovered - but the lost signer itself cannot be resurrected with its original identity. The only path forward is provisioning a **brand new** signer identity and running a **new DKG ceremony**, which produces a **new group public key** - and every credential and ID token issued under the old key becomes permanently unverifiable. This is not a partial-data-loss event; treat it as a full re-keying event for the entire deployment.
+- **Coordinator's `opaque-server-config.age`, identity lost**: the OPAQUE server's long-term OPRF/AKE setup is gone. It is not reproducible from anything else on disk or in the database - regenerating one is not "restoring" the old one, it's a different `ServerConfig` that cannot validate any existing user's stored OPAQUE record. Every existing user's password-based login breaks simultaneously, with no partial-recovery option; this must be treated as a full credential-reset event for the entire user base, not a per-user incident.
+- **If you lose enough signers simultaneously to drop below `min_signers` before a new DKG ceremony can be run**: the group cannot sign anything at all - no new registrations, no new logins, no new ID tokens - until either a lost signer's identity is restored from a real backup, or a new ceremony re-establishes a working topology (which, per the previous bullet, invalidates every existing credential). This is the concrete, worst-case consequence of skipping backups for signer identities specifically - weigh it against the operational cost of maintaining them.
+
+**What is explicitly *not* protected by any of this, and needs its own separate handling**: `admin-setup`'s own output (§7) writes the admin's Ed25519 private key seed to a **plaintext** file (`admin-private-key-{admin_id}`) in `SECRETS_DIR` - not age-encrypted, unlike everything else this section covers. That file must be moved to real secure storage and deleted from `SECRETS_DIR` immediately after generation; this document's own checklist item in §7 exists specifically because this is easy to overlook.
+
+## 7. Pre-launch checklist
+
+Every item is binary - either it is true right now, on the system about to accept real users, or it is not. "We'll do it later" is a fail for any item marked required.
+
+| # | Item | Pass condition |
+|---|---|---|
+| 1 | **Distinct age identities provisioned** | Every `broauth-signer` process and the coordinator each have their own `age-keygen`-generated identity. No two processes share one. Verified by checking each process's actual `BROAUTH_AGE_IDENTITY`/`_FILE` value, not by assuming the deployment scripts got it right. |
+| 2 | **Bearer tokens rotated from any default/placeholder** | Every `SIGNER_BEARER_TOKEN` is a real, independently-generated random value - not a value copied from a doc example, a previous non-production environment, or shared across signers. |
+| 3 | **Postgres access restricted** | The role in `DATABASE_URL` has exactly the privileges it needs (schema-migration + CRUD on this application's own tables) - not a shared superuser role, not a role with access to other applications' schemas on the same instance. Network access to Postgres itself is restricted to the coordinator (no public internet exposure). |
+| 4 | **DKG ceremony completed and verified** | `secrets/issuer-frost.json` exists and was produced by a real `dkg-setup` run against all currently-running signers (not copied from another environment). Verified by confirming `GET /.well-known/jwks.json` on the running coordinator returns the expected group public key, not just that the file exists on disk. |
+| 5 | **`ISSUER_URL` set to the real, HTTPS, public URL** | Not `http://localhost:8080`. Confirmed by checking `GET /.well-known/openid-configuration`'s `issuer` field on the actually-running production instance. |
+| 6 | **`BIND_ADDR`/`SIGNER_BIND_ADDR` overridden from loopback defaults** | Each process is reachable from where it actually needs to be reached from (the reverse proxy for the coordinator; the coordinator for each signer) - not still bound to `127.0.0.1`. |
+| 7 | **At least one full register → login → verify cycle confirmed working, on the actual production deployment** | Not "it worked in dev" - a real account created against the production coordinator, a real login against it, and (if using the OIDC flow) a real token issued and its signature independently verified against the published JWKS. This is also the closest thing this system has to an end-to-end health check (§4) - treat a successful run of this as the actual go/no-go signal, not `cargo test` passing. |
+| 8 | **First admin credential minted and its private key moved off `SECRETS_DIR`** | `admin-setup` has been run once; its plaintext `admin-private-key-{admin_id}` file (§6 - not age-encrypted, unlike everything else) has been moved to real secure storage and the copy in `SECRETS_DIR` deleted. Confirmed by checking the file no longer exists at its original path. |
+| 9 | **Signer topology meets §1's minimums** | At least 3 signers running (`max_signers ≥ 3`), `min_signers ≥ 2`. Per §5, `frost_sign_ceremony` now fails over to any reachable configured signer automatically, so exact ordering in `secrets/signers.json` matters far less than it used to - what still matters is that at least `min_signers` signers are reachable at any given moment, with real spare capacity above that floor. |
+| 10 | **Age identity backup exists and has been test-restored at least once** | Per §6, losing a signer or coordinator identity without a backup is permanent, non-partial data loss. "We have a backup" is not verified until a restore has actually been attempted and confirmed to produce a working identity - an untested backup is not a backup. |
+| 11 | **Monitoring/orchestration points at the real `/health` endpoint** | `GET /health` on the coordinator exists and is wired (§4, `docs/RUNBOOK.md`) - confirm your load balancer/orchestrator health check actually targets it, and that alerting is wired to `/metrics` per `docs/RUNBOOK.md`'s per-metric table, rather than assuming crash-only liveness is sufficient. |

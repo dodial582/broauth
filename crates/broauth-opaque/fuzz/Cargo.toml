@@ -1,0 +1,50 @@
+[package]
+name = "broauth-opaque-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+# See crates/broauth-token/fuzz/Cargo.toml for why this empty [workspace]
+# table is required, not cosmetic: `cargo fuzz init` run inside a member of
+# the root `broauth` workspace resolves "the crate being fuzzed" to the
+# first member listed in the root Cargo.toml (`broauth-cli`), not the crate
+# it was actually run in - confirmed a third time here.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+rand = { version = "0.8", features = ["getrandom"] }
+
+[dependencies.broauth-opaque]
+path = ".."
+
+[[bin]]
+name = "registration_request"
+path = "fuzz_targets/registration_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "registration_upload"
+path = "fuzz_targets/registration_upload.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "credential_request"
+path = "fuzz_targets/credential_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "credential_finalization"
+path = "fuzz_targets/credential_finalization.rs"
+test = false
+doc = false
+bench = false

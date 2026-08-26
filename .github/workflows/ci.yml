@@ -1,0 +1,160 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: fmt, clippy, test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: cargo fmt --check
+        run: cargo fmt --all -- --check
+      - name: cargo clippy (all targets, warnings as errors)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: cargo test
+        run: cargo test --workspace
+
+  ignored-integration-tests:
+    name: security-critical #[ignore]d tests (Byzantine signers, real process boundaries, mid-ceremony failure)
+    # Release-gate re-verification, P7: these were previously never run in
+    # CI at all - `test`'s `cargo test --workspace` has no `--ignored` flag,
+    # so `byzantine_signer_tests.rs`'s two coordinator-vs-compromised-signer
+    # tests (the actual proof this system resists a Byzantine signer, not
+    # just an unreachable one) had zero CI coverage since the day they were
+    # written. Real bound ports/subprocesses are exactly why they were
+    # `#[ignore]`d from the routine job - the fix is a dedicated job that
+    # actually runs them, not leaving them permanently unexercised.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: broauth
+          POSTGRES_PASSWORD: broauth_ci_password
+          POSTGRES_DB: broauth_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U broauth -d broauth_ci"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://broauth:broauth_ci_password@localhost:5432/broauth_ci
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      # e2e_real_processes.rs spawns the real broauth-server/dkg-setup/
+      # broauth-signer binaries as subprocesses from target/debug - they
+      # must exist before that test runs, and cargo test alone does not
+      # build binary targets this test binary has no direct dependency on.
+      - name: cargo build --workspace (binaries e2e_real_processes.rs spawns)
+        run: cargo build --workspace
+      - name: byzantine_signer_tests (coordinator rejects a compromised signer's bad share)
+        run: cargo test -p broauth-server --test byzantine_signer_tests -- --ignored --nocapture
+      - name: mid_ceremony_failure_tests (round1 succeeds, that signer dies before round2)
+        run: cargo test -p broauth-server --test mid_ceremony_failure_tests -- --ignored --nocapture
+      - name: e2e_real_processes (genuinely separate OS processes, not just Tokio tasks)
+        run: cargo test -p broauth-server --test e2e_real_processes -- --ignored --nocapture --test-threads=1
+
+  docker-deployment-e2e:
+    name: live Docker deployment E2E (DPoP negative matrix, full OIDC authorize->userinfo flow)
+    # Release-gate re-verification, P7/P3/P4: closes the gap that let B1's
+    # "Docker/Deployment: CLOSED" status go unverified for as long as it did
+    # (docs/DESIGN_DELTA.md item 110) - a real `docker compose up` had never
+    # actually run in CI either. This job builds and runs the real compose
+    # stack and drives both live-server test files against it.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: docker compose up --wait --build
+        run: docker compose up --wait --build
+      - name: DPoP negative matrix against the live container
+        run: cargo test -p broauth-server --test dpop_negative_matrix_live_docker -- --ignored --nocapture
+      - name: full OIDC authorize -> token -> userinfo flow against the live container
+        run: cargo test -p broauth-server --test full_oidc_e2e_live_docker -- --ignored --nocapture
+      - name: docker compose logs (always, for post-mortem on failure)
+        if: always()
+        run: docker compose logs
+      - name: docker compose down -v
+        if: always()
+        run: docker compose down -v
+
+  deny:
+    name: cargo-deny (licenses, advisories, bans, sources)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: install cargo-deny
+        run: cargo install cargo-deny --locked
+      - run: cargo deny check
+
+  fuzz:
+    name: cargo-fuzz (60s per target, every attacker-reachable parser)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@nightly
+      - name: install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+      - name: broauth-token fuzz targets
+        working-directory: crates/broauth-token
+        run: |
+          cargo +nightly fuzz run dpop_proof -- -max_total_time=60
+          cargo +nightly fuzz run jws_verify -- -max_total_time=60
+          cargo +nightly fuzz run verifier_registry_kid_dispatch -- -max_total_time=60
+      - name: broauth-server fuzz targets
+        working-directory: crates/broauth-server
+        run: |
+          cargo +nightly fuzz run authorize_params -- -max_total_time=60
+          cargo +nightly fuzz run token_request -- -max_total_time=60
+          cargo +nightly fuzz run register_client_request -- -max_total_time=60
+      - name: broauth-opaque fuzz targets
+        working-directory: crates/broauth-opaque
+        run: |
+          cargo +nightly fuzz run registration_request -- -max_total_time=60
+          cargo +nightly fuzz run registration_upload -- -max_total_time=60
+          cargo +nightly fuzz run credential_request -- -max_total_time=60
+          cargo +nightly fuzz run credential_finalization -- -max_total_time=60
+      - name: broauth-frost fuzz targets
+        working-directory: crates/broauth-frost
+        run: |
+          cargo +nightly fuzz run frost_wire_formats -- -max_total_time=60
+
+  wasm:
+    name: broauth-web (wasm32 clippy + real build + headless-Chrome tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: wasm32-unknown-unknown
+      - name: cargo clippy (wasm32, warnings as errors)
+        run: cargo clippy -p broauth-web -p broauth-token --target wasm32-unknown-unknown --all-targets -- -D warnings
+      - name: build the real wasm-bindgen artifact (docs/DESIGN_DELTA.md item 46)
+        run: ./scripts/build-wasm.sh
+      - name: verify the expected bindgen output actually exists
+        run: |
+          test -f crates/broauth-web/static/pkg/broauth_web.js
+          test -f crates/broauth-web/static/pkg/broauth_web_bg.wasm
+      - name: install wasm-pack
+        run: cargo install wasm-pack --locked
+      - name: broauth-web wasm-bindgen-test (real headless Chrome, docs/AUDIT_NOTES.md's closed "zero automated tests" gap)
+        working-directory: crates/broauth-web
+        # ubuntu-latest ships Chrome preinstalled (actions/runner-images); wasm-pack
+        # downloads a version-matched chromedriver itself, same as verified locally.
+        run: wasm-pack test --headless --chrome

@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM login_flow_correlation WHERE id = $1\n               RETURNING user_id, server_login_state",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "login_flow_correlation",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "server_login_state",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "login_flow_correlation",
+            "name": "server_login_state"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "b4854bf6a7981e17c65696e116bf686f65dc1ecc36cea57c21b57c358f608295"
+}

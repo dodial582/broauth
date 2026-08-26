@@ -1,0 +1,11 @@
+{
+  "recommendations": [
+    "rust-lang.rust-analyzer",
+    "tamasfe.even-better-toml",
+    "fill-labs.dependi"
+  ],
+  "unwantedRecommendations": [
+    "rust-lang.rust",
+    "serayuzgur.crates"
+  ]
+}

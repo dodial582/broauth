@@ -1,0 +1,192 @@
+# One-command local/dev stack for BroAuth: Postgres, a 3-signer FROST
+# topology, a one-shot DKG ceremony, and the coordinator.
+#
+# `docker compose up` (a clean checkout, no manual setup) brings up:
+#   postgres -> signer1/signer2/signer3 (healthy) -> dkg-setup (runs once,
+#   exits 0) -> broauth-server
+# matching docs/DEPLOYMENT.md Sec.3's documented startup order exactly.
+#
+# Every literal secret value below (bearer tokens, age identities, the
+# Postgres password) is a freshly generated, LOCAL-DEV-ONLY value with no
+# other use anywhere - see docs/DEPLOYMENT.md's new "Docker Compose
+# Deployment" section for the full list, where each one is set, and what a
+# real deployment must do differently (docs/DEPLOYMENT.md Sec.7's
+# pre-launch checklist item 2 in particular: rotate every bearer token from
+# any placeholder before real use).
+#
+# Signer count: 3, not 2. docs/DEPLOYMENT.md Sec.1 documents why a 2-of-2
+# topology is unsafe to run (`credential::frost_sign` calls a *fixed*
+# prefix of `signers.json`, never a dynamically healthy subset - a 2-of-2
+# topology has zero spare capacity, and either signer going down stops all
+# issuance with nothing to promote in its place). min_signers=2 is the
+# smallest threshold at which "one compromised signer" and "enough signers
+# to forge" are different events; max_signers=3 is the smallest topology
+# with any spare capacity at all. See docs/DESIGN_DELTA_DRAFT_B1.md.
+
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: broauth
+      POSTGRES_PASSWORD: broauth_dev_password
+      POSTGRES_DB: broauth
+    volumes:
+      # postgres:18's official image requires the volume mounted at
+      # /var/lib/postgresql (not the old .../data subpath) - it now lays
+      # out data in a pg_ctlcluster-compatible, major-version-specific
+      # subdirectory itself. See docker-library/postgres#1259; mounting at
+      # .../data makes the image refuse to start ("unused mount/volume").
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U broauth -d broauth"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+    # Not published to the host on purpose - only broauth-server (on the
+    # same compose network) needs to reach it, matching
+    # docs/DEPLOYMENT.md Sec.7 checklist item 3 ("network access to
+    # Postgres itself is restricted to the coordinator"). Use
+    # `docker compose exec postgres psql ...` for local inspection instead
+    # of a host port mapping.
+
+  signer1:
+    build:
+      context: .
+      dockerfile: docker/broauth-signer.Dockerfile
+    environment:
+      SIGNER_IDENTIFIER: "1"
+      SIGNER_MAX_SIGNERS: "3"
+      SIGNER_MIN_SIGNERS: "2"
+      SIGNER_BEARER_TOKEN: "4a543c6920fe438d35fe28540dafac8d8424ea75a40f89bfd882ac1273d7a700"
+      SIGNER_SECRETS_DIR: /data
+      SIGNER_BIND_ADDR: 0.0.0.0:9100
+      BROAUTH_AGE_IDENTITY: "AGE-SECRET-KEY-10DK7RJGERCYYEG99TAJSJ4C22SE0FQLJMQVV7PKG63ASFK58308SLR8WJ2"
+    volumes:
+      - signer1-data:/data
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "9100"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  signer2:
+    build:
+      context: .
+      dockerfile: docker/broauth-signer.Dockerfile
+    environment:
+      SIGNER_IDENTIFIER: "2"
+      SIGNER_MAX_SIGNERS: "3"
+      SIGNER_MIN_SIGNERS: "2"
+      SIGNER_BEARER_TOKEN: "115c4beac74ce54138e0a8998fda12c7d84f4d42c12457c4e3f2333ed0193370"
+      SIGNER_SECRETS_DIR: /data
+      SIGNER_BIND_ADDR: 0.0.0.0:9100
+      BROAUTH_AGE_IDENTITY: "AGE-SECRET-KEY-14R0U9VPJSHUCD8YGCUTMXFVW8DA2Q5RYJEE370Q7FA0JC4F3U7WS0PP0N8"
+    volumes:
+      - signer2-data:/data
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "9100"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  signer3:
+    build:
+      context: .
+      dockerfile: docker/broauth-signer.Dockerfile
+    environment:
+      SIGNER_IDENTIFIER: "3"
+      SIGNER_MAX_SIGNERS: "3"
+      SIGNER_MIN_SIGNERS: "2"
+      SIGNER_BEARER_TOKEN: "7d15e7334bc9cf912c828f46b787c10bafa45b858e7953c628a0bc790605f859"
+      SIGNER_SECRETS_DIR: /data
+      SIGNER_BIND_ADDR: 0.0.0.0:9100
+      BROAUTH_AGE_IDENTITY: "AGE-SECRET-KEY-1Z4UHM9NG5TQA3YA8M0SWU4EA46YK6VYVHHDZQJL8TZTVUKHS6LVS2X4CXG"
+    volumes:
+      - signer3-data:/data
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "9100"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  # One-shot: runs the real DKG ceremony against signer1/2/3 once they
+  # report healthy, writes issuer-frost.json into the coordinator-secrets
+  # volume, then exits 0. Never restarts - a second `docker compose up`
+  # (or `docker compose run dkg-setup`) with issuer-frost.json already
+  # present in that volume hits dkg-setup.rs's own refusal-to-overwrite
+  # check and exits non-zero; see docs/DEPLOYMENT.md's new section for the
+  # real, observed output of that case.
+  dkg-setup:
+    build:
+      context: .
+      dockerfile: docker/dkg-setup.Dockerfile
+    restart: "no"
+    environment:
+      SECRETS_DIR: /secrets
+      # Rendered to $SECRETS_DIR/signers.json by docker/dkg-setup-entrypoint.sh
+      # on first run - hostnames are compose service names (resolved via
+      # the compose network's embedded DNS), ports are each signer's
+      # *internal* SIGNER_BIND_ADDR port, not any host-published one (none
+      # are published - see each signerN service above).
+      #
+      # `identifier` is NOT a plain integer on the wire, despite
+      # dkg-setup.rs's own error-message hint suggesting one: broauth_frost
+      # re-exports frost_ed25519::Identifier verbatim, whose
+      # `#[serde(try_from = "SerializableScalar<C>")]` impl (frost-core
+      # 3.0.0, src/identifier.rs + src/serialization.rs) serializes as a
+      # hex-encoded scalar string. Confirmed directly - not assumed from
+      # the hint - by round-tripping `Identifier::try_from(1u16..=3u16)`
+      # through `serde_json::to_string` and separately matching this
+      # workspace's own real secrets/signers.json, which uses the exact
+      # same string shape.
+      SIGNERS_CONFIG_JSON: |
+        {
+          "min_signers": 2,
+          "signers": [
+            {"identifier": "0100000000000000000000000000000000000000000000000000000000000000", "base_url": "http://signer1:9100", "bearer_token": "4a543c6920fe438d35fe28540dafac8d8424ea75a40f89bfd882ac1273d7a700"},
+            {"identifier": "0200000000000000000000000000000000000000000000000000000000000000", "base_url": "http://signer2:9100", "bearer_token": "115c4beac74ce54138e0a8998fda12c7d84f4d42c12457c4e3f2333ed0193370"},
+            {"identifier": "0300000000000000000000000000000000000000000000000000000000000000", "base_url": "http://signer3:9100", "bearer_token": "7d15e7334bc9cf912c828f46b787c10bafa45b858e7953c628a0bc790605f859"}
+          ]
+        }
+    volumes:
+      - coordinator-secrets:/secrets
+    depends_on:
+      signer1:
+        condition: service_healthy
+      signer2:
+        condition: service_healthy
+      signer3:
+        condition: service_healthy
+
+  broauth-server:
+    build:
+      context: .
+      dockerfile: docker/broauth-server.Dockerfile
+    environment:
+      DATABASE_URL: postgres://broauth:broauth_dev_password@postgres:5432/broauth
+      SECRETS_DIR: /secrets
+      BIND_ADDR: 0.0.0.0:8080
+      # Must match however this stack is actually reached - see
+      # docs/DEPLOYMENT.md Sec.2's table. Correct for `curl` against
+      # localhost:8080 on the same machine running `docker compose up`;
+      # override for anything else (a real deployment must also use HTTPS,
+      # per the same table).
+      ISSUER_URL: http://localhost:8080
+      BROAUTH_AGE_IDENTITY: "AGE-SECRET-KEY-1NFD6GGL2ZREE3VE8AZUDT7PHS2726QL3S3R7ZMTNW6SPD3U0GG4QUMS0LE"
+      RUST_LOG: info
+    ports:
+      - "8080:8080"
+    volumes:
+      - coordinator-secrets:/secrets
+    depends_on:
+      postgres:
+        condition: service_healthy
+      dkg-setup:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:
+  signer1-data:
+  signer2-data:
+  signer3-data:
+  coordinator-secrets:

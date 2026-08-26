@@ -1,0 +1,12 @@
+-- `dpop_jti_replay`'s only existing index is its `jti` primary key -
+-- correct for the replay check itself (`JtiReplayRepository::check_and_record`
+-- looks up by `jti`), but useless for `JtiReplayRepository::prune_older_than`,
+-- which filters on `seen_at`. Without an index on `seen_at`, that DELETE
+-- would need a full sequential scan of the entire table on every prune run
+-- - and this table grows by one row per DPoP-authenticated request, so the
+-- scan gets more expensive over time between prunes, working directly
+-- against the point of pruning (keeping the table small and the replay
+-- check itself, which is on the hot request path, fast). A plain btree
+-- index on `seen_at` turns "rows older than the retention window" into a
+-- cheap range scan instead.
+CREATE INDEX dpop_jti_replay_seen_at_idx ON dpop_jti_replay (seen_at);

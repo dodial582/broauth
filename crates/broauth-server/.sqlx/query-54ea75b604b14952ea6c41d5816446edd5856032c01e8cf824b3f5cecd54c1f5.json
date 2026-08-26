@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO revocation_events (event_type, subject_id, set_payload)\n               VALUES ($1, $2, $3) RETURNING sequence_number",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "sequence_number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "revocation_events",
+            "name": "sequence_number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "54ea75b604b14952ea6c41d5816446edd5856032c01e8cf824b3f5cecd54c1f5"
+}

@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>BroAuth login</title>
+</head>
+<body>
+<!--
+  Minimal, framework-free login page for /v1/oidc/authorize's "no browser
+  session yet" redirect. Runs the real OPAQUE client math (compiled to wasm
+  via broauth-web, not a hand-rolled JS reimplementation) against the
+  actual JSON API, then a real DPoP-authenticated fetch() to
+  /v1/oidc/authorize/complete to set the browser session cookie, then a
+  genuine top-level navigation back to /v1/oidc/authorize so the browser's
+  own redirect-following (and the cookie it just received) carries the
+  user on to the relying party, exactly like a real OIDC flow.
+-->
+<h1>BroAuth</h1>
+<p id="status">Loading...</p>
+
+<form id="auth-form" style="display: none">
+  <label>Email <input type="email" id="email" required /></label><br />
+  <label>Password <input type="password" id="password" required /></label><br />
+  <button type="submit" id="login-btn">Log in</button>
+  <button type="button" id="register-btn">Register</button>
+</form>
+
+<pre id="timing"></pre>
+<pre id="error" style="color: red"></pre>
+
+<script type="module">
+  // Absolute, not relative - a relative "./pkg/..." import resolves
+  // against the *last path segment* of the current URL, which for
+  // "/v1/oidc/login" (no trailing slash, since /authorize's redirect
+  // doesn't add one) would strip "login" as if it were a filename and
+  // resolve to the wrong place entirely.
+  import init, {
+    register_start,
+    login_start,
+    generate_device_public_key,
+    DpopKey,
+  } from "/v1/oidc/login/pkg/broauth_web.js";
+
+  const statusEl = document.getElementById("status");
+  const errorEl = document.getElementById("error");
+  const timingEl = document.getElementById("timing");
+  const params = new URLSearchParams(window.location.search);
+
+  async function main() {
+    await init();
+    statusEl.textContent = "Enter your email and password.";
+    document.getElementById("auth-form").style.display = "block";
+  }
+
+  async function postJson(path, body, extraHeaders) {
+    const res = await fetch(path, {
+      method: "POST",
+      headers: Object.assign({ "Content-Type": "application/json" }, extraHeaders || {}),
+      body: JSON.stringify(body),
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      throw new Error(json.message || json.error_description || `request to ${path} failed`);
+    }
+    return json;
+  }
+
+  async function doRegister(email, password) {
+    const t0 = performance.now();
+    const start = register_start(password);
+    const t1 = performance.now();
+    const startResp = await postJson("/v1/auth/register/start", {
+      email,
+      opaque_message1: start.message1,
+    });
+    const finish = start.finish(password, startResp.opaque_message2);
+    const t2 = performance.now();
+    await postJson("/v1/auth/register/finish", {
+      registration_id: startResp.registration_id,
+      opaque_message3: finish.message3,
+      device_pk: generate_device_public_key(),
+      claims: {},
+    });
+    timingEl.textContent =
+      `register_start (includes OPRF blind): ${(t1 - t0).toFixed(1)}ms\n` +
+      `register_finish (includes Argon2 envelope open): ${(t2 - t1).toFixed(1)}ms`;
+  }
+
+  async function doLoginAndComplete(email, password) {
+    const t0 = performance.now();
+    const start = login_start(password);
+    const t1 = performance.now();
+    const startResp = await postJson("/v1/auth/login/start", {
+      email,
+      opaque_message1: start.message1,
+    });
+    // Throws locally, before anything is sent to the server, if the
+    // password is wrong - see broauth-web's own doc comment on this.
+    const finish = start.finish(password, startResp.opaque_message2);
+    const t2 = performance.now();
+    timingEl.textContent =
+      `login_start (includes OPRF blind): ${(t1 - t0).toFixed(1)}ms\n` +
+      `login_finish (includes Argon2 envelope open): ${(t2 - t1).toFixed(1)}ms`;
+
+    const dpopKey = new DpopKey();
+    const finishProof = dpopKey.create_proof("POST", "/v1/auth/login/finish");
+    await postJson(
+      "/v1/auth/login/finish",
+      { login_id: startResp.login_id, opaque_message3: finish.message3 },
+      { DPoP: finishProof },
+    );
+
+    const completeProof = dpopKey.create_proof("POST", "/v1/oidc/authorize/complete");
+    await fetch("/v1/oidc/authorize/complete?" + params.toString(), {
+      method: "POST",
+      headers: { DPoP: completeProof },
+      redirect: "manual",
+    });
+
+    // The browser_sessions cookie is set now - a real top-level navigation
+    // lets the browser follow the redirect chain (authorize -> the
+    // relying party) itself, exactly as a real user's browser would.
+    window.location.href = "/v1/oidc/authorize?" + params.toString();
+  }
+
+  document.getElementById("auth-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    errorEl.textContent = "";
+    const email = document.getElementById("email").value;
+    const password = document.getElementById("password").value;
+    try {
+      statusEl.textContent = "Logging in...";
+      await doLoginAndComplete(email, password);
+    } catch (err) {
+      errorEl.textContent = String(err);
+      statusEl.textContent = "Login failed.";
+    }
+  });
+
+  document.getElementById("register-btn").addEventListener("click", async () => {
+    errorEl.textContent = "";
+    const email = document.getElementById("email").value;
+    const password = document.getElementById("password").value;
+    try {
+      statusEl.textContent = "Registering...";
+      await doRegister(email, password);
+      statusEl.textContent = "Registered. Now click \"Log in\".";
+    } catch (err) {
+      errorEl.textContent = String(err);
+      statusEl.textContent = "Registration failed.";
+    }
+  });
+
+  main();
+</script>
+</body>
+</html>

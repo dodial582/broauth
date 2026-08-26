@@ -1,0 +1,63 @@
+use std::sync::Arc;
+
+use sqlx::PgPool;
+
+use crate::config::IssuerConfig;
+
+/// Shared application state. `Clone` is cheap - every field is either
+/// `Arc`-wrapped, a plain small `String`, or (for `PgPool`) already
+/// internally reference-counted.
+///
+/// Previously also carried `jti_cache: Arc<JtiReplayCache>` and
+/// `flow: Arc<FlowCorrelation>` - both in-process state, both removed
+/// (docs/DESIGN_DELTA.md has the full account). DPoP replay protection
+/// and registration/login flow correlation are now `repository::JtiReplayRepository`/
+/// `repository::FlowCorrelationRepository`, backed by `pool` below like
+/// every other piece of durable state in this crate - a real fix for a
+/// real multi-instance gap `docs/AUDIT_NOTES.md`'s consolidated list
+/// named explicitly, not a cosmetic rename.
+#[derive(Clone)]
+pub struct AppState {
+    pub pool: PgPool,
+    pub issuer: Arc<IssuerConfig>,
+    /// This deployment's OIDC `issuer` identifier (an absolute https/http
+    /// URL, no trailing slash) - the value discovery's own `issuer` field
+    /// publishes, and the prefix every other endpoint URL in that document
+    /// is built from. New for the OIDC provider surface; nothing in
+    /// `IssuerConfig` (cryptographic material only) is the right place for
+    /// a deployment-address string like this.
+    pub issuer_url: String,
+    /// Shared HTTP client this coordinator uses to reach real, separate
+    /// `broauth-signer` processes for every FROST signing ceremony
+    /// (`credential::frost_sign`, `id_token::build_id_token`) -
+    /// `reqwest::Client` is internally connection-pooled and cheap to
+    /// clone, exactly like `PgPool`, so one instance is built at startup
+    /// and shared, never rebuilt per request.
+    pub http_client: reqwest::Client,
+    /// This process's own at-rest encryption identity (`age_identity::load_identity`,
+    /// `docs/OPERATIONS.md`) - previously used only inside `config::load`
+    /// to decrypt the OPAQUE server config and then dropped. Phase 3
+    /// (docs/NEXT_PHASE_PLAN.md) needs it again, live, for TOTP secret
+    /// encryption/decryption (`repository::TotpSecretRepository`,
+    /// `routes::totp`) - the same "encrypt to yourself" age pattern
+    /// `docs/OPERATIONS.md` already documents for the OPAQUE config and
+    /// each signer's `KeyPackage`, applied to a third kind of secret.
+    pub at_rest_identity: Arc<age::x25519::Identity>,
+    /// How stale a DPoP proof's `iat` may be before `dpop::verify_fresh_dpop_proof`
+    /// rejects it as no longer fresh - the single source of truth both that
+    /// check and `prune::spawn_dpop_jti_prune_task`'s retention window read
+    /// (docs/DESIGN_DELTA.md's pruning entry): a `dpop_jti_replay` row older
+    /// than this can never again be replayed (the freshness check would
+    /// reject it before the database is even consulted), so this is also
+    /// exactly how old a row must be before pruning it is safe. Previously a
+    /// private `const MAX_PROOF_AGE_SECONDS` inside `dpop.rs` - moved here,
+    /// config-driven, specifically so the freshness check and the prune
+    /// retention window cannot drift apart into two independently-hardcoded
+    /// numbers.
+    pub dpop_validity_seconds: i64,
+    /// How often `prune::spawn_dpop_jti_prune_task`'s background loop sweeps
+    /// `dpop_jti_replay` for rows older than `dpop_validity_seconds`. Purely
+    /// an operational cadence knob - unlike `dpop_validity_seconds`, nothing
+    /// else in this crate depends on its value for correctness.
+    pub dpop_prune_interval_seconds: u64,
+}

@@ -1,0 +1,197 @@
+use axum::extract::{Query, State};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum_extra::extract::CookieJar;
+use axum_extra::extract::cookie::{Cookie, SameSite};
+use chrono::Utc;
+use rand::RngCore;
+use serde::Deserialize;
+use url::Url;
+use uuid::Uuid;
+
+use super::error::OidcError;
+use crate::dpop::AuthenticatedSession;
+use crate::repository::{
+    AuthorizationCodeRepository, BrowserSessionRepository, OAuthClientRepository,
+};
+use crate::state::AppState;
+use crate::util::base64_encode;
+
+/// How long the interactive browser-login cookie stays valid - short,
+/// since its only job is carrying the user through the `/authorize`
+/// redirect it was just issued for, not acting as an ongoing session.
+const BROWSER_SESSION_COOKIE_LIFETIME_MINUTES: i64 = 10;
+
+const AUTHORIZATION_CODE_LIFETIME_SECONDS: i64 = 60;
+
+/// Read by `routes::oidc::authorize` (this file) and, in a later phase, by
+/// whatever completes the browser login and sets it. Never checked by any
+/// DPoP-protected endpoint - see docs/DESIGN_DELTA.md item 37. `pub`, not
+/// `pub(crate)`, so integration tests and the future login-completion
+/// handler share this single name rather than each hardcoding their own
+/// copy of the literal string.
+pub const BROWSER_SESSION_COOKIE: &str = "broauth_session";
+
+#[derive(Deserialize)]
+pub struct AuthorizeParams {
+    response_type: String,
+    client_id: String,
+    redirect_uri: String,
+    scope: String,
+    state: Option<String>,
+    code_challenge: String,
+    code_challenge_method: String,
+    nonce: Option<String>,
+}
+
+/// `GET /v1/oidc/authorize`. Reached by a real browser's top-level
+/// navigation, not a `fetch()` call - there is no `DPoP` header on this
+/// request, and there never can be (docs/DESIGN_DELTA.md item 37), so
+/// authentication here is a short-lived `browser_sessions` cookie, not the
+/// `AuthenticatedSession` extractor every other authenticated endpoint uses.
+pub async fn authorize(
+    State(app_state): State<AppState>,
+    jar: CookieJar,
+    Query(params): Query<AuthorizeParams>,
+) -> Result<Response, OidcError> {
+    if params.response_type != "code" {
+        return Err(OidcError::InvalidRequest);
+    }
+    // PKCE-S256 mandatory for every client, no exceptions - RFC 7636's
+    // "plain" method is never accepted.
+    if params.code_challenge_method != "S256" || params.code_challenge.is_empty() {
+        return Err(OidcError::InvalidRequest);
+    }
+    if !params.scope.split(' ').any(|s| s == "openid") {
+        return Err(OidcError::InvalidRequest);
+    }
+
+    let clients = OAuthClientRepository::new(&app_state.pool);
+    let client = clients
+        .find_by_id(&params.client_id)
+        .await?
+        .ok_or(OidcError::InvalidClient)?;
+    if !client
+        .redirect_uris
+        .iter()
+        .any(|u| u == &params.redirect_uri)
+    {
+        return Err(OidcError::InvalidClient);
+    }
+
+    let browser_sessions = BrowserSessionRepository::new(&app_state.pool);
+    let session_user_id = match jar
+        .get(BROWSER_SESSION_COOKIE)
+        .and_then(|c| c.value().parse::<Uuid>().ok())
+    {
+        Some(session_id) => browser_sessions
+            .find_active(session_id)
+            .await?
+            .map(|row| row.user_id),
+        None => None,
+    };
+
+    // No valid browser session yet - send the browser to the (not-yet-built,
+    // Phase 4) login page, preserving every original parameter so it can
+    // complete the flow and redirect back here, or straight to
+    // /v1/oidc/authorize/complete, once that page exists.
+    let Some(user_id) = session_user_id else {
+        let mut login_url = url::form_urlencoded::Serializer::new(String::from("/v1/oidc/login?"));
+        login_url
+            .append_pair("response_type", &params.response_type)
+            .append_pair("client_id", &params.client_id)
+            .append_pair("redirect_uri", &params.redirect_uri)
+            .append_pair("scope", &params.scope)
+            .append_pair("code_challenge", &params.code_challenge)
+            .append_pair("code_challenge_method", &params.code_challenge_method);
+        if let Some(state) = &params.state {
+            login_url.append_pair("state", state);
+        }
+        if let Some(nonce) = &params.nonce {
+            login_url.append_pair("nonce", nonce);
+        }
+        return Ok(Redirect::to(&login_url.finish()).into_response());
+    };
+
+    let mut code_bytes = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut code_bytes);
+    let code = base64_encode(&code_bytes);
+    let expires_at = Utc::now() + chrono::Duration::seconds(AUTHORIZATION_CODE_LIFETIME_SECONDS);
+
+    let codes = AuthorizationCodeRepository::new(&app_state.pool);
+    codes
+        .create(
+            &code,
+            &params.client_id,
+            user_id,
+            &params.redirect_uri,
+            &params.code_challenge,
+            &params.code_challenge_method,
+            &params.scope,
+            params.nonce.as_deref(),
+            expires_at,
+        )
+        .await?;
+
+    // `Url`'s own query-pair encoding, not hand-spliced string
+    // concatenation - correctly handles a `redirect_uri` that already has a
+    // query string, and correctly percent-encodes an arbitrary client-
+    // supplied `state` value.
+    let mut location = Url::parse(&params.redirect_uri).map_err(|_| OidcError::InvalidClient)?;
+    {
+        let mut query = location.query_pairs_mut();
+        query.append_pair("code", &code);
+        if let Some(state) = &params.state {
+            query.append_pair("state", state);
+        }
+    }
+
+    Ok(Redirect::to(location.as_str()).into_response())
+}
+
+/// `POST /v1/oidc/authorize/complete`. Called by the Phase 4 browser login
+/// page via `fetch()` - not a top-level navigation, so (unlike
+/// `authorize` above) it *can* carry a `DPoP` header, reusing the same
+/// `AuthenticatedSession` extractor every other authenticated endpoint
+/// uses. On success, sets the short-lived `browser_sessions` cookie
+/// `authorize` reads and redirects back to `/v1/oidc/authorize` with the
+/// exact same original parameters, so that handler's own client/PKCE
+/// validation runs again rather than being duplicated here.
+pub async fn authorize_complete(
+    State(app_state): State<AppState>,
+    session: AuthenticatedSession,
+    Query(params): Query<AuthorizeParams>,
+) -> Result<Response, OidcError> {
+    let expires_at =
+        Utc::now() + chrono::Duration::minutes(BROWSER_SESSION_COOKIE_LIFETIME_MINUTES);
+    let browser_sessions = BrowserSessionRepository::new(&app_state.pool);
+    let browser_session_id = browser_sessions.create(session.user_id, expires_at).await?;
+
+    let mut redirect_to =
+        url::form_urlencoded::Serializer::new(String::from("/v1/oidc/authorize?"));
+    redirect_to
+        .append_pair("response_type", &params.response_type)
+        .append_pair("client_id", &params.client_id)
+        .append_pair("redirect_uri", &params.redirect_uri)
+        .append_pair("scope", &params.scope)
+        .append_pair("code_challenge", &params.code_challenge)
+        .append_pair("code_challenge_method", &params.code_challenge_method);
+    if let Some(state) = &params.state {
+        redirect_to.append_pair("state", state);
+    }
+    if let Some(nonce) = &params.nonce {
+        redirect_to.append_pair("nonce", nonce);
+    }
+
+    let cookie = Cookie::build((BROWSER_SESSION_COOKIE, browser_session_id.to_string()))
+        .http_only(true)
+        .secure(true)
+        .same_site(SameSite::Lax)
+        .path("/")
+        .max_age(time::Duration::minutes(
+            BROWSER_SESSION_COOKIE_LIFETIME_MINUTES,
+        ))
+        .build();
+    let jar = CookieJar::new().add(cookie);
+
+    Ok((jar, Redirect::to(&redirect_to.finish())).into_response())
+}

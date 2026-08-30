@@ -1,3 +1,4 @@
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use sqlx::PgPool;
@@ -60,4 +61,13 @@ pub struct AppState {
     /// an operational cadence knob - unlike `dpop_validity_seconds`, nothing
     /// else in this crate depends on its value for correctness.
     pub dpop_prune_interval_seconds: u64,
+    /// Reverse proxies whose `X-Forwarded-For` header `rate_limit::resolve_client_ip`
+    /// is willing to trust for the real client IP a per-client rate-limit
+    /// bucket is keyed on. Empty by default (safe-by-default: an arbitrary
+    /// client cannot forge this header to land in someone else's bucket or
+    /// evade its own budget unless this deployment explicitly names its own
+    /// proxy's address here). No reverse-proxy deployment exists yet for
+    /// this project (a known, separate gap - docs/PRODUCTION_READINESS.md
+    /// area S) - this only matters once one does.
+    pub trusted_proxy_ips: Arc<Vec<IpAddr>>,
 }

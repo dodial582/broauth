@@ -8,14 +8,16 @@
 //! - see that function's own doc comment).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
+use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use broauth_server::rate_limit::LOGIN_RATE_LIMIT;
+use broauth_server::rate_limit::{LOGIN_RATE_LIMIT, LOGIN_RATE_LIMIT_GLOBAL};
 use broauth_server::routes::router;
 use broauth_server::state::AppState;
 use http_body_util::BodyExt;
@@ -24,6 +26,12 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 
 mod common;
+
+/// Every `send()` call that doesn't care about the caller's identity uses
+/// this fixed address (RFC 5737 `TEST-NET-3`, never a real routable host) -
+/// keeps every existing single-client test in this file exercising exactly
+/// one rate-limit bucket, same as before `ConnectInfo` existed here.
+const DEFAULT_TEST_IP: IpAddr = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 1));
 
 async fn test_state(pool: PgPool) -> (AppState, common::SignerGuard) {
     let (issuer, http_client, signers) = common::spawn_test_issuer().await;
@@ -36,20 +44,42 @@ async fn test_state(pool: PgPool) -> (AppState, common::SignerGuard) {
             at_rest_identity: Arc::new(age::x25519::Identity::generate()),
             dpop_validity_seconds: 60,
             dpop_prune_interval_seconds: 300,
+            trusted_proxy_ips: Arc::new(Vec::new()),
         },
         signers,
     )
 }
 
 async fn send(app: &Router, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+    send_from(app, method, path, body, DEFAULT_TEST_IP).await
+}
+
+/// Same as `send`, but lets the caller pick which IP the request appears to
+/// come from - `rate_limit::login_tier`/`admin_tier`/`default_tier` extract
+/// this via `ConnectInfo<SocketAddr>`, which in production comes from
+/// `into_make_service_with_connect_info` (real TCP peer) but in a `oneshot`
+/// test has no real socket to read, so it's supplied directly via
+/// `MockConnectInfo` - the same public, axum-documented mechanism
+/// `ConnectInfo`'s own extractor falls back to when no real connection
+/// exists (`axum::extract::connect_info` module docs).
+async fn send_from(
+    app: &Router,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    ip: IpAddr,
+) -> (StatusCode, Value) {
     let builder = Request::builder().method(method).uri(path);
-    let request = match body {
+    let mut request = match body {
         Some(json_body) => builder
             .header("content-type", "application/json")
             .body(Body::from(serde_json::to_vec(&json_body).unwrap()))
             .unwrap(),
         None => builder.body(Body::empty()).unwrap(),
     };
+    request
+        .extensions_mut()
+        .insert(MockConnectInfo(SocketAddr::new(ip, 0)));
     let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status();
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
@@ -221,6 +251,162 @@ async fn admin_tier_has_an_independent_budget_from_login(pool: PgPool) -> sqlx::
         status,
         StatusCode::TOO_MANY_REQUESTS,
         "admin tier must not share login's exhausted budget: {body:?}"
+    );
+    Ok(())
+}
+
+/// THE REGRESSION TEST for the real production-readiness-audit finding
+/// (docs/PRODUCTION_READINESS.md area T, downgraded PASS -> BROKEN): the
+/// bucket used to be keyed on `"{tier}:{matched_path}"` alone - every
+/// caller hitting the same route shared one budget, so one anonymous
+/// attacker exhausting it locked out every other real user of the
+/// deployment. Live-reproduced against the running container: 5 garbage
+/// requests from one source got an unrelated well-formed request from a
+/// *different* caller rejected with 429. This proves the fix at the same
+/// layer: client A (one IP) exhausts login-tier's budget; client B (a
+/// distinct IP) must still get through right after.
+#[sqlx::test]
+async fn a_different_client_ip_is_not_rate_limited_by_another_clients_traffic(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state);
+
+    let attacker_ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 66));
+    let victim_ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 77));
+    let garbage_body = json!({ "email": "nobody@example.com", "opaque_message1": "AA==" });
+
+    // Attacker exhausts their own budget on /v1/auth/login/start.
+    for attempt in 1..=LOGIN_RATE_LIMIT {
+        let (status, body) = send_from(
+            &app,
+            "POST",
+            "/v1/auth/login/start",
+            Some(garbage_body.clone()),
+            attacker_ip,
+        )
+        .await;
+        assert_ne!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS,
+            "attacker's own attempt {attempt} of {LOGIN_RATE_LIMIT} must not be rate limited yet: {body:?}"
+        );
+    }
+    let (status, body) = send_from(
+        &app,
+        "POST",
+        "/v1/auth/login/start",
+        Some(garbage_body.clone()),
+        attacker_ip,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "attacker must be rate limited on their own budget: {body:?}"
+    );
+
+    // The bug: a well-formed request from a genuinely different caller,
+    // right after, must NOT be caught by the attacker's exhausted bucket.
+    let (status, body) = send_from(
+        &app,
+        "POST",
+        "/v1/auth/login/start",
+        Some(json!({ "email": "victim@example.com", "opaque_message1": "AA==" })),
+        victim_ip,
+    )
+    .await;
+    assert_ne!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "a different client IP must not share the attacker's exhausted bucket: {body:?}"
+    );
+    Ok(())
+}
+
+/// The per-client fix must not have quietly turned per-client limiting off
+/// by, say, always taking the `min` with a huge global ceiling that never
+/// binds - a single source hammering the login tier past its own limit
+/// must still be rejected, and cheaply so it doesn't cost this test a
+/// full-tier's worth of the global ceiling to prove.
+#[sqlx::test]
+async fn a_single_source_is_still_rate_limited_on_its_own_budget(pool: PgPool) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state);
+    let ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 88));
+
+    for _ in 1..=LOGIN_RATE_LIMIT {
+        send_from(
+            &app,
+            "POST",
+            "/v1/auth/login/start",
+            Some(json!({ "email": "nobody@example.com", "opaque_message1": "AA==" })),
+            ip,
+        )
+        .await;
+    }
+    let (status, body) = send_from(
+        &app,
+        "POST",
+        "/v1/auth/login/start",
+        Some(json!({ "email": "nobody@example.com", "opaque_message1": "AA==" })),
+        ip,
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body:?}");
+    Ok(())
+}
+
+/// The emergency/global ceiling: even spread across many distinct client
+/// IPs (so no single per-client bucket ever binds), a route's *aggregate*
+/// traffic must still be bounded once it crosses `LOGIN_RATE_LIMIT_GLOBAL`
+/// - the backstop against a distributed flood, not just a single-source
+/// one. Uses `register/start` (a separate independent budget from
+/// `login/start`, per the existing per-route-independence test above) so
+/// this doesn't collide with the other tests' use of `login/start`.
+#[sqlx::test]
+async fn distributed_clients_still_hit_the_global_ceiling(pool: PgPool) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state);
+
+    for i in 0..LOGIN_RATE_LIMIT_GLOBAL {
+        // A fresh IP per request - each stays far under its own per-client
+        // limit, so only the global bucket can be what eventually rejects.
+        let ip = IpAddr::V4(Ipv4Addr::new(
+            10,
+            ((i / 65536) % 256) as u8,
+            ((i / 256) % 256) as u8,
+            (i % 256) as u8,
+        ));
+        let (status, body) = send_from(
+            &app,
+            "POST",
+            "/v1/auth/register/start",
+            Some(json!({ "email": format!("user{i}@example.com"), "opaque_message1": "AA==" })),
+            ip,
+        )
+        .await;
+        assert_ne!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS,
+            "request {i} of {LOGIN_RATE_LIMIT_GLOBAL} (global ceiling) must not be rejected yet: {body:?}"
+        );
+    }
+
+    // One more, from yet another fresh IP - the global ceiling must now bind.
+    let ip = IpAddr::V4(Ipv4Addr::new(10, 200, 200, 200));
+    let (status, body) = send_from(
+        &app,
+        "POST",
+        "/v1/auth/register/start",
+        Some(json!({ "email": "one_too_many@example.com", "opaque_message1": "AA==" })),
+        ip,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "the global ceiling must eventually bind against a distributed flood: {body:?}"
     );
     Ok(())
 }

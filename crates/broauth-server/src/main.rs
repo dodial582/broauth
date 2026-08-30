@@ -1,4 +1,5 @@
 use std::env;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -45,6 +46,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(300);
+    // Comma-separated proxy IPs this deployment's own reverse proxy is
+    // reachable from - empty by default, meaning `rate_limit::resolve_client_ip`
+    // never trusts `X-Forwarded-For` and always uses the real TCP peer
+    // address. Malformed entries are dropped rather than failing startup -
+    // a typo here should degrade to "ignore this one address", not take the
+    // whole process down.
+    let trusted_proxy_ips: Vec<IpAddr> = env::var("TRUSTED_PROXY_IPS")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| s.parse().ok())
+        .collect();
 
     let pool = PgPoolOptions::new()
         .max_connections(10)
@@ -68,6 +82,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         at_rest_identity: Arc::new(at_rest_identity),
         dpop_validity_seconds,
         dpop_prune_interval_seconds,
+        trusted_proxy_ips: Arc::new(trusted_proxy_ips),
     };
 
     broauth_server::prune::spawn_dpop_jti_prune_task(
@@ -79,7 +94,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = router(state);
     let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
     println!("broauth-server listening on {bind_addr}");
-    axum::serve(listener, app).await?;
+    // `with_connect_info` is what makes `ConnectInfo<SocketAddr>` extractable
+    // in `rate_limit`'s middleware at all - without it the real peer address
+    // is never in a request's extensions and that extractor rejects every
+    // request with a 500 (`docs/DESIGN_DELTA.md`'s rate-limiting entry).
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
 
     Ok(())
 }

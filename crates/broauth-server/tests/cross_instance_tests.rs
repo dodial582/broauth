@@ -29,10 +29,12 @@
 //! external, not in-process.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
+use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -78,10 +80,18 @@ async fn test_state(pool: PgPool) -> (AppState, common::SignerGuard) {
             at_rest_identity: Arc::new(age::x25519::Identity::generate()),
             dpop_validity_seconds: 60,
             dpop_prune_interval_seconds: 300,
+            trusted_proxy_ips: Arc::new(Vec::new()),
         },
         signers,
     )
 }
+
+/// This file simulates "the same client" hitting two different instances
+/// (`instance_a`/`instance_b`), so every call uses this one fixed address
+/// (RFC 5737 `TEST-NET-3`) - both instances must land the identical
+/// caller in the identical per-client bucket for the cross-instance
+/// assertions below to mean what they say.
+const SIMULATED_CLIENT_IP: IpAddr = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 200));
 
 async fn send(
     app: &Router,
@@ -98,13 +108,16 @@ async fn send(
     if let Some(cred) = admin_credential {
         builder = builder.header("X-Admin-Credential", cred);
     }
-    let request = match body {
+    let mut request = match body {
         Some(json_body) => builder
             .header("content-type", "application/json")
             .body(Body::from(serde_json::to_vec(&json_body).unwrap()))
             .unwrap(),
         None => builder.body(Body::empty()).unwrap(),
     };
+    request
+        .extensions_mut()
+        .insert(MockConnectInfo(SocketAddr::new(SIMULATED_CLIENT_IP, 0)));
     let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status();
     let bytes = response.into_body().collect().await.unwrap().to_bytes();

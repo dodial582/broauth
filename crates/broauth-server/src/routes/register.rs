@@ -94,6 +94,31 @@ pub struct RegisterFinishResponse {
 const RESERVED_CLAIM_KEYS: [&str; 2] = ["admin_id", "jkt"];
 const RESERVED_ROLE_VALUE: &str = "admin";
 
+/// Real, confirmed finding (internal adversarial audit, Track 1): Postgres's
+/// `jsonb` type rejects an embedded NUL byte outright (`ERROR: null
+/// character not permitted`) - confirmed directly via `psql`, not assumed.
+/// Before this check existed, a `claims` value containing `a literal NUL byte` anywhere
+/// (a string value, at any nesting depth) passed `claims_as_map`, passed a
+/// real FROST signing ceremony (which burns a real, single-use nonce per
+/// signer regardless of outcome), and only then failed at the
+/// `CredentialRepository::create` JSONB insert - an unauthenticated,
+/// trivially-reproducible `500` instead of a clean `400`, plus a real
+/// resource cost (the wasted ceremony) an attacker could repeat cheaply.
+/// Checked recursively - nesting the NUL byte inside a nested
+/// object/array is not read by any authorization check, but it is still
+/// serialized into the same JSONB column and hits the identical Postgres
+/// rejection, so a shallow, top-level-only check would have missed it.
+fn contains_null_byte(value: &Value) -> bool {
+    match value {
+        Value::String(s) => s.contains('\0'),
+        Value::Object(map) => map
+            .iter()
+            .any(|(key, val)| key.contains('\0') || contains_null_byte(val)),
+        Value::Array(items) => items.iter().any(contains_null_byte),
+        Value::Null | Value::Bool(_) | Value::Number(_) => false,
+    }
+}
+
 /// Claims arrive as a JSON object at the API boundary; signed and stored as a
 /// `BTreeMap` (docs/DESIGN_DELTA.md: `HashMap` iteration order is not stable,
 /// and the FROST signature must be reproducible). Anything that isn't a JSON
@@ -102,12 +127,14 @@ const RESERVED_ROLE_VALUE: &str = "admin";
 /// The single choke point both public credential-issuing endpoints
 /// (`register_finish` below and `routes::recovery::redeem`) funnel through
 /// before calling `credential::issue_credential` - rejects `admin_id`/`jkt`
-/// outright (by key presence, any value) and `role: "admin"` specifically
+/// outright (by key presence, any value), `role: "admin"` specifically
 /// (any other `role` value passes through unchanged, matching every
-/// existing caller's own convention), not by silently stripping them. A
-/// caller attempting one gets an honest, distinguishable
-/// `ServerError::ReservedClaimKey`, not a credential that quietly omits
-/// what it asked for.
+/// existing caller's own convention), and any claim containing an embedded
+/// NUL byte anywhere (see `contains_null_byte`) - not by silently
+/// stripping any of them. A caller attempting one gets an honest,
+/// distinguishable `ServerError::ReservedClaimKey`/`MalformedRequest`, not
+/// a credential that quietly omits what it asked for, and not an
+/// unhandled 500 three layers downstream.
 pub(crate) fn claims_as_map(claims: Value) -> Result<BTreeMap<String, Value>, ServerError> {
     match claims {
         Value::Object(map) => {
@@ -116,6 +143,9 @@ pub(crate) fn claims_as_map(claims: Value) -> Result<BTreeMap<String, Value>, Se
             }
             if map.get("role").and_then(Value::as_str) == Some(RESERVED_ROLE_VALUE) {
                 return Err(ServerError::ReservedClaimKey);
+            }
+            if contains_null_byte(&Value::Object(map.clone())) {
+                return Err(ServerError::MalformedRequest);
             }
             Ok(map.into_iter().collect())
         }

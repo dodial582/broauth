@@ -57,6 +57,7 @@ fn test_app_state(
         at_rest_identity: Arc::new(age::x25519::Identity::generate()),
         dpop_validity_seconds: 60,
         dpop_prune_interval_seconds: 300,
+        trusted_proxy_ips: Arc::new(Vec::new()),
     }
 }
 

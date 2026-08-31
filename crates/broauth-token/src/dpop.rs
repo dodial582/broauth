@@ -30,11 +30,13 @@ use web_time::{SystemTime, UNIX_EPOCH};
 /// they're kept structurally separate here too.
 ///
 /// What's still fixed, not attacker-controlled, despite the key being
-/// embedded: the algorithm. `alg` must be exactly `"EdDSA"` and `jwk.kty`/
-/// `jwk.crv` must be exactly `"OKP"`/`"Ed25519"` - there is no path here that
-/// accepts any other algorithm or key type, so this isn't a reintroduction of
-/// alg-confusion risk, just a different (and RFC-mandated) place for the key
-/// to live.
+/// embedded: the algorithm. `alg` must be exactly `"EdDSA"` or `"Ed25519"`
+/// (RFC 9864's fully-specified identifier for the same operation - both
+/// accepted, see `verify_dpop_proof`) and `jwk.kty`/`jwk.crv` must be
+/// exactly `"OKP"`/`"Ed25519"` - there is no path here that accepts any
+/// other algorithm or key type, so this isn't a reintroduction of
+/// alg-confusion risk, just two spellings (one current, one deprecated but
+/// still real) of the same RFC-mandated place for the key to live.
 #[derive(Debug, Deserialize)]
 struct RawDpopHeader {
     alg: String,
@@ -57,6 +59,17 @@ struct RawDpopClaims {
     htu: String,
     iat: u64,
     jti: String,
+    /// RFC 9449 §4.3: base64url(SHA-256(access_token)), present only on a
+    /// proof accompanying a request that also carries an access token.
+    /// Optional at this format-verification layer on purpose - not every
+    /// DPoP proof this codebase verifies accompanies a token yet (the
+    /// login-establishing proof and the token-endpoint's own proof both
+    /// predate any token existing); whether `ath` is *required* is call-site
+    /// policy, decided by `broauth-server`'s DPoP middleware, the same
+    /// separation of concerns this module's own doc comment already states
+    /// for freshness/replay/method-URL checks.
+    #[serde(default)]
+    ath: Option<String>,
 }
 
 /// A successfully verified DPoP proof: the claims it made, and the JWK
@@ -69,6 +82,7 @@ pub struct VerifiedDpopProof {
     pub iat: u64,
     pub jti: String,
     pub jkt: String,
+    pub ath: Option<String>,
 }
 
 fn b64_decode(input: &str) -> Result<Vec<u8>, VerifyError> {
@@ -91,8 +105,9 @@ fn jwk_thumbprint(crv: &str, kty: &str, x: &str) -> String {
 }
 
 /// Verifies a compact JWS as an RFC 9449 DPoP proof: strict header shape
-/// (`alg`, `typ`, `jwk` only - no `jku`/`x5u`/`crit`, no algorithm or key type
-/// other than EdDSA/OKP/Ed25519), signature verification against the
+/// (`alg`, `typ`, `jwk` only - no `jku`/`x5u`/`crit`, `alg` must be
+/// `"EdDSA"` or `"Ed25519"`, key type/curve must be OKP/Ed25519),
+/// signature verification against the
 /// embedded key, and presence of all four required claims (`htm`, `htu`,
 /// `iat`, `jti`). Returns the claims plus the RFC 7638 thumbprint of the
 /// verifying key - it does not itself check freshness, replay, method/URL
@@ -117,7 +132,13 @@ pub fn verify_dpop_proof(token: &str) -> Result<VerifiedDpopProof, VerifyError> 
             return Err(VerifyError::DisallowedHeaderField(forbidden));
         }
     }
-    if header.alg != "EdDSA" {
+    // RFC 9864 (Oct 2025, docs/PROTOCOL_CONFORMANCE.md) deprecates the
+    // "polymorphic" `"EdDSA"` identifier (needs `crv` to fully determine
+    // the operation) in favor of the "fully-specified" `"Ed25519"` one - a
+    // real, current, mainstream OIDC client library emits the latter by
+    // default and was rejected outright before this widened to accept
+    // both. Never narrows: every proof that verified before still does.
+    if header.alg != "EdDSA" && header.alg != "Ed25519" {
         return Err(VerifyError::AlgorithmMismatch);
     }
     if header.typ != "dpop+jwt" {
@@ -158,7 +179,17 @@ pub fn verify_dpop_proof(token: &str) -> Result<VerifiedDpopProof, VerifyError> 
         iat: claims.iat,
         jti: claims.jti,
         jkt,
+        ath: claims.ath,
     })
+}
+
+/// RFC 9449 §4.3: `base64url(SHA-256(access_token))`, computed over the
+/// access token exactly as it appears on the wire (the `Authorization`
+/// header's token value) - the one true way both a proof's creator and its
+/// verifier must derive `ath`, kept here so neither side can drift from the
+/// other on hash function, encoding, or input bytes.
+pub fn access_token_hash(access_token: &str) -> String {
+    b64_encode(&Sha256::digest(access_token.as_bytes()))
 }
 
 fn b64_encode(bytes: &[u8]) -> String {
@@ -171,6 +202,27 @@ fn b64_encode(bytes: &[u8]) -> String {
 /// `jti` and `iat` are generated here, not supplied by the caller, so nothing
 /// upstream can accidentally reuse a `jti` across two proofs.
 pub fn create_dpop_proof(signing_key: &SigningKey, htm: &str, htu: &str) -> String {
+    create_dpop_proof_inner(signing_key, htm, htu, None)
+}
+
+/// Same as `create_dpop_proof`, but with the `ath` claim (RFC 9449 §4.3)
+/// binding this proof to `access_token` - what a caller presenting a
+/// previously-issued access token alongside this proof must produce.
+pub fn create_dpop_proof_with_ath(
+    signing_key: &SigningKey,
+    htm: &str,
+    htu: &str,
+    access_token: &str,
+) -> String {
+    create_dpop_proof_inner(signing_key, htm, htu, Some(access_token_hash(access_token)))
+}
+
+fn create_dpop_proof_inner(
+    signing_key: &SigningKey,
+    htm: &str,
+    htu: &str,
+    ath: Option<String>,
+) -> String {
     let verifying_key = signing_key.verifying_key();
     let x = b64_encode(verifying_key.as_bytes());
 
@@ -191,7 +243,10 @@ pub fn create_dpop_proof(signing_key: &SigningKey, htm: &str, htu: &str) -> Stri
         .map(|d| d.as_secs())
         .unwrap_or(0);
 
-    let payload = serde_json::json!({"htm": htm, "htu": htu, "iat": iat, "jti": jti});
+    let mut payload = serde_json::json!({"htm": htm, "htu": htu, "iat": iat, "jti": jti});
+    if let Some(ath) = ath {
+        payload["ath"] = serde_json::Value::String(ath);
+    }
 
     // Infallible: same reasoning as sign.rs - serializing an already-constructed
     // serde_json::Value cannot fail.

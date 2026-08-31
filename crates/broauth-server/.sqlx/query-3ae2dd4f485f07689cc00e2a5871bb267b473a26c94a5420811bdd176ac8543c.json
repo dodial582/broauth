@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO service_protection_buckets (resource_class, tokens, updated_at)\n               VALUES ($1, $2, now())\n               ON CONFLICT (resource_class) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3ae2dd4f485f07689cc00e2a5871bb267b473a26c94a5420811bdd176ac8543c"
+}

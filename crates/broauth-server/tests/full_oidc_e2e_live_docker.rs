@@ -51,12 +51,28 @@ fn now() -> u64 {
 }
 
 fn build_proof(key: &SigningKey, htm: &str, htu: &str) -> String {
+    build_proof_inner(key, htm, htu, None)
+}
+
+// Mirrors broauth_token::create_dpop_proof_with_ath (crates/broauth-token/src/dpop.rs):
+// `ath` = base64url(SHA-256(access_token)), required by RFC 9449 SS7 since release
+// blocker B1/item 114 made AuthenticatedSession bind proofs to the presented token.
+fn build_proof_with_ath(key: &SigningKey, htm: &str, htu: &str, token: &str) -> String {
+    let ath = b64(&Sha256::digest(token.as_bytes()));
+    build_proof_inner(key, htm, htu, Some(ath))
+}
+
+fn build_proof_inner(key: &SigningKey, htm: &str, htu: &str, ath: Option<String>) -> String {
     let x = b64(key.verifying_key().as_bytes());
     let header = serde_json::json!({
         "alg": "EdDSA", "typ": "dpop+jwt",
         "jwk": {"kty": "OKP", "crv": "Ed25519", "x": x},
     });
-    let payload = serde_json::json!({"htm": htm, "htu": htu, "iat": now(), "jti": random_jti()});
+    let mut payload =
+        serde_json::json!({"htm": htm, "htu": htu, "iat": now(), "jti": random_jti()});
+    if let Some(ath) = ath {
+        payload["ath"] = serde_json::Value::String(ath);
+    }
     let header_b64 = b64(&serde_json::to_vec(&header).unwrap());
     let payload_b64 = b64(&serde_json::to_vec(&payload).unwrap());
     let signature = key.sign(format!("{header_b64}.{payload_b64}").as_bytes());
@@ -208,18 +224,30 @@ async fn full_oidc_authorize_to_userinfo_flow_against_live_docker_server() {
         .await
         .unwrap();
     assert_eq!(login_finish.status(), reqwest::StatusCode::OK);
+    let login_finish_body: serde_json::Value = login_finish.json().await.unwrap();
+    let session_id = login_finish_body["session_id"]
+        .as_str()
+        .expect("login/finish must return session_id")
+        .to_string();
     println!("Step 3 real login completed");
 
-    // Step 4: POST /authorize/complete - the login page's own fetch() call,
-    // DPoP-authenticated with the just-established session's key, carrying
-    // the original authorize params so it can hand back the exact same
-    // request context.
-    let complete_proof = build_proof(&login_dpop_key, "POST", "/v1/oidc/authorize/complete");
+    // Step 4: POST /authorize/complete - the login page's own fetch() call.
+    // AuthenticatedSession (release blocker B1/item 114) requires both the
+    // DPoP proof's `ath` claim and an `Authorization: DPoP <session_id>`
+    // header bound to the exact session token presented, not just a
+    // correctly-keyed proof.
+    let complete_proof = build_proof_with_ath(
+        &login_dpop_key,
+        "POST",
+        "/v1/oidc/authorize/complete",
+        &session_id,
+    );
     let complete = no_redirect
         .post(format!(
             "{BASE}/v1/oidc/authorize/complete?{authorize_query}"
         ))
         .header("DPoP", complete_proof)
+        .header("Authorization", format!("DPoP {session_id}"))
         .send()
         .await
         .unwrap();
@@ -367,7 +395,8 @@ async fn full_oidc_authorize_to_userinfo_flow_against_live_docker_server() {
     // Step 8: GET /userinfo with the access token's DPoP binding (same key
     // used at /token, since that request created the session jkt is bound
     // to).
-    let userinfo_proof = build_proof(&token_dpop_key, "GET", "/v1/oidc/userinfo");
+    let userinfo_proof =
+        build_proof_with_ath(&token_dpop_key, "GET", "/v1/oidc/userinfo", &access_token);
     let userinfo: serde_json::Value = client
         .get(format!("{BASE}/v1/oidc/userinfo"))
         .header("DPoP", userinfo_proof)

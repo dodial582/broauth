@@ -43,13 +43,25 @@ fn login_page_dir() -> String {
 fn login_routes() -> Router<AppState> {
     Router::new()
         .route("/v1/auth/register/start", post(register::register_start))
-        .route("/v1/auth/register/finish", post(register::register_finish))
         .route("/v1/auth/login/start", post(login::login_start))
         .route("/v1/auth/login/finish", post(login::login_finish))
         .route("/v1/auth/recovery/register", post(recovery::register))
-        .route("/v1/auth/recovery/redeem", post(recovery::redeem))
         .route("/v1/auth/totp/enroll", post(totp::enroll))
         .route("/v1/auth/totp/confirm", post(totp::confirm))
+}
+
+/// RL-004 (docs/RATE_LIMITING_SECURITY_MODEL.md §4,
+/// docs/RATE_LIMITING_DECISIONS.md §3): the two routes that trigger a
+/// real FROST signing ceremony - a genuine network round trip to the
+/// separate signer processes, not just a database write - split out of
+/// `login_routes()` into their own group so `rate_limit::expensive_tier`
+/// can check them against the "expensive" service-protection resource
+/// class instead of "cheap", independent of every other login-tier
+/// route's budget.
+fn expensive_routes() -> Router<AppState> {
+    Router::new()
+        .route("/v1/auth/register/finish", post(register::register_finish))
+        .route("/v1/auth/recovery/redeem", post(recovery::redeem))
 }
 
 fn admin_routes() -> Router<AppState> {
@@ -95,23 +107,29 @@ fn default_routes() -> Router<AppState> {
 }
 
 /// Endpoints wired in the exact order docs/API_DESIGN.md lists them,
-/// grouped into three tiers (`rate_limit` module) - login, admin, and
-/// everything else - real production behavior, rate limiting always
-/// applied. Static asset serving (the WASM login page, `nest_service`
-/// below) is deliberately outside all three tiers: it's unauthenticated
-/// file serving, not an API endpoint in the sense this rate limiting
-/// targets, and a real deployment would typically front this with a
-/// CDN/reverse proxy handling that concern (docs/OPERATIONS.md already
-/// assumes a real deployment exists around this service, not a bare,
-/// internet-facing process).
+/// grouped into four tiers (`rate_limit` module) - login, admin,
+/// expensive (FROST-ceremony-triggering), and everything else - real
+/// production behavior, rate limiting always applied. Static asset
+/// serving (the WASM login page, `nest_service` below) is deliberately
+/// outside all four tiers: it's unauthenticated file serving, not an API
+/// endpoint in the sense this rate limiting targets, and a real
+/// deployment would typically front this with a CDN/reverse proxy
+/// handling that concern (docs/OPERATIONS.md already assumes a real
+/// deployment exists around this service, not a bare, internet-facing
+/// process).
 pub fn router(state: AppState) -> Router {
     let login =
         login_routes().route_layer(from_fn_with_state(state.clone(), rate_limit::login_tier));
+    let expensive = expensive_routes().route_layer(from_fn_with_state(
+        state.clone(),
+        rate_limit::expensive_tier,
+    ));
     let admin =
         admin_routes().route_layer(from_fn_with_state(state.clone(), rate_limit::admin_tier));
     let default =
         default_routes().route_layer(from_fn_with_state(state.clone(), rate_limit::default_tier));
     login
+        .merge(expensive)
         .merge(admin)
         .merge(default)
         .merge(observability_routes())
@@ -125,25 +143,26 @@ pub fn router(state: AppState) -> Router {
 /// The exact same routes as `router`, **without** any rate limiting -
 /// exists only for this crate's own test suite. Real per-account/
 /// per-credential business logic this codebase already had before rate
-/// limiting existed (`account_locks_after_max_failed_login_attempts`,
-/// TOTP's replay cache, recovery's permanent-lock threshold) intentionally
-/// drives many rapid, sequential requests at the *same* login-group
-/// endpoints to prove that *unrelated* logic - the new, tight, real
-/// site-wide rate limit (`rate_limit::LOGIN_RATE_LIMIT` is deliberately
-/// as low as this codebase's own lockout thresholds, see `rate_limit`'s
-/// doc comments) would otherwise fire first and mask what those tests are
-/// actually checking. Rate limiting's own behavior is proved separately,
-/// against the real `router` above, in `tests/rate_limit_tests.rs`. This
-/// function must never be reachable from `main.rs` or any other
-/// production code path - only `#[cfg(test)]`-gated... in practice,
-/// `pub(crate)` plus "only ever called from `tests/`" would need the
-/// `tests/` directory to reach into crate-private items, which
-/// integration tests cannot do, so this is `pub`, not `pub(crate)`,
-/// exactly the same visibility every other test-consumed item
-/// (`repository::*`, `credential::issue_credential_with_lifetime`) in
-/// this crate's public API already has.
+/// limiting existed (`correct_password_succeeds_even_after_max_failed_attempts_trip_the_lock`,
+/// TOTP's replay cache, recovery's lock threshold) intentionally drives
+/// many rapid, sequential requests at the *same* login-group endpoints to
+/// prove that *unrelated* logic - the tight, real site-wide rate limit
+/// (`rate_limit::LOGIN_RATE_LIMIT` is deliberately as low as this
+/// codebase's own lockout thresholds, see `rate_limit`'s doc comments)
+/// would otherwise fire first and mask what those tests are actually
+/// checking. Rate limiting's own behavior is proved separately, against
+/// the real `router` above, in `tests/rate_limit_tests.rs`. This function
+/// must never be reachable from `main.rs` or any other production code
+/// path - only `#[cfg(test)]`-gated... in practice, `pub(crate)` plus
+/// "only ever called from `tests/`" would need the `tests/` directory to
+/// reach into crate-private items, which integration tests cannot do, so
+/// this is `pub`, not `pub(crate)`, exactly the same visibility every
+/// other test-consumed item (`repository::*`,
+/// `credential::issue_credential_with_lifetime`) in this crate's public
+/// API already has.
 pub fn router_without_rate_limits(state: AppState) -> Router {
     login_routes()
+        .merge(expensive_routes())
         .merge(admin_routes())
         .merge(default_routes())
         .merge(observability_routes())

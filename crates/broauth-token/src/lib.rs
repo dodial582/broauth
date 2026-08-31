@@ -12,7 +12,10 @@ mod key;
 mod sign;
 mod verifier;
 
-pub use dpop::{VerifiedDpopProof, create_dpop_proof, verify_dpop_proof};
+pub use dpop::{
+    VerifiedDpopProof, access_token_hash, create_dpop_proof, create_dpop_proof_with_ath,
+    verify_dpop_proof,
+};
 pub use error::VerifyError;
 pub use key::{BoundKey, HmacSecret};
 pub use sign::{sign_ed25519, sign_hmac_sha256};

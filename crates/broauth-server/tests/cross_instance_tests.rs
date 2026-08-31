@@ -272,6 +272,187 @@ async fn rate_limit_hit_on_instance_a_is_enforced_by_instance_b(pool: PgPool) ->
     Ok(())
 }
 
+/// (b2) RL-002/RL-007, extended to the new service-protection layer
+/// (docs/RATE_LIMITING_DECISIONS.md revision 2): the token bucket in
+/// `service_protection_buckets` must be shared across instances exactly
+/// like the per-client counter in (b) above - it lives in Postgres, not
+/// either instance's memory. Exhausted via many distinct simulated IPs on
+/// instance A (so no single per-client bucket binds first), then
+/// confirmed still exhausted on instance B, which never itself handled
+/// any of those requests.
+#[sqlx::test]
+async fn service_protection_bucket_exhausted_on_instance_a_is_enforced_by_instance_b(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let instance_a = router(state.clone());
+    let instance_b = router(state.clone());
+
+    for i in 0..(broauth_server::rate_limit::SERVICE_CHEAP_CAPACITY as u32 + 5) {
+        let ip = IpAddr::V4(Ipv4Addr::new(
+            10,
+            ((i / 65536) % 256) as u8,
+            ((i / 256) % 256) as u8,
+            (i % 256) as u8,
+        ));
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/v1/auth/register/start")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::to_vec(
+                    &json!({ "email": format!("cross{i}@example.com"), "opaque_message1": "AA==" }),
+                )
+                .unwrap(),
+            ))
+            .unwrap();
+        request
+            .extensions_mut()
+            .insert(MockConnectInfo(SocketAddr::new(ip, 0)));
+        instance_a.clone().oneshot(request).await.unwrap();
+    }
+
+    // A fresh IP on instance B - its own per-client bucket is untouched;
+    // only the shared service-protection bucket can be what rejects it.
+    let mut request = Request::builder()
+        .method("POST")
+        .uri("/v1/auth/register/start")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::to_vec(
+                &json!({ "email": "cross-b@example.com", "opaque_message1": "AA==" }),
+            )
+            .unwrap(),
+        ))
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(MockConnectInfo(SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::new(10, 250, 250, 250)),
+            0,
+        )));
+    let response = instance_b.oneshot(request).await.unwrap();
+    assert_eq!(
+        response.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "the service-protection bucket exhausted entirely via instance A \
+         must still be enforced by instance B, which never itself \
+         processed any of those requests - it lives in Postgres, not \
+         either instance's memory"
+    );
+    Ok(())
+}
+
+/// (b3) The account-dimension lockout counters (`users.failed_login_attempts`/
+/// `locked_until`) are new this revision (docs/RATE_LIMITING_DECISIONS.md
+/// §3) and must be just as cross-instance-consistent as the older
+/// per-client bucket - they always lived in Postgres via `UserRepository`,
+/// but this is the first test to state that guarantee explicitly for the
+/// account dimension specifically, not just infer it from (b) above.
+#[sqlx::test]
+async fn account_lockout_state_started_on_instance_a_is_visible_on_instance_b(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let instance_a = router(state.clone());
+    let instance_b = router(state.clone());
+
+    let email = "cross-instance-lockout@example.com";
+    let password = b"correct horse battery staple";
+    register_user(&instance_a, email, password).await;
+
+    let mut rng = rand::rngs::OsRng;
+    let (msg1, client_state) = client_login_start(&mut rng, password).unwrap();
+    let (status, body) = send(
+        &instance_a,
+        "POST",
+        "/v1/auth/login/start",
+        Some(json!({ "email": email, "opaque_message1": b64(&msg1) })),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    let login_id = body["login_id"].as_str().unwrap().to_string();
+    let msg2 = unb64(body["opaque_message2"].as_str().unwrap());
+    let (msg3, ..) = client_login_finish(&mut rng, client_state, password, &msg2).unwrap();
+
+    // A deliberately wrong finalization message against the real login_id
+    // - `server_login_finish` rejects it, incrementing the account's
+    // failed-attempt counter via instance A.
+    let dpop_key = random_signing_key();
+    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/auth/login/finish");
+    let mut tampered = msg3.clone();
+    tampered[0] ^= 0xFF;
+    let (status, _) = send(
+        &instance_a,
+        "POST",
+        "/v1/auth/login/finish",
+        Some(json!({ "login_id": login_id, "opaque_message3": b64(&tampered) })),
+        Some(&proof),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let row = broauth_server::repository::UserRepository::new(&state.pool)
+        .find_by_email(email)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        row.failed_login_attempts, 1,
+        "the failed attempt recorded via instance A must be visible \
+         through the same shared pool instance B also uses"
+    );
+
+    // A second wrong attempt, this time driven through instance B - a
+    // fresh login_id, since `take_login` consumes the correlation row
+    // regardless of the finish outcome. Proves the counter accumulates
+    // correctly *across* instances in both directions, not just that
+    // instance B can read what instance A wrote.
+    let (msg1_b, client_state_b) = client_login_start(&mut rng, password).unwrap();
+    let (status, body) = send(
+        &instance_b,
+        "POST",
+        "/v1/auth/login/start",
+        Some(json!({ "email": email, "opaque_message1": b64(&msg1_b) })),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    let login_id_b = body["login_id"].as_str().unwrap().to_string();
+    let msg2_b = unb64(body["opaque_message2"].as_str().unwrap());
+    let (msg3_b, ..) = client_login_finish(&mut rng, client_state_b, password, &msg2_b).unwrap();
+    let mut tampered_b = msg3_b.clone();
+    tampered_b[0] ^= 0xFF;
+    let proof_b = create_dpop_proof(&random_signing_key(), "POST", "/v1/auth/login/finish");
+    let (status, _) = send(
+        &instance_b,
+        "POST",
+        "/v1/auth/login/finish",
+        Some(json!({ "login_id": login_id_b, "opaque_message3": b64(&tampered_b) })),
+        Some(&proof_b),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let row = broauth_server::repository::UserRepository::new(&state.pool)
+        .find_by_email(email)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        row.failed_login_attempts, 2,
+        "a failed attempt driven through instance B must accumulate onto \
+         the same account counter instance A already wrote to - proven \
+         directly against the database"
+    );
+    Ok(())
+}
+
 /// (c) A login flow's correlation id, started on instance A, must
 /// complete on instance B - `ServerLoginState` round-trips through
 /// `login_flow_correlation` (Postgres), not an in-process map instance B

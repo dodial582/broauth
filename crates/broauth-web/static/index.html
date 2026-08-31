@@ -104,18 +104,49 @@
 
     const dpopKey = new DpopKey();
     const finishProof = dpopKey.create_proof("POST", "/v1/auth/login/finish");
-    await postJson(
+    const loginFinishResp = await postJson(
       "/v1/auth/login/finish",
       { login_id: startResp.login_id, opaque_message3: finish.message3 },
       { DPoP: finishProof },
     );
 
-    const completeProof = dpopKey.create_proof("POST", "/v1/oidc/authorize/complete");
-    await fetch("/v1/oidc/authorize/complete?" + params.toString(), {
+    // AuthenticatedSession (release blocker 1/`docs/DESIGN_DELTA.md` item
+    // 114) requires both the DPoP proof's `ath` claim and an
+    // `Authorization: DPoP <session_id>` header bound to the exact
+    // session token presented - a plain DPoP header alone (this call's
+    // shape before this fix) gets 401'd, silently bouncing the user back
+    // to this same login page since the fetch below never checked the
+    // response status. See item 117 for how this was found: a real
+    // browser run, not a code read.
+    const sessionId = loginFinishResp.session_id;
+    const completeProof = dpopKey.create_proof_with_ath(
+      "POST",
+      "/v1/oidc/authorize/complete",
+      sessionId,
+    );
+    const completeResp = await fetch("/v1/oidc/authorize/complete?" + params.toString(), {
       method: "POST",
-      headers: { DPoP: completeProof },
+      headers: { DPoP: completeProof, Authorization: "DPoP " + sessionId },
       redirect: "manual",
     });
+    // A successful authorize/complete always redirects (303) - `fetch`
+    // with `redirect: "manual"` surfaces that as an opaque response with
+    // no readable status, not a normal one. Anything else (a real 401,
+    // etc.) comes back as a normal, readable response - checked here
+    // instead of silently proceeding to navigate regardless, which is
+    // exactly what let the missing-Authorization-header bug above go
+    // unnoticed: this call never threw on its own 401.
+    if (completeResp.type !== "opaqueredirect") {
+      let detail = `HTTP ${completeResp.status}`;
+      try {
+        const body = await completeResp.json();
+        detail = body.message || body.error_description || detail;
+      } catch {
+        // Body wasn't JSON (or already consumed) - the status code above
+        // is still a real, useful error to surface.
+      }
+      throw new Error(`authorize/complete failed: ${detail}`);
+    }
 
     // The browser_sessions cookie is set now - a real top-level navigation
     // lets the browser follow the redirect chain (authorize -> the

@@ -65,6 +65,15 @@ pub async fn authorize(
         return Err(OidcError::InvalidRequest);
     }
 
+    // RL-001 (docs/RATE_LIMITING_DECISIONS.md §3): per-`client_id` budget,
+    // same placement discipline as `routes::oidc::token` - checked before
+    // any database lookup this request would otherwise cost.
+    if !crate::rate_limit::client_dimension_admits(&app_state.pool, "authorize", &params.client_id)
+        .await?
+    {
+        return Err(OidcError::RateLimited);
+    }
+
     let clients = OAuthClientRepository::new(&app_state.pool);
     let client = clients
         .find_by_id(&params.client_id)

@@ -10,6 +10,7 @@ pub mod oauth_clients;
 pub mod rate_limit_counters;
 pub mod recovery_secrets;
 pub mod revocation_events;
+pub mod service_protection;
 pub mod sessions;
 pub mod totp_secrets;
 pub mod users;
@@ -26,6 +27,7 @@ pub use oauth_clients::{OAuthClientCreateError, OAuthClientRepository, OAuthClie
 pub use rate_limit_counters::RateLimitRepository;
 pub use recovery_secrets::{RecoverySecretRepository, RecoverySecretRow};
 pub use revocation_events::RevocationEventRepository;
+pub use service_protection::ServiceProtectionRepository;
 pub use sessions::{SessionRepository, SessionRow};
 pub use totp_secrets::{TotpSecretRepository, TotpSecretRow};
 pub use users::{UserRepository, UserRow};

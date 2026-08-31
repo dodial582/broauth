@@ -61,6 +61,16 @@ pub async fn token(
         return Err(OidcError::UnsupportedGrantType);
     }
 
+    // RL-001 (docs/RATE_LIMITING_DECISIONS.md §3): a per-`client_id`
+    // budget, independent of `default_tier`'s per-IP/service-protection
+    // checks - checked as early as possible now that `client_id` is
+    // available, before any database lookup this request would otherwise
+    // cost.
+    if !crate::rate_limit::client_dimension_admits(&app_state.pool, "token", &req.client_id).await?
+    {
+        return Err(OidcError::RateLimited);
+    }
+
     let clients = OAuthClientRepository::new(&app_state.pool);
     let client = clients
         .find_by_id(&req.client_id)
@@ -106,6 +116,7 @@ pub async fn token(
         dpop_header,
         method.as_str(),
         uri.path(),
+        &app_state.issuer_url,
         app_state.dpop_validity_seconds,
         &app_state.pool,
     )

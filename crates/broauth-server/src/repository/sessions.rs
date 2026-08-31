@@ -36,15 +36,23 @@ impl<'a> SessionRepository<'a> {
         Ok(row.id)
     }
 
-    /// Only ever returns a row that is both unrevoked and unexpired - this is
-    /// the DPoP middleware's session lookup, so an expired-but-not-yet-
-    /// garbage-collected row must never be treated as authenticating.
-    pub async fn find_active_by_jkt(&self, jkt: &str) -> Result<Option<SessionRow>, sqlx::Error> {
+    /// The access-token-carries-authorization-weight lookup (`ath`
+    /// finding, `docs/SECURITY_INVARIANTS.md` #10,
+    /// `docs/PROTOCOL_CONFORMANCE.md`): `AuthenticatedSession` looks a
+    /// session up by the token *value* the caller actually presented in
+    /// `Authorization`, not merely by whichever key signed the
+    /// accompanying DPoP proof - a prior design (`find_active_by_jkt`,
+    /// removed) let any fresh proof from an active key succeed regardless
+    /// of what (if anything) was presented as the access token. Only ever
+    /// returns a row that is both unrevoked and unexpired - an
+    /// expired-but-not-yet-garbage-collected row must never be treated as
+    /// authenticating.
+    pub async fn find_active_by_id(&self, id: Uuid) -> Result<Option<SessionRow>, sqlx::Error> {
         sqlx::query_as!(
             SessionRow,
             r#"SELECT id, user_id, dpop_jkt, expires_at, revoked_at FROM sessions
-               WHERE dpop_jkt = $1 AND revoked_at IS NULL AND expires_at > now()"#,
-            jkt,
+               WHERE id = $1 AND revoked_at IS NULL AND expires_at > now()"#,
+            id,
         )
         .fetch_optional(self.pool)
         .await
@@ -71,7 +79,7 @@ impl<'a> SessionRepository<'a> {
     }
 
     /// Live count of active (unrevoked, unexpired) sessions - the same
-    /// predicate `find_active_by_jkt` uses, minus the `dpop_jkt` filter.
+    /// predicate `find_active_by_id` uses, minus the `id` filter.
     /// Used only by `GET /metrics`' `active_sessions_total` gauge
     /// (`metrics::ACTIVE_SESSIONS_TOTAL`), queried fresh at every scrape
     /// rather than tracked as an in-process counter - see that gauge's own

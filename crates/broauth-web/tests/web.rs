@@ -171,3 +171,39 @@ fn dpop_proof_created_in_wasm_round_trips_through_the_real_verifier() -> Result<
     }
     Ok(())
 }
+
+/// `DpopKey::create_proof_with_ath` - added for release blocker 4
+/// (`docs/SECURITY_RELEASE_MATRIX.md`, reverse proxy/TLS), item 117: the
+/// real login page's `authorize/complete` call was found, via an actual
+/// browser run through a real TLS proxy, to still be using the plain
+/// `create_proof` (no `ath`) that predates release blocker 1/item 114's
+/// `AuthenticatedSession` requiring `ath` - every real login attempt was
+/// silently bounced back to the login page. Proves the WASM binding
+/// itself produces a proof whose `ath` claim is the real
+/// `access_token_hash` of the token passed in, verified against the real
+/// `broauth_token::verify_dpop_proof`, not just that it compiles.
+#[wasm_bindgen_test]
+fn dpop_proof_with_ath_binds_to_the_real_token_hash() -> Result<(), JsValue> {
+    let key = DpopKey::generate();
+    let token = "a-real-session-or-access-token-value";
+    let proof = key.create_proof_with_ath("POST", "/v1/oidc/authorize/complete", token);
+
+    let verified = verify_dpop_proof(&proof).map_err(to_js)?;
+    let expected_ath = broauth_token::access_token_hash(token);
+    if verified.ath.as_deref() != Some(expected_ath.as_str()) {
+        return Err(JsValue::from_str(&format!(
+            "ath claim did not match access_token_hash(token): got {:?}, expected {:?}",
+            verified.ath, expected_ath
+        )));
+    }
+
+    // A proof bound to a DIFFERENT token's hash must not match this one -
+    // `ath` binding only means something if it's actually per-token.
+    let other_ath = broauth_token::access_token_hash("a-different-token-entirely");
+    if verified.ath.as_deref() == Some(other_ath.as_str()) {
+        return Err(JsValue::from_str(
+            "ath must be specific to the exact token passed in, not a constant",
+        ));
+    }
+    Ok(())
+}

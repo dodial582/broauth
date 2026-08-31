@@ -183,6 +183,19 @@ pub(crate) async fn frost_sign(
     let start = std::time::Instant::now();
     let result = frost_sign_ceremony(issuer, http_client, message).await;
     crate::metrics::SIGNER_LATENCY_SECONDS.observe(start.elapsed().as_secs_f64());
+    // Real finding (`docs/OPERATIONS_VERIFICATION.md`), Phase 11's fix: a
+    // failed ceremony (quorum loss, an unreachable signer, a network
+    // fault) previously produced zero log output anywhere - `/health` and
+    // `signer_latency_seconds` both stay silent on a *rejected* request,
+    // and this was the one call site every credential/id-token signing
+    // path shares, so instrumenting it here covers both. Never logs
+    // `message` (the signing input) - not itself secret material, but not
+    // needed to diagnose "the ceremony failed," and this codebase's own
+    // standing rule is to log only what's needed, not everything
+    // available.
+    if let Err(ref e) = result {
+        tracing::error!("FROST signing ceremony failed: {e}");
+    }
     result
 }
 

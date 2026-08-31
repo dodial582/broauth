@@ -215,3 +215,72 @@ fn jkt_matches_an_independently_encoded_canonical_jwk() {
 
     assert_eq!(verified.jkt, independent_jkt);
 }
+
+/// Real interop finding (`docs/PROTOCOL_CONFORMANCE.md`), Phase 11's fix.
+/// RFC 9864 (Oct 2025) formally deprecates the "polymorphic" `alg: "EdDSA"`
+/// identifier in favor of the "fully-specified" `alg: "Ed25519"` - and a
+/// real, current, mainstream OIDC client library (`openid-client`/
+/// `oauth4webapi`) emits exactly that for an Ed25519 DPoP key by default.
+/// Before this fix, `verify_dpop_proof` accepted only the now-deprecated
+/// string, so no default configuration of that library could authenticate
+/// against broauth at all. This widens acceptance - `"Ed25519"` alongside
+/// the existing `"EdDSA"` - it does not narrow anything: every proof that
+/// verified before this fix still verifies identically after it.
+#[test]
+fn accepts_the_current_rfc9864_ed25519_alg_identifier_alongside_the_deprecated_eddsa_one() {
+    let signing_key = SigningKey::generate(&mut rand::rng());
+    let verifying_key = signing_key.verifying_key();
+    let x = b64(verifying_key.as_bytes());
+
+    for alg in ["EdDSA", "Ed25519"] {
+        let header = serde_json::json!({
+            "alg": alg, "typ": "dpop+jwt",
+            "jwk": {"kty": "OKP", "crv": "Ed25519", "x": x},
+        });
+        let payload = serde_json::json!({
+            "htm": "GET", "htu": "https://x.test", "iat": 1, "jti": format!("jti-{alg}"),
+        });
+        let header_b64 = b64(&serde_json::to_vec(&header).unwrap());
+        let payload_b64 = b64(&serde_json::to_vec(&payload).unwrap());
+        let signing_input = format!("{header_b64}.{payload_b64}");
+        let signature = ed25519_dalek::Signer::sign(&signing_key, signing_input.as_bytes());
+        let token = format!("{signing_input}.{}", b64(&signature.to_bytes()));
+
+        let verified = verify_dpop_proof(&token);
+        assert!(
+            verified.is_ok(),
+            "alg {alg:?} must be accepted, got {verified:?}"
+        );
+    }
+}
+
+/// The widening above must stay exact - `"ed25519"` (lowercase),
+/// `"ED25519"`, and `"Ed448"` (a real, different, currently-registered
+/// fully-specified EdDSA identifier per the same RFC 9864 - not what this
+/// key actually is) must all still be rejected. Prevents the fix from
+/// accidentally becoming a case-insensitive or prefix-matching check.
+#[test]
+fn ed25519_alg_widening_is_exact_not_case_insensitive_or_a_substring_match() {
+    let signing_key = SigningKey::generate(&mut rand::rng());
+    let x = b64(signing_key.verifying_key().as_bytes());
+
+    for bad_alg in ["ed25519", "ED25519", "Ed448"] {
+        let header = serde_json::json!({
+            "alg": bad_alg, "typ": "dpop+jwt",
+            "jwk": {"kty": "OKP", "crv": "Ed25519", "x": x},
+        });
+        let payload =
+            serde_json::json!({"htm": "GET", "htu": "https://x.test", "iat": 1, "jti": "a"});
+        let header_b64 = b64(&serde_json::to_vec(&header).unwrap());
+        let payload_b64 = b64(&serde_json::to_vec(&payload).unwrap());
+        let signing_input = format!("{header_b64}.{payload_b64}");
+        let signature = ed25519_dalek::Signer::sign(&signing_key, signing_input.as_bytes());
+        let token = format!("{signing_input}.{}", b64(&signature.to_bytes()));
+
+        assert_eq!(
+            verify_dpop_proof(&token),
+            Err(VerifyError::AlgorithmMismatch),
+            "alg {bad_alg:?} must still be rejected"
+        );
+    }
+}

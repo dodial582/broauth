@@ -46,7 +46,7 @@ use broauth_opaque::{
 // `router` is used only there).
 use broauth_server::routes::router_without_rate_limits as router;
 use broauth_server::state::AppState;
-use broauth_token::create_dpop_proof;
+use broauth_token::{create_dpop_proof, create_dpop_proof_with_ath};
 use ed25519_dalek::SigningKey;
 use http_body_util::BodyExt;
 use rand_core::RngCore;
@@ -98,9 +98,28 @@ async fn send(
     body: Option<Value>,
     dpop: Option<&str>,
 ) -> (StatusCode, Value) {
+    send_bearer(app, method, path, body, dpop, None).await
+}
+
+/// Same as `send`, plus an `Authorization: DPoP <token>` header when
+/// `bearer` is `Some` - required by `AuthenticatedSession` since the
+/// `ath`-binding fix (docs/DESIGN_DELTA.md): a protected-resource request
+/// now needs both a fresh DPoP proof *and* the access token it was minted
+/// for, not the proof alone.
+async fn send_bearer(
+    app: &Router,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    dpop: Option<&str>,
+    bearer: Option<&str>,
+) -> (StatusCode, Value) {
     let mut builder = Request::builder().method(method).uri(path);
     if let Some(proof) = dpop {
         builder = builder.header("DPoP", proof);
+    }
+    if let Some(token) = bearer {
+        builder = builder.header("Authorization", format!("DPoP {token}"));
     }
     let request = match body {
         Some(json_body) => builder
@@ -254,22 +273,48 @@ async fn full_register_login_me_revoke_flow_succeeds(pool: PgPool) -> sqlx::Resu
     let password = b"correct horse battery staple";
 
     let user_id = register_user(&app, email, password).await;
-    let (_session_id, dpop_key) = login_user(&app, email, password).await;
+    let (session_id, dpop_key) = login_user(&app, email, password).await;
 
-    let me_proof = create_dpop_proof(&dpop_key, "GET", "/v1/me");
-    let (status, body) = send(&app, "GET", "/v1/me", None, Some(&me_proof)).await;
+    let me_proof = create_dpop_proof_with_ath(&dpop_key, "GET", "/v1/me", &session_id);
+    let (status, body) = send_bearer(
+        &app,
+        "GET",
+        "/v1/me",
+        None,
+        Some(&me_proof),
+        Some(&session_id),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["user_id"], user_id);
     assert_eq!(body["email"], email);
 
-    let revoke_proof = create_dpop_proof(&dpop_key, "POST", "/v1/token/revoke");
-    let (status, _) = send(&app, "POST", "/v1/token/revoke", None, Some(&revoke_proof)).await;
+    let revoke_proof =
+        create_dpop_proof_with_ath(&dpop_key, "POST", "/v1/token/revoke", &session_id);
+    let (status, _) = send_bearer(
+        &app,
+        "POST",
+        "/v1/token/revoke",
+        None,
+        Some(&revoke_proof),
+        Some(&session_id),
+    )
+    .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 
     // The just-revoked session can no longer authenticate anything, even
-    // with a syntactically fresh, correctly-signed DPoP proof.
-    let me_proof_again = create_dpop_proof(&dpop_key, "GET", "/v1/me");
-    let (status, _) = send(&app, "GET", "/v1/me", None, Some(&me_proof_again)).await;
+    // with a syntactically fresh, correctly-signed DPoP proof presenting
+    // the same (now-revoked) token.
+    let me_proof_again = create_dpop_proof_with_ath(&dpop_key, "GET", "/v1/me", &session_id);
+    let (status, _) = send_bearer(
+        &app,
+        "GET",
+        "/v1/me",
+        None,
+        Some(&me_proof_again),
+        Some(&session_id),
+    )
+    .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     Ok(())
@@ -383,11 +428,13 @@ async fn dpop_proof_cannot_be_replayed(pool: PgPool) -> sqlx::Result<()> {
     let email = "dave@example.com";
     let password = b"another real password";
     register_user(&app, email, password).await;
-    let (_session_id, dpop_key) = login_user(&app, email, password).await;
+    let (session_id, dpop_key) = login_user(&app, email, password).await;
 
-    let proof = create_dpop_proof(&dpop_key, "GET", "/v1/me");
-    let (status_first, _) = send(&app, "GET", "/v1/me", None, Some(&proof)).await;
-    let (status_replayed, _) = send(&app, "GET", "/v1/me", None, Some(&proof)).await;
+    let proof = create_dpop_proof_with_ath(&dpop_key, "GET", "/v1/me", &session_id);
+    let (status_first, _) =
+        send_bearer(&app, "GET", "/v1/me", None, Some(&proof), Some(&session_id)).await;
+    let (status_replayed, _) =
+        send_bearer(&app, "GET", "/v1/me", None, Some(&proof), Some(&session_id)).await;
 
     assert_eq!(status_first, StatusCode::OK);
     assert_eq!(status_replayed, StatusCode::UNAUTHORIZED);
@@ -395,8 +442,82 @@ async fn dpop_proof_cannot_be_replayed(pool: PgPool) -> sqlx::Result<()> {
     Ok(())
 }
 
+/// Real finding (`docs/PROTOCOL_CONFORMANCE.md`), Phase 11's fix. `htu`
+/// used to accept *any* scheme+authority as long as the value ended with
+/// the right path - a proof crafted for a completely different host still
+/// verified. This proves the actual security property now holds (a
+/// wrong-host `htu` is rejected) while confirming the fix didn't break
+/// real clients, which send a bare path (`test_dpop_bare_path_htu_still_accepted`
+/// - implicitly covered by every other test in this file already using
+/// bare paths, e.g. `dpop_proof_cannot_be_replayed` above) or this
+/// deployment's own configured issuer authority.
 #[sqlx::test]
-async fn account_locks_after_max_failed_login_attempts(pool: PgPool) -> sqlx::Result<()> {
+async fn dpop_htu_rejects_a_different_host_but_accepts_the_configured_issuer_authority(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state);
+    let email = "htu-host-check@example.com";
+    let password = b"htu host check password";
+    register_user(&app, email, password).await;
+    let (session_id, dpop_key) = login_user(&app, email, password).await;
+
+    let wrong_host_proof = create_dpop_proof_with_ath(
+        &dpop_key,
+        "GET",
+        "https://evil.example.com/v1/me",
+        &session_id,
+    );
+    let (wrong_host_status, _) = send_bearer(
+        &app,
+        "GET",
+        "/v1/me",
+        None,
+        Some(&wrong_host_proof),
+        Some(&session_id),
+    )
+    .await;
+    assert_eq!(
+        wrong_host_status,
+        StatusCode::UNAUTHORIZED,
+        "a DPoP proof crafted for a different host must be rejected, not accepted just because the path matches"
+    );
+
+    let correct_host_proof =
+        create_dpop_proof_with_ath(&dpop_key, "GET", "https://broauth.test/v1/me", &session_id);
+    let (correct_host_status, _) = send_bearer(
+        &app,
+        "GET",
+        "/v1/me",
+        None,
+        Some(&correct_host_proof),
+        Some(&session_id),
+    )
+    .await;
+    assert_eq!(
+        correct_host_status,
+        StatusCode::OK,
+        "a DPoP proof using this deployment's own configured issuer authority must still be accepted"
+    );
+
+    Ok(())
+}
+
+/// RL-003 regression test (docs/RATE_LIMITING_DECISIONS.md §4,
+/// docs/RATE_LIMITING_SECURITY_MODEL.md §5): supersedes this test's own
+/// prior assertion, which encoded the account-lockout denial-of-service
+/// this rate-limiting review found - it asserted that a *correct*
+/// password, presented right after 5 unrelated failed attempts, was
+/// rejected with `423 account_locked`. That was the live bug: anyone who
+/// knew only `email` could impose it on the real owner with 5
+/// unauthenticated requests, indefinitely renewable. Real OPAQUE flow
+/// throughout (`login_finish_only` runs the actual client protocol), not
+/// a mocked "assume success" shortcut, matching this codebase's own TDD
+/// discipline.
+#[sqlx::test]
+async fn correct_password_succeeds_even_after_max_failed_attempts_trip_the_lock(
+    pool: PgPool,
+) -> sqlx::Result<()> {
     let (state, _secrets) = test_state(pool).await;
     let app = router(state);
     let email = "grace@example.com";
@@ -404,15 +525,60 @@ async fn account_locks_after_max_failed_login_attempts(pool: PgPool) -> sqlx::Re
     register_user(&app, email, password).await;
     let donor = donor_message3(&app, email, password).await;
 
-    // Must match routes::login::MAX_FAILED_LOGIN_ATTEMPTS.
+    // Must match routes::login::MAX_FAILED_LOGIN_ATTEMPTS - drives the
+    // account's automatic lock past its threshold using wrong-password
+    // attempts, exactly as an attacker who does not know the real
+    // password would.
     for attempt in 0..5 {
         let (status, _) = finish_with_message3(&app, email, &donor).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "attempt {attempt}");
     }
 
+    // The real owner's correct password must still succeed - the
+    // automatic lock never gates a cryptographically valid proof.
     let (status, body) = login_finish_only(&app, email, password).await;
-    assert_eq!(status, StatusCode::LOCKED);
-    assert_eq!(body["error_code"], "account_locked");
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the real owner's correct password was rejected after an unrelated \
+         party's failed attempts locked the account - this is exactly the \
+         RL-003 denial-of-service: {body:?}"
+    );
+    assert!(body["session_id"].is_string());
+
+    Ok(())
+}
+
+/// The failure branch itself must be unchanged by the RL-003 fix - a
+/// wrong password against an account that has *not yet* been proven
+/// correct must still fail normally (the fix changes what happens on a
+/// proven-correct attempt only, never weakens rejection of an incorrect
+/// one).
+#[sqlx::test]
+async fn wrong_password_still_fails_normally_regardless_of_prior_lock_state(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state);
+    let email = "harriet@example.com";
+    let password = b"another lockout test password";
+    register_user(&app, email, password).await;
+    let donor = donor_message3(&app, email, password).await;
+
+    for attempt in 0..5 {
+        let (status, _) = finish_with_message3(&app, email, &donor).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "attempt {attempt}");
+    }
+
+    // One more wrong attempt, now that the account is in its locked
+    // window - must still fail, not silently succeed.
+    let (status, _) = finish_with_message3(&app, email, &donor).await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "a wrong password must still be rejected while the account is in \
+         its automatic-lock window"
+    );
 
     Ok(())
 }
@@ -426,14 +592,30 @@ async fn delete_me_disables_account_revokes_session_and_blocks_future_login(
     let email = "frank@example.com";
     let password = b"deletable password";
     register_user(&app, email, password).await;
-    let (_session_id, dpop_key) = login_user(&app, email, password).await;
+    let (session_id, dpop_key) = login_user(&app, email, password).await;
 
-    let delete_proof = create_dpop_proof(&dpop_key, "DELETE", "/v1/me");
-    let (status, _) = send(&app, "DELETE", "/v1/me", None, Some(&delete_proof)).await;
+    let delete_proof = create_dpop_proof_with_ath(&dpop_key, "DELETE", "/v1/me", &session_id);
+    let (status, _) = send_bearer(
+        &app,
+        "DELETE",
+        "/v1/me",
+        None,
+        Some(&delete_proof),
+        Some(&session_id),
+    )
+    .await;
     assert_eq!(status, StatusCode::ACCEPTED);
 
-    let me_proof = create_dpop_proof(&dpop_key, "GET", "/v1/me");
-    let (status, _) = send(&app, "GET", "/v1/me", None, Some(&me_proof)).await;
+    let me_proof = create_dpop_proof_with_ath(&dpop_key, "GET", "/v1/me", &session_id);
+    let (status, _) = send_bearer(
+        &app,
+        "GET",
+        "/v1/me",
+        None,
+        Some(&me_proof),
+        Some(&session_id),
+    )
+    .await;
     assert_eq!(
         status,
         StatusCode::UNAUTHORIZED,

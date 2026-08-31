@@ -30,7 +30,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let database_url = env::var("DATABASE_URL").map_err(|_| "DATABASE_URL must be set")?;
     let secrets_dir = env::var("SECRETS_DIR").unwrap_or_else(|_| "secrets".to_string());
     let bind_addr = env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".to_string());
-    let issuer_url = env::var("ISSUER_URL").unwrap_or_else(|_| "http://localhost:8080".to_string());
+    // Real finding (`docs/OPERATIONS_VERIFICATION.md`), Phase 11's fix:
+    // `DATABASE_URL` is the only env var that previously failed startup
+    // when missing - `ISSUER_URL` silently fell back to the dev default,
+    // so an operator who forgot to set it for a real deployment got no
+    // error at all, just a coordinator quietly advertising
+    // `http://localhost:8080` as its own issuer identity. Not upgraded to
+    // a hard failure (a genuine local/dev run using the real default is
+    // legitimate and shouldn't be blocked) - a loud, impossible-to-miss
+    // warning at the one place every operator already looks first
+    // (startup output) instead.
+    let issuer_url = match env::var("ISSUER_URL") {
+        Ok(v) => v,
+        Err(_) => {
+            tracing::warn!(
+                "ISSUER_URL not set - defaulting to http://localhost:8080. \
+                 If this is a real deployment, set ISSUER_URL explicitly \
+                 (docs/DEPLOYMENT.md) or every issued id_token/discovery \
+                 document will advertise the wrong issuer identity."
+            );
+            "http://localhost:8080".to_string()
+        }
+    };
     // Default matches the value `dpop.rs` hardcoded before this became
     // config-driven (docs/DESIGN_DELTA.md's pruning entry) - unchanged
     // real-world behavior unless an operator opts into a different window.
@@ -102,7 +123,49 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
+    .with_graceful_shutdown(shutdown_signal())
     .await?;
 
     Ok(())
+}
+
+/// Real finding (`docs/DEPLOYMENT_VERIFICATION.md`), Phase 11's fix: before
+/// this, `axum::serve` was never given a shutdown future at all, so SIGTERM
+/// (correctly delivered by the exec-form Docker entrypoint, but never
+/// acted on) left every in-flight request cut off and every restart or
+/// redeploy paying the full Docker stop-timeout as dead time before a
+/// forced `SIGKILL` (confirmed live: `docker stop -t 15` took the full 15s,
+/// exit code 137). Standard axum shutdown-signal pattern: race SIGTERM
+/// (the real signal a container orchestrator sends) against Ctrl+C/SIGINT
+/// (a local `cargo run`), whichever comes first triggers `axum::serve`'s
+/// own graceful drain of in-flight requests before it returns.
+// Infallible-in-practice idiom this codebase already uses elsewhere
+// (`metrics.rs`'s own doc comment names the same pattern): installing a
+// signal handler can only fail from a genuine OS-level resource
+// exhaustion, at process startup, never from anything attacker/request-
+// influenced - not the banned `.unwrap()` on real request input.
+#[allow(clippy::expect_used)]
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c()
+            .await
+            .expect("failed to install Ctrl+C handler");
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("failed to install SIGTERM handler")
+            .recv()
+            .await;
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        () = ctrl_c => {},
+        () = terminate => {},
+    }
+    println!("shutdown signal received, draining in-flight requests");
 }

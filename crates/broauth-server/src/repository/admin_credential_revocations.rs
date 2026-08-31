@@ -34,7 +34,7 @@ impl<'a> AdminCredentialRevocationRepository<'a> {
     }
 
     /// `admin::AdminSession` calls this directly, the same way
-    /// `SessionRepository::find_active_by_jkt` checks `revoked_at IS NULL`
+    /// `SessionRepository::find_active_by_id` checks `revoked_at IS NULL`
     /// inline as part of its own lookup - a dedicated, checked lookup at
     /// validation time, not a query against `revocation_events` (see this
     /// migration's own comment for why that table is never the actual

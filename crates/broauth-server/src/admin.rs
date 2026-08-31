@@ -67,6 +67,7 @@ impl FromRequestParts<AppState> for AdminSession {
             dpop_header,
             parts.method.as_str(),
             parts.uri.path(),
+            &state.issuer_url,
             state.dpop_validity_seconds,
             &state.pool,
         )

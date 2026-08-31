@@ -19,7 +19,7 @@ use broauth_opaque::{client_register_finish, client_register_start};
 // rate-limited `router` is used only there).
 use broauth_server::routes::router_without_rate_limits as router;
 use broauth_server::state::AppState;
-use broauth_token::create_dpop_proof;
+use broauth_token::{create_dpop_proof, create_dpop_proof_with_ath};
 use ed25519_dalek::SigningKey;
 use http_body_util::BodyExt;
 use rand_core::RngCore;
@@ -63,9 +63,26 @@ async fn send(
     body: Option<Value>,
     dpop: Option<&str>,
 ) -> (StatusCode, Value) {
+    send_bearer(app, method, path, body, dpop, None).await
+}
+
+/// Same as `send`, plus an `Authorization: DPoP <token>` header when
+/// `bearer` is `Some` - required by `AuthenticatedSession` since the
+/// `ath`-binding fix (docs/DESIGN_DELTA.md).
+async fn send_bearer(
+    app: &Router,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    dpop: Option<&str>,
+    bearer: Option<&str>,
+) -> (StatusCode, Value) {
     let mut builder = Request::builder().method(method).uri(path);
     if let Some(proof) = dpop {
         builder = builder.header("DPoP", proof);
+    }
+    if let Some(token) = bearer {
+        builder = builder.header("Authorization", format!("DPoP {token}"));
     }
     let request = match body {
         Some(json_body) => builder
@@ -130,7 +147,7 @@ async fn register_user(app: &Router, email: &str, password: &[u8]) -> String {
 /// dpop_key)` - needed to reach `POST /v1/auth/recovery/register`, which
 /// requires an existing authenticated session by design (see
 /// `routes::recovery::register`'s doc comment).
-async fn login_user(app: &Router, email: &str, password: &[u8]) -> SigningKey {
+async fn login_user(app: &Router, email: &str, password: &[u8]) -> (String, SigningKey) {
     let mut rng = rand::rngs::OsRng;
     let (msg1, client_state) = broauth_opaque::client_login_start(&mut rng, password).unwrap();
     let (status, body) = send(
@@ -161,20 +178,23 @@ async fn login_user(app: &Router, email: &str, password: &[u8]) -> SigningKey {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "login/finish: {body:?}");
-    dpop_key
+    let session_id = body["session_id"].as_str().unwrap().to_string();
+    (session_id, dpop_key)
 }
 
 /// Registers a recovery secret for an already-authenticated user and
 /// returns the plaintext secret - the one and only time it's ever visible,
 /// mirroring `routes::recovery::register`'s own doc comment.
-async fn register_recovery_secret(app: &Router, dpop_key: &SigningKey) -> String {
-    let proof = create_dpop_proof(dpop_key, "POST", "/v1/auth/recovery/register");
-    let (status, body) = send(
+async fn register_recovery_secret(app: &Router, session_id: &str, dpop_key: &SigningKey) -> String {
+    let proof =
+        create_dpop_proof_with_ath(dpop_key, "POST", "/v1/auth/recovery/register", session_id);
+    let (status, body) = send_bearer(
         app,
         "POST",
         "/v1/auth/recovery/register",
         None,
         Some(&proof),
+        Some(session_id),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "recovery/register: {body:?}");
@@ -209,12 +229,20 @@ async fn recovery_redeem_succeeds_and_revokes_existing_sessions(pool: PgPool) ->
     let password = b"correct horse battery staple";
 
     register_user(&app, email, password).await;
-    let dpop_key = login_user(&app, email, password).await;
-    let recovery_secret = register_recovery_secret(&app, &dpop_key).await;
+    let (session_id, dpop_key) = login_user(&app, email, password).await;
+    let recovery_secret = register_recovery_secret(&app, &session_id, &dpop_key).await;
 
     // The pre-recovery session is genuinely active before redemption.
-    let me_proof = create_dpop_proof(&dpop_key, "GET", "/v1/me");
-    let (status, _) = send(&app, "GET", "/v1/me", None, Some(&me_proof)).await;
+    let me_proof = create_dpop_proof_with_ath(&dpop_key, "GET", "/v1/me", &session_id);
+    let (status, _) = send_bearer(
+        &app,
+        "GET",
+        "/v1/me",
+        None,
+        Some(&me_proof),
+        Some(&session_id),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
 
     let (status, body) = send(
@@ -235,15 +263,34 @@ async fn recovery_redeem_succeeds_and_revokes_existing_sessions(pool: PgPool) ->
     );
 
     // Recovery revokes every pre-existing session - the old DPoP key's
-    // session no longer authenticates anything, even with a fresh proof.
-    let me_proof_again = create_dpop_proof(&dpop_key, "GET", "/v1/me");
-    let (status, _) = send(&app, "GET", "/v1/me", None, Some(&me_proof_again)).await;
+    // session no longer authenticates anything, even with a fresh proof
+    // presenting the same (now-revoked) token.
+    let me_proof_again = create_dpop_proof_with_ath(&dpop_key, "GET", "/v1/me", &session_id);
+    let (status, _) = send_bearer(
+        &app,
+        "GET",
+        "/v1/me",
+        None,
+        Some(&me_proof_again),
+        Some(&session_id),
+    )
+    .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     Ok(())
 }
 
+/// RL-003/RL-005 regression test (docs/RATE_LIMITING_DECISIONS.md §4,
+/// docs/RATE_LIMITING_SECURITY_MODEL.md §5/§6) - supersedes this test's
+/// own prior assertion, which encoded the most severe finding in the
+/// whole rate-limiting review: even the *true* recovery secret was
+/// unconditionally, permanently rejected once an unrelated party's 5
+/// wrong guesses tripped the lock, with no self-service path back. The
+/// lock is now time-boxed (`locked_until`, mirroring login's own
+/// pattern) and, more importantly, the secret is verified *before* any
+/// lock-state check - a correct match always succeeds regardless of
+/// prior lock state.
 #[sqlx::test]
-async fn recovery_redeem_locks_permanently_after_max_failed_attempts(
+async fn recovery_redeem_locks_temporarily_but_the_true_secret_always_succeeds(
     pool: PgPool,
 ) -> sqlx::Result<()> {
     let (state, _secrets) = test_state(pool).await;
@@ -252,13 +299,13 @@ async fn recovery_redeem_locks_permanently_after_max_failed_attempts(
     let password = b"correct horse battery staple";
 
     register_user(&app, email, password).await;
-    let dpop_key = login_user(&app, email, password).await;
-    let real_secret = register_recovery_secret(&app, &dpop_key).await;
+    let (session_id, dpop_key) = login_user(&app, email, password).await;
+    let real_secret = register_recovery_secret(&app, &session_id, &dpop_key).await;
 
     // MAX_RECOVERY_ATTEMPTS is 5 (repository::recovery_secrets). The first
     // 4 wrong attempts are ordinary, indistinguishable failures; the 5th
     // is the one that crosses the threshold and must report the
-    // permanent, distinguishable lock instead.
+    // distinguishable, but now time-boxed, lock instead.
     for attempt in 1..=4 {
         let (status, body) = send(
             &app,
@@ -287,8 +334,28 @@ async fn recovery_redeem_locks_permanently_after_max_failed_attempts(
     assert_eq!(status, StatusCode::FORBIDDEN, "5th attempt: {body:?}");
     assert_eq!(body["error_code"], "recovery_locked");
 
-    // Honest, permanent loss: even the *correct* secret is rejected once
-    // locked - this is not a quota that resets, it is dead.
+    // A further wrong guess while still locked must still fail, not
+    // silently succeed - the fix changes what happens on a *correct*
+    // secret only.
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/v1/auth/recovery/redeem",
+        Some(redeem_body(email, "still-the-wrong-secret")),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "wrong guess while locked: {body:?}"
+    );
+    assert_eq!(body["error_code"], "recovery_locked");
+
+    // The true secret holder must succeed even while the lock is still
+    // active - this is the actual fix: RL-003 found that an unrelated
+    // party needed only 5 unauthenticated requests to permanently strip
+    // the real owner's only recovery path.
     let (status, body) = send(
         &app,
         "POST",
@@ -299,10 +366,12 @@ async fn recovery_redeem_locks_permanently_after_max_failed_attempts(
     .await;
     assert_eq!(
         status,
-        StatusCode::FORBIDDEN,
-        "correct secret after lock: {body:?}"
+        StatusCode::CREATED,
+        "the true secret holder must succeed even while the account is \
+         in its automatic-lock window - this is exactly the RL-003 \
+         denial-of-service if it fails: {body:?}"
     );
-    assert_eq!(body["error_code"], "recovery_locked");
+    assert!(body["credential"].is_object());
     Ok(())
 }
 

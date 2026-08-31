@@ -213,3 +213,42 @@ fn rejects_malformed_tokens() {
         );
     }
 }
+
+/// Internal adversarial audit, Track 3: the existing kid tests
+/// (`rejects_kid_not_in_registry_including_injection_style_values`,
+/// `rejects_tampered_payload`) cover "kid not registered at all" and
+/// "same key, tampered payload" - neither covers the specific attack
+/// Track 3 names: a `kid` that names a real, registered key, on a token
+/// actually signed by a different key the attacker controls. Proven
+/// directly: `VerifierRegistry::verify` resolves the signing key purely
+/// from its own closed map by `kid` (confirmed by reading
+/// `verifier.rs:71-77` before writing this test - there is no code path
+/// by which a token's own bytes could supply or override which key gets
+/// used), so this should fail signature verification against the
+/// registered key, not silently succeed against the attacker's.
+#[test]
+fn rejects_a_valid_kid_signed_by_a_different_attacker_controlled_key() {
+    let legit_key = SigningKey::generate(&mut rand::rng());
+    let attacker_key = SigningKey::generate(&mut rand::rng());
+    let mut registry = VerifierRegistry::new();
+    registry.register(
+        "legit-key-1",
+        Verifier::new(BoundKey::Ed25519 {
+            public: legit_key.verifying_key(),
+        }),
+    );
+
+    let payload = serde_json::json!({"sub": "attacker", "role": "admin"});
+    let header = r#"{"alg":"EdDSA","typ":"JWT","kid":"legit-key-1"}"#;
+    // Signed by the attacker's own key, not the one "legit-key-1" is
+    // actually registered to - the real key material for that kid was
+    // never available to the attacker to sign with correctly.
+    let forged_token = craft_ed25519_token(header, &payload, &attacker_key);
+
+    assert_eq!(
+        registry.verify(&forged_token),
+        Err(VerifyError::SignatureInvalid),
+        "a token claiming a real, registered kid but signed by a different key must fail \
+         signature verification, never succeed against the wrong key"
+    );
+}

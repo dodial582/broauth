@@ -200,13 +200,24 @@ async fn attempt_recovery_redeem_with_claims(
         .unwrap();
     let response = app.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK, "login/finish");
+    let login_finish_bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let login_finish_body: Value = serde_json::from_slice(&login_finish_bytes).unwrap();
+    let session_id = login_finish_body["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
-    let recovery_proof =
-        broauth_token::create_dpop_proof(&dpop_key, "POST", "/v1/auth/recovery/register");
+    let recovery_proof = broauth_token::create_dpop_proof_with_ath(
+        &dpop_key,
+        "POST",
+        "/v1/auth/recovery/register",
+        &session_id,
+    );
     let request = Request::builder()
         .method("POST")
         .uri("/v1/auth/recovery/register")
         .header("DPoP", recovery_proof)
+        .header("Authorization", format!("DPoP {session_id}"))
         .body(Body::empty())
         .unwrap();
     let response = app.clone().oneshot(request).await.unwrap();

@@ -9,9 +9,7 @@ use uuid::Uuid;
 
 use crate::credential::{Credential, credential_expires_at, issue_credential};
 use crate::error::ServerError;
-use crate::repository::{
-    CredentialRepository, DeviceKeyRepository, FlowCorrelationRepository, UserRepository,
-};
+use crate::repository::{FlowCorrelationRepository, UserRepository};
 use crate::state::AppState;
 use crate::util::{base64_decode, base64_encode};
 
@@ -153,6 +151,17 @@ pub(crate) fn claims_as_map(claims: Value) -> Result<BTreeMap<String, Value>, Se
     }
 }
 
+/// Ordering fix (`docs/DESIGN_DELTA.md`, `docs/FINAL_ADVERSARIAL_REVIEW.md`
+/// Attack 6): `issue_credential` - a real network round trip to the signer
+/// processes, not a database write - now runs *before* any row is
+/// persisted, and the three writes that follow a successful ceremony
+/// (`users`, `device_keys`, `credentials`) run in one transaction. This
+/// mirrors `routes::recovery::redeem`'s own already-correct ordering (see
+/// that function's doc comment) - it was never applied here. Before this
+/// fix, `users`/`device_keys` were written first; any `issue_credential`
+/// failure (quorum loss, an unreachable signer, a network blip) left a
+/// real, permanent orphaned user row behind, since `idx_users_email` is
+/// unique and the email could never cleanly re-register.
 pub async fn register_finish(
     State(state): State<AppState>,
     Json(req): Json<RegisterFinishRequest>,
@@ -172,25 +181,43 @@ pub async fn register_finish(
 
     let claims = claims_as_map(req.claims)?;
 
-    let users = UserRepository::new(&state.pool);
-    let user_id = users.create(&email, record.as_bytes()).await?;
-
-    let device_keys = DeviceKeyRepository::new(&state.pool);
-    let device_key_id = device_keys.create(user_id, &device_pk).await?;
-
     let credential = issue_credential(&state.issuer, &state.http_client, device_pk, claims).await?;
-
     let claims_json = serde_json::to_value(&credential.claims)?;
-    CredentialRepository::new(&state.pool)
-        .create(
-            user_id,
-            device_key_id,
-            &claims_json,
-            credential.issuer_key_version,
-            &credential.issuer_signature,
-            credential_expires_at(&credential),
-        )
-        .await?;
+
+    let mut tx = state.pool.begin().await?;
+
+    let user_id = sqlx::query!(
+        r#"INSERT INTO users (email, opaque_envelope) VALUES ($1, $2) RETURNING id"#,
+        email,
+        record.as_bytes(),
+    )
+    .fetch_one(&mut *tx)
+    .await?
+    .id;
+
+    let device_key_id = sqlx::query!(
+        r#"INSERT INTO device_keys (user_id, device_pk) VALUES ($1, $2) RETURNING id"#,
+        user_id,
+        device_pk.as_slice(),
+    )
+    .fetch_one(&mut *tx)
+    .await?
+    .id;
+
+    sqlx::query!(
+        r#"INSERT INTO credentials (user_id, device_key_id, claims, issuer_key_version, issuer_signature, expires_at)
+           VALUES ($1, $2, $3, $4, $5, $6)"#,
+        user_id,
+        device_key_id,
+        claims_json,
+        credential.issuer_key_version,
+        &credential.issuer_signature,
+        credential_expires_at(&credential),
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
 
     Ok((
         StatusCode::CREATED,

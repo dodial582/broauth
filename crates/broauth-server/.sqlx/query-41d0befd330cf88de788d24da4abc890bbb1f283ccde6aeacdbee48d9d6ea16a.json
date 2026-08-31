@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH refilled AS (\n                   SELECT resource_class,\n                          LEAST(\n                              $2::float8,\n                              tokens + extract(epoch FROM (now() - updated_at)) * $3::float8\n                          ) AS available\n                   FROM service_protection_buckets\n                   WHERE resource_class = $1\n                   FOR UPDATE\n               )\n               UPDATE service_protection_buckets AS b\n               SET tokens = CASE WHEN refilled.available >= 1.0\n                                  THEN refilled.available - 1.0\n                                  ELSE refilled.available\n                             END,\n                   updated_at = now()\n               FROM refilled\n               WHERE b.resource_class = refilled.resource_class\n               RETURNING (refilled.available >= 1.0) AS \"admitted!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "admitted!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Float8",
+        "Float8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "41d0befd330cf88de788d24da4abc890bbb1f283ccde6aeacdbee48d9d6ea16a"
+}

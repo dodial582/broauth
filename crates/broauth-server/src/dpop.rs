@@ -38,6 +38,7 @@ pub(crate) async fn verify_fresh_dpop_proof(
     dpop_header: &str,
     method: &str,
     path: &str,
+    issuer_url: &str,
     max_age_secs: i64,
     pool: &PgPool,
 ) -> Result<VerifiedDpopProof, ServerError> {
@@ -47,14 +48,24 @@ pub(crate) async fn verify_fresh_dpop_proof(
         return Err(ServerError::DpopInvalid);
     }
 
-    // RFC 9449's htu is scheme+authority+path, no query/fragment. This
-    // server is only ever reached through one known scheme+authority in
-    // any given deployment, but we don't have that configured value
-    // here, so we compare against path only when no scheme is present in
-    // what the client sent, and against the full value otherwise - see
-    // docs/DESIGN_DELTA.md for why this is a deliberately narrowed check,
-    // not a full RFC 9449 htu comparison.
-    if verified.htu != path && !verified.htu.ends_with(path) {
+    // RFC 9449 finding (docs/PROTOCOL_CONFORMANCE.md), Phase 11's fix:
+    // `htu` is scheme+authority+path, no query/fragment. This used to
+    // accept *any* scheme+authority as long as the value ended with the
+    // right path (`.ends_with(path)`) - a proof crafted with
+    // `htu: "https://evil.example.com/v1/me"` passed as long as this
+    // server's own path matched, a real host-confusion gap across any
+    // topology where more than one hostname routes to the same backend.
+    // Real clients (this project's own WASM login page included, and
+    // every existing test in this workspace) send a bare path, not a
+    // full URL - narrowing to "must exactly equal the configured issuer's
+    // own scheme+authority+path" would break all of them for no real
+    // gain, since a bare path can't be confused with another host in the
+    // first place. So: a bare path is still accepted unchanged (no
+    // regression), and a full URL is now checked against *this
+    // deployment's own configured `issuer_url`* specifically, not
+    // accepted for an arbitrary host.
+    let issuer_prefixed = format!("{issuer_url}{path}");
+    if verified.htu != path && verified.htu != issuer_prefixed {
         return Err(ServerError::DpopInvalid);
     }
 
@@ -82,10 +93,27 @@ pub(crate) async fn verify_fresh_dpop_proof(
 /// Fix for the persistent-key shortcut `broauth-cli` used, at the
 /// infrastructure level: this extractor requires a *fresh* RFC 9449 DPoP
 /// proof on every request (method/URL/freshness/replay all checked here, not
-/// just once at login), bound to an active `sessions` row by `jkt` - not to
-/// any long-lived device key. A handler that takes `AuthenticatedSession` as
+/// just once at login). A handler that takes `AuthenticatedSession` as
 /// a parameter is structurally unable to run without one; there is no code
 /// path in this crate that reaches a protected handler otherwise.
+///
+/// **`ath` binding (RFC 9449 §4.3/§7.1), fixed here** - `docs/SECURITY_INVARIANTS.md`
+/// #10, `docs/PROTOCOL_CONFORMANCE.md`: this extractor previously looked
+/// a session up purely by which key signed the accompanying DPoP proof
+/// (`find_active_by_jkt`), never reading `Authorization` at all - live-
+/// demonstrated to mean a request with a syntactically bogus access-token
+/// string, or none at all, succeeded exactly as well as one presenting the
+/// real, previously-issued token, as long as *some* fresh proof from an
+/// active session's key was attached. The access token carried zero
+/// authorization weight. Now: the caller must present
+/// `Authorization: DPoP <access_token>`; the session is looked up *by that
+/// token's own value* (`find_active_by_id` - the token IS the session's
+/// id, `routes::oidc::token`'s own `access_token: session_id.to_string()`);
+/// the looked-up row's own `dpop_jkt` must match the proof's key (proves
+/// possession, unchanged from before); and the proof's `ath` claim must
+/// equal `access_token_hash` of the *exact* presented token (proves this
+/// specific proof was minted for this specific token, not replayed
+/// alongside a different one obtained separately with the same key).
 pub struct AuthenticatedSession {
     pub user_id: Uuid,
     pub session_id: Uuid,
@@ -108,16 +136,33 @@ impl FromRequestParts<AppState> for AuthenticatedSession {
             dpop_header,
             parts.method.as_str(),
             parts.uri.path(),
+            &state.issuer_url,
             state.dpop_validity_seconds,
             &state.pool,
         )
         .await?;
 
+        let access_token = parts
+            .headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("DPoP "))
+            .ok_or(ServerError::DpopInvalid)?;
+        let session_id: Uuid = access_token.parse().map_err(|_| ServerError::DpopInvalid)?;
+
         let sessions = SessionRepository::new(&state.pool);
         let session = sessions
-            .find_active_by_jkt(&verified.jkt)
+            .find_active_by_id(session_id)
             .await?
             .ok_or(ServerError::DpopInvalid)?;
+
+        if session.dpop_jkt != verified.jkt {
+            return Err(ServerError::DpopInvalid);
+        }
+        let expected_ath = broauth_token::access_token_hash(access_token);
+        if verified.ath.as_deref() != Some(expected_ath.as_str()) {
+            return Err(ServerError::DpopInvalid);
+        }
 
         Ok(AuthenticatedSession {
             user_id: session.user_id,

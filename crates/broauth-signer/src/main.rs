@@ -54,7 +54,46 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let app = broauth_signer::routes::router(state);
     let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
 
     Ok(())
+}
+
+/// Same fix and same reasoning as `broauth-server`'s own `main.rs` - see
+/// that function's doc comment. A signer going down mid-ceremony is a
+/// separately-tested, disclosed gap (`docs/RELEASE_TRIAGE.md` area 13);
+/// this fix is the more basic property underneath it - the process should
+/// at least try to shut down cleanly when asked, not require a forced
+/// kill for every ordinary restart.
+// Infallible-in-practice idiom this codebase already uses elsewhere
+// (`metrics.rs`'s own doc comment names the same pattern): installing a
+// signal handler can only fail from a genuine OS-level resource
+// exhaustion, at process startup, never from anything attacker/request-
+// influenced - not the banned `.unwrap()` on real request input.
+#[allow(clippy::expect_used)]
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c()
+            .await
+            .expect("failed to install Ctrl+C handler");
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("failed to install SIGTERM handler")
+            .recv()
+            .await;
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        () = ctrl_c => {},
+        () = terminate => {},
+    }
+    println!("shutdown signal received, draining in-flight requests");
 }

@@ -46,16 +46,20 @@ pub enum ServerError {
     #[error("claims may not set a reserved key")]
     ReservedClaimKey,
 
-    #[error("account is locked")]
-    AccountLocked,
-
-    /// Distinct from `AccountLocked` (temporary, failed-attempt-driven) -
-    /// this is the permanent state `routes::session::delete_me` sets. Like
-    /// `AccountLocked`, only ever returned *after* `server_login_finish`
-    /// has already succeeded (see routes::login::login_finish) - revealing
-    /// "this account was deleted" before proving password knowledge would
-    /// be exactly the enumeration oracle this build's anti-enumeration
-    /// requirement exists to prevent.
+    /// The permanent state `routes::session::delete_me` sets - a
+    /// deliberate admin/owner action, distinct from the automatic
+    /// failed-attempt lock (which, as of the RL-003 fix in
+    /// `routes::login::login_finish_attempt`, never blocks a
+    /// cryptographically proven-correct login at all, so has no error
+    /// variant of its own left to construct - see
+    /// docs/RATE_LIMITING_DECISIONS.md §4 and docs/PROTOCOL_SPEC.md's
+    /// updated "Error protocol" section, which previously documented the
+    /// now-retired `423 account_locked` code). Only ever returned *after*
+    /// `server_login_finish` has already succeeded (see
+    /// routes::login::login_finish) - revealing "this account was
+    /// deleted" before proving password knowledge would be exactly the
+    /// enumeration oracle this build's anti-enumeration requirement
+    /// exists to prevent.
     #[error("account is disabled")]
     AccountDisabled,
 
@@ -175,11 +179,6 @@ impl ServerError {
                 StatusCode::BAD_REQUEST,
                 "reserved_claim_key",
                 "claims may not set admin_id or jkt, or role to \"admin\"",
-            ),
-            ServerError::AccountLocked => (
-                StatusCode::LOCKED,
-                "account_locked",
-                "this account is temporarily locked",
             ),
             ServerError::AccountDisabled => (
                 StatusCode::FORBIDDEN,

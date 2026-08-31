@@ -64,6 +64,26 @@ fn signing_requires_exactly_threshold_many_participants() {
     );
 }
 
+/// Internal adversarial audit, Track 3: the threshold test above already
+/// proves `min_signers - 1` participants fail, but a lone signer
+/// (participant_count = 1) is the extreme case an attacker would actually
+/// try first - "can one compromised signer alone forge a signature" - and
+/// deserves its own explicit proof rather than being inferred from the
+/// `min_signers - 1` case (which, at `MIN_SIGNERS = 3`, never actually
+/// exercises the single-participant path).
+#[test]
+fn a_single_signer_alone_cannot_produce_a_valid_signature() {
+    let mut rng = OsRng;
+    let keygen = generate_with_dealer(MAX_SIGNERS, MIN_SIGNERS, &mut rng).unwrap();
+
+    let lone_signer = sign_with(&keygen, 1, MESSAGE);
+    assert!(
+        lone_signer.is_err(),
+        "a single signer's own share must never be sufficient to produce a valid group \
+         signature, regardless of how small min_signers is configured"
+    );
+}
+
 #[test]
 fn verification_fails_if_the_signed_message_is_altered() {
     let mut rng = OsRng;

@@ -56,13 +56,13 @@ fn random_jti() -> String {
 /// `broauth_token::dpop::create_dpop_proof`'s exact wire format (real
 /// Ed25519 signing) but letting the caller override `iat`/`jti`, which
 /// the public helper generates internally and can't be forced.
-fn build_proof(key: &SigningKey, htm: &str, htu: &str, iat: u64, jti: &str) -> String {
+fn build_proof(key: &SigningKey, htm: &str, htu: &str, iat: u64, jti: &str, ath: &str) -> String {
     let x = b64(key.verifying_key().as_bytes());
     let header = json!({
         "alg": "EdDSA", "typ": "dpop+jwt",
         "jwk": {"kty": "OKP", "crv": "Ed25519", "x": x},
     });
-    let payload = json!({"htm": htm, "htu": htu, "iat": iat, "jti": jti});
+    let payload = json!({"htm": htm, "htu": htu, "iat": iat, "jti": jti, "ath": ath});
     let header_b64 = b64(&serde_json::to_vec(&header).unwrap());
     let payload_b64 = b64(&serde_json::to_vec(&payload).unwrap());
     let signature = key.sign(format!("{header_b64}.{payload_b64}").as_bytes());
@@ -74,13 +74,13 @@ fn build_proof(key: &SigningKey, htm: &str, htu: &str, iat: u64, jti: &str) -> S
 /// one `verify_dpop_proof` requires) while the signature is still real
 /// Ed25519 over the same key bytes. Tests whether the curve name is
 /// actually checked, or only the key-type/signature-validity are.
-fn build_proof_wrong_curve(key: &SigningKey, htm: &str, htu: &str, crv: &str) -> String {
+fn build_proof_wrong_curve(key: &SigningKey, htm: &str, htu: &str, crv: &str, ath: &str) -> String {
     let x = b64(key.verifying_key().as_bytes());
     let header = json!({
         "alg": "EdDSA", "typ": "dpop+jwt",
         "jwk": {"kty": "OKP", "crv": crv, "x": x},
     });
-    let payload = json!({"htm": htm, "htu": htu, "iat": now(), "jti": random_jti()});
+    let payload = json!({"htm": htm, "htu": htu, "iat": now(), "jti": random_jti(), "ath": ath});
     let header_b64 = b64(&serde_json::to_vec(&header).unwrap());
     let payload_b64 = b64(&serde_json::to_vec(&payload).unwrap());
     let signature = key.sign(format!("{header_b64}.{payload_b64}").as_bytes());
@@ -111,9 +111,26 @@ async fn send(
     dpop: Option<&str>,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
+    send_bearer(app, method, path, dpop, None, body).await
+}
+
+/// Same as `send`, plus an `Authorization: DPoP <token>` header when
+/// `bearer` is `Some` - required by `AuthenticatedSession` since the
+/// `ath`-binding fix (docs/DESIGN_DELTA.md).
+async fn send_bearer(
+    app: &Router,
+    method: &str,
+    path: &str,
+    dpop: Option<&str>,
+    bearer: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
     let mut builder = Request::builder().method(method).uri(path);
     if let Some(proof) = dpop {
         builder = builder.header("DPoP", proof);
+    }
+    if let Some(token) = bearer {
+        builder = builder.header("Authorization", format!("DPoP {token}"));
     }
     let request = match body {
         Some(json_body) => builder
@@ -133,9 +150,10 @@ async fn send(
     (status, json_body)
 }
 
-/// Registers and logs in a real account, returning the real DPoP key the
-/// resulting session is bound to.
-async fn real_session(app: &Router, email: &str) -> SigningKey {
+/// Registers and logs in a real account, returning `(session_id, dpop_key)` -
+/// the real access token and the real DPoP key the resulting session is
+/// bound to.
+async fn real_session(app: &Router, email: &str) -> (String, SigningKey) {
     let mut rng = rand::rngs::OsRng;
     let password = b"a-fine-real-password-9!";
     let (msg1, client_state) = client_register_start(&mut rng, password).unwrap();
@@ -186,14 +204,18 @@ async fn real_session(app: &Router, email: &str) -> SigningKey {
     let (login_msg3, _session_key, _export_key) =
         client_login_finish(&mut rng, login_state, password, &login_msg2).unwrap();
     let dpop_key = random_key();
+    // No access token exists yet at this point in the flow - `ath` is not
+    // checked by `login/finish` (only `AuthenticatedSession` checks it),
+    // so an empty value here is inert, not a shortcut.
     let proof = build_proof(
         &dpop_key,
         "POST",
         "/v1/auth/login/finish",
         now(),
         &random_jti(),
+        "",
     );
-    let (status, _) = send(
+    let (status, body) = send(
         app,
         "POST",
         "/v1/auth/login/finish",
@@ -201,21 +223,24 @@ async fn real_session(app: &Router, email: &str) -> SigningKey {
         Some(json!({ "login_id": login_id, "opaque_message3": b64(&login_msg3) })),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
-    dpop_key
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    let session_id = body["session_id"].as_str().unwrap().to_string();
+    (session_id, dpop_key)
 }
 
 #[sqlx::test]
 async fn dpop_proof_with_future_iat_is_rejected(pool: PgPool) -> sqlx::Result<()> {
     let (state, _secrets) = test_state(pool).await;
     let app = router(state);
-    let key = real_session(&app, "future-iat@example.com").await;
+    let (session_id, key) = real_session(&app, "future-iat@example.com").await;
+    let ath = broauth_token::access_token_hash(&session_id);
 
     // 1 hour in the future - unambiguously not "fresh", the opposite edge
     // from the already-covered "too old" case.
     let future_iat = now() + 3600;
-    let proof = build_proof(&key, "GET", "/v1/me", future_iat, &random_jti());
-    let (status, _) = send(&app, "GET", "/v1/me", Some(&proof), None).await;
+    let proof = build_proof(&key, "GET", "/v1/me", future_iat, &random_jti(), &ath);
+    let (status, _) =
+        send_bearer(&app, "GET", "/v1/me", Some(&proof), Some(&session_id), None).await;
     assert_eq!(
         status,
         StatusCode::UNAUTHORIZED,
@@ -228,11 +253,13 @@ async fn dpop_proof_with_future_iat_is_rejected(pool: PgPool) -> sqlx::Result<()
 async fn dpop_proof_on_wrong_curve_is_rejected(pool: PgPool) -> sqlx::Result<()> {
     let (state, _secrets) = test_state(pool).await;
     let app = router(state);
-    let key = real_session(&app, "wrong-curve@example.com").await;
+    let (session_id, key) = real_session(&app, "wrong-curve@example.com").await;
+    let ath = broauth_token::access_token_hash(&session_id);
 
     for crv in ["X25519", "P-256", "secp256k1", ""] {
-        let proof = build_proof_wrong_curve(&key, "GET", "/v1/me", crv);
-        let (status, _) = send(&app, "GET", "/v1/me", Some(&proof), None).await;
+        let proof = build_proof_wrong_curve(&key, "GET", "/v1/me", crv, &ath);
+        let (status, _) =
+            send_bearer(&app, "GET", "/v1/me", Some(&proof), Some(&session_id), None).await;
         assert_eq!(
             status,
             StatusCode::UNAUTHORIZED,
@@ -253,14 +280,23 @@ async fn dpop_proof_on_wrong_curve_is_rejected(pool: PgPool) -> sqlx::Result<()>
 async fn jti_reuse_across_different_users_is_rejected(pool: PgPool) -> sqlx::Result<()> {
     let (state, _secrets) = test_state(pool).await;
     let app = router(state);
-    let key_a = real_session(&app, "victim-a@example.com").await;
-    let key_b = real_session(&app, "attacker-b@example.com").await;
+    let (session_id_a, key_a) = real_session(&app, "victim-a@example.com").await;
+    let (session_id_b, key_b) = real_session(&app, "attacker-b@example.com").await;
 
     let shared_jti = random_jti();
 
     // User A legitimately uses this jti first.
-    let proof_a = build_proof(&key_a, "GET", "/v1/me", now(), &shared_jti);
-    let (status_a, _) = send(&app, "GET", "/v1/me", Some(&proof_a), None).await;
+    let ath_a = broauth_token::access_token_hash(&session_id_a);
+    let proof_a = build_proof(&key_a, "GET", "/v1/me", now(), &shared_jti, &ath_a);
+    let (status_a, _) = send_bearer(
+        &app,
+        "GET",
+        "/v1/me",
+        Some(&proof_a),
+        Some(&session_id_a),
+        None,
+    )
+    .await;
     assert_eq!(
         status_a,
         StatusCode::OK,
@@ -270,9 +306,19 @@ async fn jti_reuse_across_different_users_is_rejected(pool: PgPool) -> sqlx::Res
     // User B, a completely different account with their own valid
     // session and their own valid key, tries to reuse the *same* jti
     // value A already used - a real proof, correctly signed by B's own
-    // key, everything valid except the jti collides with A's.
-    let proof_b = build_proof(&key_b, "GET", "/v1/me", now(), &shared_jti);
-    let (status_b, _) = send(&app, "GET", "/v1/me", Some(&proof_b), None).await;
+    // key and carrying B's own correct `ath`, everything valid except the
+    // jti collides with A's.
+    let ath_b = broauth_token::access_token_hash(&session_id_b);
+    let proof_b = build_proof(&key_b, "GET", "/v1/me", now(), &shared_jti, &ath_b);
+    let (status_b, _) = send_bearer(
+        &app,
+        "GET",
+        "/v1/me",
+        Some(&proof_b),
+        Some(&session_id_b),
+        None,
+    )
+    .await;
     assert_eq!(
         status_b,
         StatusCode::UNAUTHORIZED,

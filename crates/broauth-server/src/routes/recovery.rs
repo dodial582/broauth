@@ -43,10 +43,10 @@ pub struct RegisterRecoverySecretResponse {
 /// derived from the OPAQUE password or `export_key` in any way, per this
 /// phase's own requirement that the recovery secret be *independently*
 /// registered. `RecoverySecretRepository::upsert` resets any prior
-/// `failed_attempts`/`permanently_locked` state, so this also doubles as
-/// the only real "undo a permanent lock" path - and it requires exactly
-/// the account access a permanently-locked-out user, by definition, does
-/// not have.
+/// `failed_attempts`/`locked_until` state, so this also doubles as an
+/// early-unlock path for someone who still has account access - the
+/// time-boxed lock itself already self-expires (`locked_until`,
+/// RL-003/RL-005) even without this call.
 pub async fn register(
     State(state): State<AppState>,
     session: AuthenticatedSession,
@@ -114,10 +114,16 @@ pub async fn redeem(
         .await?
         .ok_or(ServerError::RecoveryInvalid)?;
 
-    if secret_row.permanently_locked {
-        return Err(ServerError::RecoveryLocked);
-    }
-
+    // RL-003/RL-005 fix (docs/RATE_LIMITING_DECISIONS.md §4): the secret
+    // is verified *before* any lock-state branch is evaluated - a
+    // cryptographically correct match always proceeds regardless of
+    // `locked_until`, the same proof-priority principle already applied
+    // to `routes::login::login_finish_attempt`. Only the failure branch
+    // below ever reads or extends the lock. Previously this function
+    // checked `permanently_locked` first, ahead of verifying anything -
+    // meaning even the true secret holder was unconditionally rejected
+    // once locked, with no self-service path at all (the finding this
+    // whole rate-limiting review started from).
     let provided_hash = hash_secret(&req.recovery_secret);
     let matches: bool = provided_hash
         .as_bytes()
@@ -125,8 +131,15 @@ pub async fn redeem(
         .into();
 
     if !matches {
+        if let Some(locked_until) = secret_row.locked_until
+            && locked_until > chrono::Utc::now()
+        {
+            return Err(ServerError::RecoveryLocked);
+        }
         let updated = recovery.record_failed_attempt(user.id).await?;
-        if updated.permanently_locked {
+        if let Some(locked_until) = updated.locked_until
+            && locked_until > chrono::Utc::now()
+        {
             return Err(ServerError::RecoveryLocked);
         }
         return Err(ServerError::RecoveryInvalid);

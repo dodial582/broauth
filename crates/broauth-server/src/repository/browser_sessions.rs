@@ -31,7 +31,7 @@ impl<'a> BrowserSessionRepository<'a> {
     }
 
     /// Only ever returns a row that is still unexpired - the same
-    /// unexpired-only contract `SessionRepository::find_active_by_jkt`
+    /// unexpired-only contract `SessionRepository::find_active_by_id`
     /// already follows for the DPoP-bound session table.
     pub async fn find_active(&self, id: Uuid) -> Result<Option<BrowserSessionRow>, sqlx::Error> {
         sqlx::query_as!(

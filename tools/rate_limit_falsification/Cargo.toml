@@ -1,0 +1,28 @@
+[workspace]
+# Empty table: marks this as its own standalone workspace root so Cargo
+# doesn't try to fold it into ../../Cargo.toml's workspace (which would
+# require editing that file's `members` list - this tool is deliberately
+# invisible to the real broauth workspace, see the comment below).
+
+[package]
+name = "rate_limit_falsification"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Deliberately NOT a member of the broauth workspace (`/Cargo.toml`'s
+# `members` list is explicit, not a glob - this directory is invisible to
+# `cargo build`/`cargo test` run at the workspace root unless invoked
+# directly here). This is a falsification tool for the proposed
+# rate-limiting design (docs/RATE_LIMITING_SECURITY_MODEL.md,
+# docs/RATE_LIMITING_DECISIONS.md), not production code - it models the
+# design's counters and state machine in-memory and attacks them with real
+# concurrent tokio tasks and, for the tightest race, exhaustive `loom`
+# interleaving exploration. See README.md in this directory to run it.
+
+[dependencies]
+tokio = { version = "1", features = ["full", "test-util", "macros", "rt-multi-thread", "sync", "time"] }
+rand = "0.9"
+
+[dev-dependencies]
+loom = "0.7"

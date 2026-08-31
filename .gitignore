@@ -1,4 +1,12 @@
 /target
+# Anchored /target above only covers the workspace root - tools/ hosts
+# separate, standalone Cargo projects (rate_limit_falsification, its own
+# real crate for the loom/adversarial falsification harness, not a
+# workspace member) with their own nested target/ dirs the anchored
+# pattern never reached. Confirmed live 2026-08-31: 1424 build-artifact
+# files from tools/rate_limit_falsification/target/ were about to be
+# committed via `git add -A` before this was caught and fixed.
+**/target
 
 /.pgdata
 *.pid
@@ -22,3 +30,13 @@
 # build artifact, not source, the same way /target is.
 /crates/broauth-web/static/pkg
 *.log
+
+# Real private key material (docs/DESIGN_DELTA.md item 117, release
+# blocker 4): a genuine self-signed TLS keypair generated locally for the
+# docker-compose.proxy.yml reference deployment. docker/nginx/nginx.conf
+# and the cert's own public half are fine to commit; the private key is
+# not, same reasoning as /secrets above - regenerate it locally
+# (openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem
+# -days 30 -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"),
+# never commit it.
+/docker/nginx/certs/key.pem

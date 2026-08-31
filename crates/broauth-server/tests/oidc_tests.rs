@@ -26,7 +26,7 @@ use broauth_server::routes::oidc::BROWSER_SESSION_COOKIE;
 // rate-limited `router` is used only there).
 use broauth_server::routes::router_without_rate_limits as router;
 use broauth_server::state::AppState;
-use broauth_token::create_dpop_proof;
+use broauth_token::{create_dpop_proof, create_dpop_proof_with_ath};
 use chrono::Utc;
 use ed25519_dalek::SigningKey;
 use http_body_util::BodyExt;
@@ -262,7 +262,7 @@ async fn oidc_authorize_complete_sets_cookie_and_completes_the_flow(
     register_user(&app, email, password).await;
     seed_client(&state, "test-client", "https://rp.example.com/callback").await;
 
-    let (_session_id, dpop_key) = login_user(&app, email, password).await;
+    let (session_id, dpop_key) = login_user(&app, email, password).await;
 
     let (verifier, challenge) = pkce_pair();
     let complete_path = format!(
@@ -270,11 +270,17 @@ async fn oidc_authorize_complete_sets_cookie_and_completes_the_flow(
         urlencoding_lite("https://rp.example.com/callback"),
         challenge,
     );
-    let complete_proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/authorize/complete");
+    let complete_proof = create_dpop_proof_with_ath(
+        &dpop_key,
+        "POST",
+        "/v1/oidc/authorize/complete",
+        &session_id,
+    );
     let request = Request::builder()
         .method("POST")
         .uri(&complete_path)
         .header("DPoP", &complete_proof)
+        .header("Authorization", format!("DPoP {session_id}"))
         .body(Body::empty())
         .unwrap();
     let response = app.clone().oneshot(request).await.unwrap();
@@ -398,16 +404,20 @@ async fn oidc_authorization_code_flow_with_pkce_succeeds(pool: PgPool) -> sqlx::
     .await;
     assert_eq!(status, StatusCode::OK, "token endpoint: {body:?}");
     assert_eq!(body["token_type"], "DPoP");
-    assert!(body["access_token"].as_str().is_some());
+    let access_token = body["access_token"].as_str().unwrap().to_string();
     assert!(body["id_token"].as_str().is_some());
 
-    let userinfo_proof = create_dpop_proof(&dpop_key, "GET", "/v1/oidc/userinfo");
+    let userinfo_proof =
+        create_dpop_proof_with_ath(&dpop_key, "GET", "/v1/oidc/userinfo", &access_token);
     let ((status, body), _) = send(
         &app,
         "GET",
         "/v1/oidc/userinfo",
         None,
-        &[("DPoP", &userinfo_proof)],
+        &[
+            ("DPoP", &userinfo_proof),
+            ("Authorization", &format!("DPoP {access_token}")),
+        ],
     )
     .await;
     assert_eq!(status, StatusCode::OK, "userinfo: {body:?}");

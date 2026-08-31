@@ -42,6 +42,19 @@ pub enum OidcError {
     #[error("invalid_client_metadata")]
     InvalidClientMetadata,
 
+    /// RL-001 (docs/RATE_LIMITING_DECISIONS.md §3): a per-`client_id`
+    /// budget, independent of `default_tier`'s per-IP/service-protection
+    /// checks - a malicious or compromised registered client must not be
+    /// able to push those shared, IP-keyed buckets against every other
+    /// client and user on this deployment. Checked directly inside
+    /// `token`/`authorize`/`authorize_complete` once `client_id` is
+    /// available from the parsed request, not as separate middleware
+    /// (which would need to consume and reconstruct the request body -
+    /// a real correctness risk this codebase's own `rate_limit` module
+    /// doc comment already named as out of scope for exactly that reason).
+    #[error("rate_limited")]
+    RateLimited,
+
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),
 
@@ -102,6 +115,11 @@ impl OidcError {
                 "invalid_client_metadata",
                 "unsupported token_endpoint_auth_method, grant_types, or response_types value"
                     .to_string(),
+            ),
+            OidcError::RateLimited => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "too many requests for this client_id".to_string(),
             ),
             OidcError::Database(_) | OidcError::Server(_) => (
                 StatusCode::INTERNAL_SERVER_ERROR,

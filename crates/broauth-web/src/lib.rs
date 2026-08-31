@@ -20,7 +20,7 @@ use broauth_opaque::{
     ClientLoginState, ClientRegistrationState, client_login_finish, client_login_start,
     client_register_finish, client_register_start,
 };
-use broauth_token::create_dpop_proof;
+use broauth_token::{create_dpop_proof, create_dpop_proof_with_ath};
 use ed25519_dalek::SigningKey;
 use rand::RngCore;
 use wasm_bindgen::prelude::*;
@@ -70,6 +70,20 @@ impl DpopKey {
     /// against, not a separate reimplementation.
     pub fn create_proof(&self, htm: &str, htu: &str) -> String {
         create_dpop_proof(&self.0, htm, htu)
+    }
+
+    /// Same as `create_proof`, but binds the proof's `ath` claim to
+    /// `token` (`base64url(SHA-256(token))`, via
+    /// `broauth_token::create_dpop_proof_with_ath` - the one true way to
+    /// compute it, shared with the server's own verification so neither
+    /// side can drift). Required for every `AuthenticatedSession`-protected
+    /// endpoint since release blocker 1/`docs/DESIGN_DELTA.md` item 114 -
+    /// this method didn't exist when that fix shipped, which is why this
+    /// login page's own `/v1/oidc/authorize/complete` call kept using the
+    /// plain `create_proof` above and silently broke (live-discovered via
+    /// a real browser run, `docs/DESIGN_DELTA.md` item 117).
+    pub fn create_proof_with_ath(&self, htm: &str, htu: &str, token: &str) -> String {
+        create_dpop_proof_with_ath(&self.0, htm, htu, token)
     }
 }
 

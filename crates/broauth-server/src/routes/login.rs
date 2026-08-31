@@ -19,6 +19,13 @@ use crate::util::base64_decode;
 const MAX_FAILED_LOGIN_ATTEMPTS: i32 = 5;
 const LOCKOUT_DURATION_SECONDS: i64 = 900;
 const SESSION_LIFETIME_SECONDS: i64 = 3600;
+/// RL-004 (docs/RATE_LIMITING_SECURITY_MODEL.md §4 "MFA guessing"): a
+/// per-account TOTP-attempt budget, only reachable after a correct
+/// password proof (this branch's own precondition). Placeholder numbers,
+/// same disclosed-not-measured status as every other rate-limiting
+/// constant in this codebase (`rate_limit.rs`'s own module doc comment).
+const TOTP_ACCOUNT_RATE_LIMIT: i64 = 10;
+const TOTP_ACCOUNT_WINDOW_SECONDS: i64 = 300;
 
 #[derive(Deserialize)]
 pub struct LoginStartRequest {
@@ -142,6 +149,7 @@ async fn login_finish_attempt(
         dpop_header,
         method.as_str(),
         uri.path(),
+        &state.issuer_url,
         state.dpop_validity_seconds,
         &state.pool,
     )
@@ -175,30 +183,59 @@ async fn login_finish_attempt(
         .await?
         .ok_or(ServerError::AuthenticationFailed)?;
 
-    // Lockout is only ever revealed *after* a correct password has already
-    // been proven above - telling an unauthenticated caller "this account is
-    // locked" before that would itself be an enumeration + DoS oracle.
+    // `account_status == "disabled"` is a deliberate admin action, not the
+    // automatic brute-force lock below - it still gates a proven-correct
+    // login, unconditionally.
     if user.account_status == "disabled" {
         return Err(ServerError::AccountDisabled);
     }
-    if let Some(locked_until) = user.locked_until
-        && locked_until > Utc::now()
-    {
-        return Err(ServerError::AccountLocked);
-    }
+
+    // RL-003 fix (docs/RATE_LIMITING_DECISIONS.md §4; user-confirmed
+    // 2026-08-31, reversing the previously-documented, previously-deliberate
+    // "423 account_locked after a valid proof" tradeoff - see
+    // docs/PROTOCOL_SPEC.md's updated "Error protocol" section): a request
+    // that already produced a cryptographically valid OPAQUE proof is, by
+    // construction, reachable only by the account's real password holder
+    // - `server_login_finish`'s `Ok` result is exactly that proof, checked
+    // above before this point is ever reached. The automatic
+    // failed-attempt lock (`users.locked_until`, still written on the
+    // failure branch above and still reset by
+    // `reset_failed_login_attempts` on success below) therefore no longer
+    // gates a request that already produced that proof - only the failure
+    // branch's own next attempt is ever affected by it. An attacker who
+    // does not know the password can never reach this point at all, so
+    // removing this check adds no new capability for them.
 
     // TOTP as a second factor *alongside* OPAQUE, not a replacement -
     // only reached after `server_login_finish` has already proven
     // password knowledge, the same "prove the first factor before
-    // revealing anything about the second" ordering `AccountLocked`/
-    // `AccountDisabled` above already follow. Only a *confirmed* secret
-    // gates login (`find_confirmed_by_user_id`) - a pending, never-proven
-    // secret must never lock a user out (docs/DESIGN_DELTA.md's TOTP
+    // revealing anything about the second" ordering `AccountDisabled`
+    // above still follows. Only a *confirmed* secret gates login
+    // (`find_confirmed_by_user_id`) - a pending, never-proven secret must
+    // never lock a user out (docs/DESIGN_DELTA.md's TOTP
     // confirmation-flow fix).
     if let Some(totp_row) = TotpSecretRepository::new(&state.pool)
         .find_confirmed_by_user_id(user_id)
         .await?
     {
+        // RL-004 fix (docs/RATE_LIMITING_SECURITY_MODEL.md §4 "MFA
+        // guessing"): a per-account TOTP-attempt budget, independent of
+        // the password-failure counter above - previously, only the
+        // shared per-IP/global login-tier limit bounded TOTP guessing at
+        // all, and only reachable once an attacker already had the
+        // correct password (this branch is unreachable otherwise). Reuses
+        // the existing `RateLimitRepository`/`rate_limit_counters`
+        // machinery directly - the same increment-and-check shape every
+        // other dimension already uses.
+        let totp_attempts = crate::repository::RateLimitRepository::new(&state.pool)
+            .increment_and_get(
+                &format!("totp-account:{user_id}"),
+                TOTP_ACCOUNT_WINDOW_SECONDS,
+            )
+            .await?;
+        if totp_attempts > TOTP_ACCOUNT_RATE_LIMIT {
+            return Err(ServerError::TotpInvalid);
+        }
         let code = req.totp_code.as_deref().ok_or(ServerError::TotpRequired)?;
         let secret = age::decrypt(state.at_rest_identity.as_ref(), &totp_row.secret_ciphertext)
             .map_err(|e| ServerError::Internal(format!("cannot decrypt totp secret: {e}")))?;

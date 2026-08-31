@@ -55,7 +55,7 @@ Specific numeric limits below (e.g. "10/minute") are starting defaults to reason
 - **Auth required:** none (this call is what establishes auth).
 - **Request:** `{ "login_id": "<uuid>", "opaque_message3": "<base64>", "dpop_proof": "<jwt>" }` — the DPoP proof here binds the session, per the "Binding" note in `PROTOCOL_SPEC.md` addendum.
 - **Response (200):** `{ "session_id": "<uuid>" }` — no access token yet; that's a separate call to `/v1/token`, keeping session establishment and token issuance as distinct, individually-revocable steps.
-- **Errors:** `401 authentication_failed` (covers wrong password, unknown identity, and any other OPAQUE-level failure identically — see error protocol), `423 account_locked`.
+- **Errors:** `401 authentication_failed` (covers wrong password, unknown identity, and any other OPAQUE-level failure identically — see error protocol), `403 account_disabled`. `423 account_locked` is retired (`PROTOCOL_SPEC.md`'s error protocol section) — a cryptographically correct login now always succeeds regardless of the account's automatic-lock state.
 - **Rate limit:** as in `start`.
 - **Idempotent:** no.
 

@@ -23,7 +23,7 @@ use broauth_opaque::{
 // is used only there).
 use broauth_server::routes::router_without_rate_limits as router;
 use broauth_server::state::AppState;
-use broauth_token::create_dpop_proof;
+use broauth_token::{create_dpop_proof, create_dpop_proof_with_ath};
 use ed25519_dalek::SigningKey;
 use http_body_util::BodyExt;
 use rand_core::RngCore;
@@ -68,9 +68,26 @@ async fn send(
     body: Option<Value>,
     dpop: Option<&str>,
 ) -> (StatusCode, Value) {
+    send_bearer(app, method, path, body, dpop, None).await
+}
+
+/// Same as `send`, plus an `Authorization: DPoP <token>` header when
+/// `bearer` is `Some` - required by `AuthenticatedSession` since the
+/// `ath`-binding fix (docs/DESIGN_DELTA.md).
+async fn send_bearer(
+    app: &Router,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    dpop: Option<&str>,
+    bearer: Option<&str>,
+) -> (StatusCode, Value) {
     let mut builder = Request::builder().method(method).uri(path);
     if let Some(proof) = dpop {
         builder = builder.header("DPoP", proof);
+    }
+    if let Some(token) = bearer {
+        builder = builder.header("Authorization", format!("DPoP {token}"));
     }
     let request = match body {
         Some(json_body) => builder
@@ -175,7 +192,11 @@ async fn attempt_login(
     .await
 }
 
-async fn login_and_get_dpop_key(app: &Router, email: &str, password: &[u8]) -> SigningKey {
+async fn login_and_get_dpop_key(
+    app: &Router,
+    email: &str,
+    password: &[u8],
+) -> (String, SigningKey) {
     let mut rng = rand::rngs::OsRng;
     let (msg1, client_state) = client_login_start(&mut rng, password).unwrap();
     let (_, body) = send(
@@ -203,7 +224,8 @@ async fn login_and_get_dpop_key(app: &Router, email: &str, password: &[u8]) -> S
     )
     .await;
     assert_eq!(status, StatusCode::OK, "login/finish: {body:?}");
-    dpop_key
+    let session_id = body["session_id"].as_str().unwrap().to_string();
+    (session_id, dpop_key)
 }
 
 /// Step 1 only: enrolls a **pending** TOTP secret for the
@@ -211,9 +233,21 @@ async fn login_and_get_dpop_key(app: &Router, email: &str, password: &[u8]) -> S
 /// built from the server's own `otpauth://` URL - parsed the same way any
 /// real authenticator app would. Does not confirm it - callers that need
 /// an *active* secret must call `confirm_totp` too (see `enroll_and_confirm_totp`).
-async fn enroll_pending_totp(app: &Router, dpop_key: &SigningKey) -> totp_rs::Totp {
-    let proof = create_dpop_proof(dpop_key, "POST", "/v1/auth/totp/enroll");
-    let (status, body) = send(app, "POST", "/v1/auth/totp/enroll", None, Some(&proof)).await;
+async fn enroll_pending_totp(
+    app: &Router,
+    session_id: &str,
+    dpop_key: &SigningKey,
+) -> totp_rs::Totp {
+    let proof = create_dpop_proof_with_ath(dpop_key, "POST", "/v1/auth/totp/enroll", session_id);
+    let (status, body) = send_bearer(
+        app,
+        "POST",
+        "/v1/auth/totp/enroll",
+        None,
+        Some(&proof),
+        Some(session_id),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "totp/enroll: {body:?}");
     let otpauth_url = body["otpauth_url"].as_str().unwrap();
 
@@ -233,17 +267,19 @@ async fn enroll_pending_totp(app: &Router, dpop_key: &SigningKey) -> totp_rs::To
 
 async fn confirm_totp(
     app: &Router,
+    session_id: &str,
     dpop_key: &SigningKey,
     totp: &totp_rs::Totp,
 ) -> (StatusCode, Value) {
     let code = totp.generate_current().to_string();
-    let proof = create_dpop_proof(dpop_key, "POST", "/v1/auth/totp/confirm");
-    send(
+    let proof = create_dpop_proof_with_ath(dpop_key, "POST", "/v1/auth/totp/confirm", session_id);
+    send_bearer(
         app,
         "POST",
         "/v1/auth/totp/confirm",
         Some(json!({ "totp_code": code })),
         Some(&proof),
+        Some(session_id),
     )
     .await
 }
@@ -251,9 +287,13 @@ async fn confirm_totp(
 /// Both steps: enrolls and immediately confirms with a real, current
 /// code, the full activation flow every test that needs a genuinely
 /// *active* second factor uses.
-async fn enroll_and_confirm_totp(app: &Router, dpop_key: &SigningKey) -> totp_rs::Totp {
-    let totp = enroll_pending_totp(app, dpop_key).await;
-    let (status, body) = confirm_totp(app, dpop_key, &totp).await;
+async fn enroll_and_confirm_totp(
+    app: &Router,
+    session_id: &str,
+    dpop_key: &SigningKey,
+) -> totp_rs::Totp {
+    let totp = enroll_pending_totp(app, session_id, dpop_key).await;
+    let (status, body) = confirm_totp(app, session_id, dpop_key, &totp).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "totp/confirm: {body:?}");
     totp
 }
@@ -295,8 +335,8 @@ async fn pending_totp_enrollment_does_not_require_a_code_at_login(
     let password = b"correct horse battery staple";
     register_user(&app, email, password).await;
 
-    let dpop_key = login_and_get_dpop_key(&app, email, password).await;
-    enroll_pending_totp(&app, &dpop_key).await;
+    let (session_id, dpop_key) = login_and_get_dpop_key(&app, email, password).await;
+    enroll_pending_totp(&app, &session_id, &dpop_key).await;
 
     let (status, body) = attempt_login(&app, email, password, None).await;
     assert_eq!(
@@ -316,10 +356,10 @@ async fn valid_code_confirms_enrollment(pool: PgPool) -> sqlx::Result<()> {
     let password = b"correct horse battery staple";
     register_user(&app, email, password).await;
 
-    let dpop_key = login_and_get_dpop_key(&app, email, password).await;
-    let totp = enroll_pending_totp(&app, &dpop_key).await;
+    let (session_id, dpop_key) = login_and_get_dpop_key(&app, email, password).await;
+    let totp = enroll_pending_totp(&app, &session_id, &dpop_key).await;
 
-    let (status, body) = confirm_totp(&app, &dpop_key, &totp).await;
+    let (status, body) = confirm_totp(&app, &session_id, &dpop_key, &totp).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body:?}");
 
     // Now confirmed: login must require a code, and the same current
@@ -344,16 +384,17 @@ async fn invalid_code_rejects_confirmation_and_leaves_pending_state(
     let password = b"correct horse battery staple";
     register_user(&app, email, password).await;
 
-    let dpop_key = login_and_get_dpop_key(&app, email, password).await;
-    let totp = enroll_pending_totp(&app, &dpop_key).await;
+    let (session_id, dpop_key) = login_and_get_dpop_key(&app, email, password).await;
+    let totp = enroll_pending_totp(&app, &session_id, &dpop_key).await;
 
-    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/auth/totp/confirm");
-    let (status, body) = send(
+    let proof = create_dpop_proof_with_ath(&dpop_key, "POST", "/v1/auth/totp/confirm", &session_id);
+    let (status, body) = send_bearer(
         &app,
         "POST",
         "/v1/auth/totp/confirm",
         Some(json!({ "totp_code": "000000" })),
         Some(&proof),
+        Some(&session_id),
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body:?}");
@@ -365,7 +406,7 @@ async fn invalid_code_rejects_confirmation_and_leaves_pending_state(
 
     // ... and the pending enrollment is still confirmable with the real
     // code - a failed attempt did not reset or destroy it.
-    let (status, body) = confirm_totp(&app, &dpop_key, &totp).await;
+    let (status, body) = confirm_totp(&app, &session_id, &dpop_key, &totp).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body:?}");
     Ok(())
 }
@@ -384,8 +425,8 @@ async fn expired_pending_secret_is_rejected(pool: PgPool) -> sqlx::Result<()> {
     let password = b"correct horse battery staple";
     register_user(&app, email, password).await;
 
-    let dpop_key = login_and_get_dpop_key(&app, email, password).await;
-    let totp = enroll_pending_totp(&app, &dpop_key).await;
+    let (session_id, dpop_key) = login_and_get_dpop_key(&app, email, password).await;
+    let totp = enroll_pending_totp(&app, &session_id, &dpop_key).await;
 
     sqlx::query!(
         r#"UPDATE totp_secrets SET pending_expires_at = now() - interval '1 minute'
@@ -395,7 +436,7 @@ async fn expired_pending_secret_is_rejected(pool: PgPool) -> sqlx::Result<()> {
     .execute(&pool)
     .await?;
 
-    let (status, body) = confirm_totp(&app, &dpop_key, &totp).await;
+    let (status, body) = confirm_totp(&app, &session_id, &dpop_key, &totp).await;
     assert_eq!(status, StatusCode::GONE, "{body:?}");
     assert_eq!(body["error_code"], "totp_enrollment_expired");
 
@@ -414,8 +455,8 @@ async fn totp_enrolled_login_requires_and_verifies_a_code(pool: PgPool) -> sqlx:
     let password = b"correct horse battery staple";
     register_user(&app, email, password).await;
 
-    let dpop_key = login_and_get_dpop_key(&app, email, password).await;
-    let totp = enroll_and_confirm_totp(&app, &dpop_key).await;
+    let (session_id, dpop_key) = login_and_get_dpop_key(&app, email, password).await;
+    let totp = enroll_and_confirm_totp(&app, &session_id, &dpop_key).await;
 
     // No code presented: a distinguishable nudge, not a bare failure.
     let (status, body) = attempt_login(&app, email, password, None).await;

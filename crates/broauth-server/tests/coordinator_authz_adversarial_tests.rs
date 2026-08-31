@@ -69,12 +69,31 @@ async fn send(
     admin_credential: Option<&str>,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
+    send_bearer(app, method, path, dpop, admin_credential, None, body).await
+}
+
+/// Same as `send`, plus an `Authorization: DPoP <token>` header when
+/// `bearer` is `Some` - required by `AuthenticatedSession` since the
+/// `ath`-binding fix (docs/DESIGN_DELTA.md).
+#[allow(clippy::too_many_arguments)]
+async fn send_bearer(
+    app: &Router,
+    method: &str,
+    path: &str,
+    dpop: Option<&str>,
+    admin_credential: Option<&str>,
+    bearer: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
     let mut builder = Request::builder().method(method).uri(path);
     if let Some(proof) = dpop {
         builder = builder.header("DPoP", proof);
     }
     if let Some(cred) = admin_credential {
         builder = builder.header("X-Admin-Credential", cred);
+    }
+    if let Some(token) = bearer {
+        builder = builder.header("Authorization", format!("DPoP {token}"));
     }
     let request = match body {
         Some(json_body) => builder
@@ -389,7 +408,7 @@ async fn recovery_redeem_role_and_key_variants_never_grant_admin(pool: PgPool) -
         client_login_finish(&mut rng, login_state, password, &login_msg2).unwrap();
     let session_key = random_key();
     let proof = broauth_token::create_dpop_proof(&session_key, "POST", "/v1/auth/login/finish");
-    let (status, _) = send(
+    let (status, body) = send(
         &app,
         "POST",
         "/v1/auth/login/finish",
@@ -399,15 +418,21 @@ async fn recovery_redeem_role_and_key_variants_never_grant_admin(pool: PgPool) -
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+    let session_id = body["session_id"].as_str().unwrap().to_string();
 
-    let recovery_proof =
-        broauth_token::create_dpop_proof(&session_key, "POST", "/v1/auth/recovery/register");
-    let (status, body) = send(
+    let recovery_proof = broauth_token::create_dpop_proof_with_ath(
+        &session_key,
+        "POST",
+        "/v1/auth/recovery/register",
+        &session_id,
+    );
+    let (status, body) = send_bearer(
         &app,
         "POST",
         "/v1/auth/recovery/register",
         Some(&recovery_proof),
         None,
+        Some(&session_id),
         None,
     )
     .await;

@@ -42,4 +42,24 @@ impl<'a> BrowserSessionRepository<'a> {
         .fetch_optional(self.pool)
         .await
     }
+
+    /// Real, live-discovered gap, closed here: this repository had no way
+    /// to invalidate a row at all before this method existed - `disable_user`/
+    /// `delete_me` revoked every `sessions` row but a live `broauth_session`
+    /// cookie kept working regardless, since `/v1/oidc/authorize`'s cookie
+    /// fast-path only ever checked `expires_at`, never `account_status`.
+    /// Deletes rather than soft-revokes (no `revoked_at` column exists on
+    /// this table, unlike `sessions` - this table's own migration
+    /// comment already describes it as "a deliberate, second, *weaker*
+    /// session concept" with no other consumer that would need a
+    /// still-present-but-revoked row for audit purposes).
+    pub async fn revoke_all_for_user(&self, user_id: Uuid) -> Result<u64, sqlx::Error> {
+        let result = sqlx::query!(
+            r#"DELETE FROM browser_sessions WHERE user_id = $1"#,
+            user_id
+        )
+        .execute(self.pool)
+        .await?;
+        Ok(result.rows_affected())
+    }
 }

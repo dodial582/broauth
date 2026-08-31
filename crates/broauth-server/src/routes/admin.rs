@@ -8,8 +8,8 @@ use uuid::Uuid;
 use crate::admin::AdminSession;
 use crate::error::ServerError;
 use crate::repository::{
-    AdminCredentialRevocationRepository, AuditLogRepository, RevocationEventRepository,
-    SessionRepository, UserRepository,
+    AdminCredentialRevocationRepository, AuditLogRepository, BrowserSessionRepository,
+    RevocationEventRepository, SessionRepository, UserRepository,
 };
 use crate::state::AppState;
 
@@ -71,6 +71,15 @@ pub async fn disable_user(
     users.set_account_status(user_id, "disabled").await?;
 
     SessionRepository::new(&state.pool)
+        .revoke_all_for_user(user_id)
+        .await?;
+    // Real, live-discovered gap (docs/DESIGN_DELTA.md): the DPoP-bound
+    // `sessions` revoke above never touched `browser_sessions` - a
+    // disabled user's already-issued `broauth_session` cookie kept
+    // authorizing brand new authorization codes (and, downstream, brand
+    // new access/id tokens) for up to its own 10-minute lifetime, entirely
+    // bypassing this disable.
+    BrowserSessionRepository::new(&state.pool)
         .revoke_all_for_user(user_id)
         .await?;
 

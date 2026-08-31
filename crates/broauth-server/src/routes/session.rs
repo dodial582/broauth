@@ -7,7 +7,9 @@ use uuid::Uuid;
 
 use crate::dpop::AuthenticatedSession;
 use crate::error::ServerError;
-use crate::repository::{RevocationEventRepository, SessionRepository, UserRepository};
+use crate::repository::{
+    BrowserSessionRepository, RevocationEventRepository, SessionRepository, UserRepository,
+};
 use crate::state::AppState;
 
 /// Revokes the *current* session - the one the presented DPoP proof is
@@ -78,6 +80,9 @@ pub async fn delete_me(
 
     let sessions = SessionRepository::new(&state.pool);
     sessions.revoke_all_for_user(session.user_id).await?;
+    BrowserSessionRepository::new(&state.pool)
+        .revoke_all_for_user(session.user_id)
+        .await?;
 
     RevocationEventRepository::new(&state.pool)
         .record(

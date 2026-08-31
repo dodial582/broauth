@@ -11,7 +11,7 @@ use uuid::Uuid;
 use super::error::OidcError;
 use crate::dpop::AuthenticatedSession;
 use crate::repository::{
-    AuthorizationCodeRepository, BrowserSessionRepository, OAuthClientRepository,
+    AuthorizationCodeRepository, BrowserSessionRepository, OAuthClientRepository, UserRepository,
 };
 use crate::state::AppState;
 use crate::util::base64_encode;
@@ -88,7 +88,7 @@ pub async fn authorize(
     }
 
     let browser_sessions = BrowserSessionRepository::new(&app_state.pool);
-    let session_user_id = match jar
+    let cookie_user_id = match jar
         .get(BROWSER_SESSION_COOKIE)
         .and_then(|c| c.value().parse::<Uuid>().ok())
     {
@@ -96,6 +96,26 @@ pub async fn authorize(
             .find_active(session_id)
             .await?
             .map(|row| row.user_id),
+        None => None,
+    };
+    // Defense in depth alongside `BrowserSessionRepository::revoke_all_for_user`
+    // (now called by `disable_user`/`delete_me`): a live-discovered gap
+    // found this cookie fast-path trusted `find_active`'s unexpired-row
+    // result alone, never re-checking whether the account itself is still
+    // allowed to authenticate. Live-reproduced before this fix: a real
+    // admin disable, followed immediately by a fresh `/v1/oidc/authorize`
+    // call using the same still-unexpired cookie, produced a real
+    // authorization code and, downstream, a real access/id token for a
+    // disabled account. A disabled account's cookie is now treated
+    // exactly like no cookie at all - same login-redirect path below.
+    let session_user_id = match cookie_user_id {
+        Some(uid) => {
+            let user = UserRepository::new(&app_state.pool).find_by_id(uid).await?;
+            match user {
+                Some(u) if u.account_status != "disabled" => Some(uid),
+                _ => None,
+            }
+        }
         None => None,
     };
 

@@ -10,7 +10,9 @@ use subtle::ConstantTimeEq;
 use super::error::OidcError;
 use crate::dpop::verify_fresh_dpop_proof;
 use crate::id_token::build_id_token;
-use crate::repository::{AuthorizationCodeRepository, OAuthClientRepository, SessionRepository};
+use crate::repository::{
+    AuthorizationCodeRepository, OAuthClientRepository, SessionRepository, UserRepository,
+};
 use crate::state::AppState;
 use crate::util::base64_encode;
 
@@ -105,6 +107,21 @@ pub async fn token(
         .ct_eq(code_row.code_challenge.as_bytes())
         .into();
     if !pkce_ok {
+        return Err(OidcError::InvalidGrant);
+    }
+
+    // Defense in depth alongside `authorize.rs`'s equivalent check and
+    // `BrowserSessionRepository::revoke_all_for_user`: this is a second,
+    // independent path that mints a brand-new `sessions` row from
+    // `code_row.user_id` alone - a code obtained in the narrow window
+    // before a disable (codes live only `AUTHORIZATION_CODE_LIFETIME_SECONDS`,
+    // 60s) could still be exchanged here afterward without this check,
+    // even with the authorize-time fix in place.
+    let user = UserRepository::new(&app_state.pool)
+        .find_by_id(code_row.user_id)
+        .await?
+        .ok_or(OidcError::InvalidGrant)?;
+    if user.account_status == "disabled" {
         return Err(OidcError::InvalidGrant);
     }
 

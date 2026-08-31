@@ -396,6 +396,85 @@ async fn register_start_rejects_duplicate_email(pool: PgPool) -> sqlx::Result<()
     Ok(())
 }
 
+/// Same bug class as `malformed_login_message_returns_400_not_500_and_no_enumeration_oracle`
+/// (docs/DESIGN_DELTA.md item 119), found by checking whether the other
+/// OPAQUE wire-input points that fix's own scope note flagged as
+/// unchecked have it too - they do. `register_start` has no
+/// server-stored-data deserialization to protect (confirmed by reading
+/// `server_register_start`), so this one just needs a fresh, never-used
+/// email to isolate from `EmailTaken`.
+#[sqlx::test]
+async fn malformed_register_start_message_returns_400_not_500(pool: PgPool) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state);
+
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/v1/auth/register/start",
+        Some(json!({ "email": "frank@example.com", "opaque_message1": "AAAA" })),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "malformed opaque_message1 must be 400, not 500: {body:?}"
+    );
+
+    // A genuinely valid registration must still succeed - no regression.
+    register_user(&app, "frank@example.com", b"a real password for frank").await;
+
+    Ok(())
+}
+
+/// Same bug class, isolated with a genuinely valid, in-flight
+/// `registration_id` (a bogus/nonexistent one hits the earlier
+/// `take_registration` -> `MalformedRequest` check first and would mask
+/// whether `server_register_finish` itself has the bug - it does).
+#[sqlx::test]
+async fn malformed_register_finish_message_returns_400_not_500(pool: PgPool) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state);
+
+    let mut rng = rand::rngs::OsRng;
+    let (msg1, _client_state) = client_register_start(&mut rng, b"grace password").unwrap();
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/v1/auth/register/start",
+        Some(json!({ "email": "grace@example.com", "opaque_message1": b64(&msg1) })),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "register/start: {body:?}");
+    let registration_id = body["registration_id"].as_str().unwrap().to_string();
+
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/v1/auth/register/finish",
+        Some(json!({
+            "registration_id": registration_id,
+            "opaque_message3": "AAAA",
+            "device_pk": b64(&[0u8; 32]),
+            "claims": {},
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "malformed opaque_message3 against a genuinely valid registration_id must be 400, not 500: {body:?}"
+    );
+
+    // A genuinely valid registration must still succeed - no regression.
+    register_user(&app, "grace2@example.com", b"another real password").await;
+
+    Ok(())
+}
+
 #[sqlx::test]
 async fn mismatched_credential_and_nonexistent_account_are_indistinguishable(
     pool: PgPool,

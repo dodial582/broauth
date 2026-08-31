@@ -13,6 +13,22 @@ use crate::repository::{FlowCorrelationRepository, UserRepository};
 use crate::state::AppState;
 use crate::util::{base64_decode, base64_encode};
 
+/// Exact wire lengths of a real OPAQUE registration `RegistrationRequest`
+/// and `RegistrationUpload` for this workspace's ciphersuite - empirically
+/// confirmed via a full local `broauth_opaque` round trip, not guessed.
+/// Same fix and same reasoning as `routes::login`'s
+/// `LOGIN_CREDENTIAL_REQUEST_LEN` (docs/DESIGN_DELTA.md item 119): checked
+/// before the OPAQUE call, so malformed/wrong-length input is the
+/// client's own `400` rather than falling through to the generic `500`
+/// `ServerError::Opaque(_)` mapping. Unlike `login_start`, neither
+/// `server_register_start` nor `server_register_finish` deserializes any
+/// server-stored data alongside the client's bytes (confirmed by reading
+/// both functions), so there's no risk of this masking a genuine
+/// server-side data-integrity fault the way a blanket-400 would have for
+/// `login_start`.
+const REGISTER_REQUEST_LEN: usize = 32;
+const REGISTER_UPLOAD_LEN: usize = 192;
+
 #[derive(Deserialize)]
 pub struct RegisterStartRequest {
     email: String,
@@ -40,6 +56,9 @@ pub async fn register_start(
     }
 
     let request_bytes = base64_decode(&req.opaque_message1)?;
+    if request_bytes.len() != REGISTER_REQUEST_LEN {
+        return Err(ServerError::MalformedRequest);
+    }
     let response_bytes = broauth_opaque::server_register_start(
         &state.issuer.opaque_server_config,
         &request_bytes,
@@ -172,6 +191,9 @@ pub async fn register_finish(
         .ok_or(ServerError::MalformedRequest)?;
 
     let upload_bytes = base64_decode(&req.opaque_message3)?;
+    if upload_bytes.len() != REGISTER_UPLOAD_LEN {
+        return Err(ServerError::MalformedRequest);
+    }
     let record = broauth_opaque::server_register_finish(&upload_bytes)?;
 
     let device_pk_bytes = base64_decode(&req.device_pk)?;

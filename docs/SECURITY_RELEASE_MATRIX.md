@@ -17,7 +17,7 @@ Evidence tags throughout: **FACT** / **EXTERNAL** / **INFERENCE** /
 |---|---|---|---|
 | Security (overall) | PASS, named residual risks | `docs/SECURITY_REVIEW.md`, `docs/FINAL_ADVERSARIAL_REVIEW.md`: exhaustive claim-provenance re-check survived Phase 10's attack; authorization-code and DPoP-jti atomicity survived genuine 5-way concurrent races; the one real bug found (non-atomic registration) is fixed and live-verified (`docs/DESIGN_DELTA.md` #112). Residual: admin-credential-revocation gap (Threat Model #14, previously disclosed/accepted, not new). | No |
 | Authentication | PASS | OPAQUE register/login live-verified repeatedly across every phase; no gap found. | No |
-| Authorization | PASS, named residual risk | `claims_as_map` exhaustiveness re-confirmed under adversarial re-attack (Phase 10). Admin-credential early-revocation gap is disclosed, accepted, not new. | No |
+| Authorization | **PASS, corrected 2026-09-01** | `claims_as_map` exhaustiveness re-confirmed under adversarial re-attack (Phase 10). Admin-credential early-revocation gap is disclosed, accepted, not new. **New finding since this table was written, now fixed and causally live-verified**: a disabled account's stale `browser_sessions` cookie (and, independently, a code obtained in the narrow pre-disable window) could still mint a fresh authorization code / redeem a token for up to the cookie's 10-minute TTL — `BrowserSessionRepository` had no revoke method and neither `/v1/oidc/authorize`'s cookie fast-path nor `/v1/oidc/token` read `account_status`. Fixed (`revoke_all_for_user` plus `account_status` checks at both points) and proven live via a control-user causal test (a never-disabled control user's identical-shaped redemption succeeded at the same moment the disabled target's was rejected, isolating the rejection to `account_status` rather than the shared invalid_grant error shape), plus direct Postgres confirmation of `account_status`/`browser_sessions`/`sessions` state before and after. See `docs/DESIGN_DELTA.md` item 118. | No |
 | Claim provenance | PASS | INTERNAL_AUDIT Tracks 1–2 (exhaustive), `docs/SECURITY_REVIEW.md`, re-survived Phase 10's re-grep. | No |
 | FROST/signing (protocol) | PASS | Byzantine-signer rejection, quorum-loss fail-closed (live, twice — Phase 6 and post-fix Phase 11), signer independence at the auth layer (per-signer bearer tokens) all confirmed. | No |
 | FROST/signing (deployment topology) | **PARTIAL, named** | `docs/SECURITY_INVARIANTS.md` #10: the reference `docker-compose.yml` doesn't demonstrate the trust-domain separation the 2-of-3 threshold guarantee depends on. Not a code defect — explicitly named as a deployment-guidance gap, not double-counted as an independent blocker below. | Recommendation, not a fresh blocker |
@@ -95,6 +95,19 @@ convention as every prior correction in this table.
   most (FROST ceremony failures) is fixed. The broader gap is real but is
   an operability/incident-response quality issue, not independently
   counted as a security blocker beyond what DPoP/proxy-TLS already cover.
+
+**Correction, 2026-09-01**: a new finding not among this table's original
+five numbered blockers — a disabled account's stale `browser_sessions`
+cookie could still mint a fresh authorization code (and, independently,
+a code obtained just before disable could still be redeemed at
+`/v1/oidc/token` afterward) for up to the cookie's 10-minute TTL. Both
+paths are now fixed and live-verified with a causal, control-user proof
+(not a bare "not 200" check — see `docs/DESIGN_DELTA.md` item 118 for
+why that distinction matters here, since every rejection reason at
+`/v1/oidc/token` shares one identical `invalid_grant` response shape).
+This does not change the Decision below: it was found, fixed, and closed
+entirely within this session, before ever being counted as an open
+blocker in this document.
 
 ## Decision
 

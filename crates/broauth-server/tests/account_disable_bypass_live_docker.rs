@@ -11,15 +11,33 @@
 //! receive a working access/id token, for as long as their
 //! `browser_sessions` cookie (10-minute TTL) remains unexpired.
 //!
-//! Requires a live proxy stack (`https://localhost:8443`) and a real
-//! admin credential/private-key seed extracted from the
-//! `coordinator-secrets` volume after running `admin-setup` - passed via
-//! env vars since minting one is a separate, real FROST ceremony, not
-//! something this test can do itself.
+//! **Causality note.** Every rejection this test's target user can hit at
+//! `/v1/oidc/token` (bad code, wrong client/redirect_uri, bad PKCE
+//! verifier, OR a disabled account) maps to the exact same
+//! `OidcError::InvalidGrant` -> 400 `{"error":"invalid_grant",...}` (see
+//! `routes/oidc/error.rs`'s `parts()`, lines 96-101 - all four cases
+//! produce byte-identical responses). A bare "not 200" assertion on the
+//! target alone cannot prove *which* of those fired. So every place this
+//! test asserts a rejection is caused by the account-disable defenses, it
+//! does so by comparison against a CONTROL user (never disabled) put
+//! through the exact same mechanism at the exact same moment - if the
+//! control succeeds and only the disabled target fails, the disable is
+//! the only variable left that explains the difference.
+//!
+//! Requires a live proxy stack (`https://localhost:8443`), the Docker
+//! Compose stack up on `broauth_default` with `coordinator-secrets`
+//! populated, and `ADMIN_ID` - the UUID of an admin credential already
+//! minted into that volume by `admin-setup` (see
+//! `broauth-admin-setup-minimal`). `ADMIN_ID` is not secret; the
+//! credential/private key it names never leave the
+//! `broauth-admin-disable-user-minimal` container this test shells out to
+//! (built from `docker/admin-disable-user.Dockerfile`, `USER broauth`
+//! uid 10001, same as every other image sharing this volume) - this test
+//! process itself never reads, holds, or prints that material.
 //!
 //! Run explicitly:
-//! `ADMIN_CREDENTIAL_HEADER=... ADMIN_PRIVATE_KEY_SEED=... cargo test \
-//!   --test account_disable_bypass_live_docker -- --ignored --nocapture`
+//! `ADMIN_ID=<uuid> cargo test --test account_disable_bypass_live_docker \
+//!   -- --ignored --nocapture`
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use base64::Engine;
@@ -92,36 +110,71 @@ fn urlencoding_encode(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
 
-#[tokio::test]
-#[ignore]
-async fn disabled_account_can_still_mint_a_fresh_token_via_stale_browser_cookie() {
-    let admin_credential_header =
-        std::env::var("ADMIN_CREDENTIAL_HEADER").expect("set ADMIN_CREDENTIAL_HEADER");
-    let admin_key_seed_b64 =
-        std::env::var("ADMIN_PRIVATE_KEY_SEED").expect("set ADMIN_PRIVATE_KEY_SEED");
-    let admin_key_seed: [u8; 32] = unb64(&admin_key_seed_b64).try_into().unwrap();
-    let admin_key = SigningKey::from_bytes(&admin_key_seed);
+/// Runs the real admin disable API call from inside the purpose-built,
+/// non-root `broauth-admin-disable-user-minimal` container - the admin
+/// credential/private key are loaded and consumed entirely inside that
+/// container (see `bin/admin-disable-user.rs`); this test process only
+/// ever sees the container's stdout, which contains an HTTP status line
+/// and nothing else.
+fn admin_disable_user(admin_id: &str, target_user_id: &str) -> String {
+    let output = std::process::Command::new("docker")
+        .args([
+            "run",
+            "--rm",
+            "--network",
+            "broauth_default",
+            "-v",
+            "broauth_coordinator-secrets:/secrets",
+            "-e",
+            "SECRETS_DIR=/secrets",
+            "-e",
+            &format!("ADMIN_ID={admin_id}"),
+            "-e",
+            &format!("TARGET_USER_ID={target_user_id}"),
+            "-e",
+            "SERVER_BASE_URL=http://broauth-server:8080",
+            "broauth-admin-disable-user-minimal",
+        ])
+        .output()
+        .expect("failed to spawn broauth-admin-disable-user-minimal container");
+    assert!(
+        output.status.success(),
+        "admin-disable-user container exited non-zero (status {:?}); stderr={}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
 
-    let client = tls_client();
-    let no_redirect = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .danger_accept_invalid_certs(true)
-        .build()
-        .unwrap();
+struct UserContext {
+    user_id: String,
+    cookie_pair: String,
+    verifier: String,
+    authorize_query: String,
+    pre_disable_code: String,
+}
 
-    // Register a real client + real user, log in for real, complete
-    // authorize/complete to get a real browser_sessions cookie - all the
-    // ordinary, legitimate path.
-    let redirect_uri = format!("http://localhost:9999/callback-{}", random_suffix());
-    let register_client: serde_json::Value = client
-        .post(format!("{BASE}/v1/oidc/register"))
-        .json(&serde_json::json!({ "redirect_uris": [redirect_uri], "client_name": "disable-bypass-test" }))
-        .send().await.unwrap().json().await.unwrap();
-    let client_id = register_client["client_id"].as_str().unwrap().to_string();
-
-    let email = format!("disable-bypass-{}@broauth.local", random_suffix());
-    let password = b"disable bypass test password 9!";
+/// Registers a real user, logs in for real, completes the real OPAQUE +
+/// DPoP authorize/complete flow to obtain a real `browser_sessions`
+/// cookie, then exercises that cookie once against `/v1/oidc/authorize`
+/// (the ordinary "returning browser, no re-login needed" fast path) to
+/// capture one fresh, not-yet-consumed authorization code - all *before*
+/// anyone is disabled. Generates and owns its own PKCE verifier/challenge
+/// end to end, so the `verifier` and `authorize_query` returned together
+/// are always a matching pair. `label` is only for assertion/print
+/// messages.
+async fn establish_user_with_pre_disable_code(
+    client: &reqwest::Client,
+    no_redirect: &reqwest::Client,
+    client_id: &str,
+    redirect_uri: &str,
+    label: &str,
+) -> UserContext {
+    let email = format!("disable-bypass-{label}-{}@broauth.local", random_suffix());
+    let password_string = format!("disable bypass test password {label} 9!");
+    let password = password_string.as_bytes();
     let mut rng = rand::rngs::OsRng;
+
     let (msg1, cstate) = client_register_start(&mut rng, password).unwrap();
     let start: serde_json::Value = client
         .post(format!("{BASE}/v1/auth/register/start"))
@@ -145,7 +198,7 @@ async fn disabled_account_can_still_mint_a_fresh_token_via_stale_browser_cookie(
         .json(&serde_json::json!({ "registration_id": reg_id, "opaque_message3": b64(&msg3), "device_pk": b64(&device_pk), "claims": {} }))
         .send().await.unwrap().json().await.unwrap();
     let user_id = reg_finish["user_id"].as_str().unwrap().to_string();
-    println!("real user registered: user_id={user_id}");
+    println!("[{label}] real user registered: user_id={user_id}");
 
     let (lmsg1, lstate) = client_login_start(&mut rng, password).unwrap();
     let login_start: serde_json::Value = client
@@ -178,6 +231,9 @@ async fn disabled_account_can_still_mint_a_fresh_token_via_stale_browser_cookie(
         .unwrap();
     let session_id = login_finish["session_id"].as_str().unwrap().to_string();
 
+    // This user's own verifier/challenge pair - generated once, used
+    // consistently for every authorize call and the eventual /token
+    // redemption this UserContext is later used for.
     let (verifier, challenge) = {
         let mut v = [0u8; 32];
         rand_core::OsRng.fill_bytes(&mut v);
@@ -186,9 +242,10 @@ async fn disabled_account_can_still_mint_a_fresh_token_via_stale_browser_cookie(
         (verifier, challenge)
     };
     let authorize_query = format!(
-        "response_type=code&client_id={client_id}&redirect_uri={}&scope=openid&code_challenge={challenge}&code_challenge_method=S256&state=disable-bypass",
-        urlencoding_encode(&redirect_uri)
+        "response_type=code&client_id={client_id}&redirect_uri={}&scope=openid&code_challenge={challenge}&code_challenge_method=S256&state=disable-bypass-{label}",
+        urlencoding_encode(redirect_uri)
     );
+
     let complete_proof = build_proof_with_ath(
         &login_dpop_key,
         "POST",
@@ -214,114 +271,236 @@ async fn disabled_account_can_still_mint_a_fresh_token_via_stale_browser_cookie(
         .next()
         .unwrap()
         .to_string();
-    println!("real browser_sessions cookie obtained: {cookie_pair}");
+    println!("[{label}] real browser_sessions cookie obtained (value redacted)");
 
-    // Sanity check: the cookie works normally, right now, before disable.
+    // Sanity check + pre-disable code capture, in one call: the cookie
+    // works normally, right now, before anyone is disabled.
     let pre_disable = no_redirect
         .get(format!("{BASE}/v1/oidc/authorize?{authorize_query}"))
         .header("Cookie", &cookie_pair)
         .send()
         .await
         .unwrap();
+    let pre_disable_status = pre_disable.status();
+    let pre_disable_location = pre_disable
+        .headers()
+        .get("location")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
     assert!(
-        pre_disable.status().is_redirection(),
-        "sanity check: cookie must work BEFORE disable, got {}",
-        pre_disable.status()
+        pre_disable_status.is_redirection(),
+        "[{label}] sanity check: cookie must work BEFORE disable, got {pre_disable_status}"
     );
+    let pre_disable_code = pre_disable_location
+        .as_deref()
+        .and_then(|loc| url::Url::parse(loc).ok())
+        .and_then(|u| {
+            u.query_pairs()
+                .find(|(k, _)| k == "code")
+                .map(|(_, v)| v.to_string())
+        });
+    // A missing code here is a TEST FAILURE, not a silently-skipped path -
+    // every later assertion in this test assumes a real, valid code exists.
+    let pre_disable_code = pre_disable_code.unwrap_or_else(|| {
+        panic!(
+            "[{label}] sanity-check /v1/oidc/authorize returned a redirect ({pre_disable_status}) \
+             with no `code` query parameter in Location={pre_disable_location:?} - cannot proceed"
+        )
+    });
     println!(
-        "sanity check passed: cookie works pre-disable ({})",
-        pre_disable.status()
+        "[{label}] sanity check passed: cookie works pre-disable ({pre_disable_status}), pre-disable code captured"
     );
 
-    // Now disable the account, as a real admin, via the real HTTP endpoint.
-    let admin_proof = build_proof(
-        &admin_key,
-        "POST",
-        &format!("/v1/admin/users/{user_id}/disable"),
-    );
-    let disable_resp = client
-        .post(format!("{BASE}/v1/admin/users/{user_id}/disable"))
-        .header("DPoP", admin_proof)
-        .header("X-Admin-Credential", &admin_credential_header)
+    UserContext {
+        user_id,
+        cookie_pair,
+        verifier,
+        authorize_query,
+        pre_disable_code,
+    }
+}
+
+/// Redeems one authorization code at `/v1/oidc/token`, using a fresh
+/// random DPoP key. A fresh key here is correct, not a test weakness:
+/// `token.rs`'s own doc comment confirms the access token binds to
+/// "whatever DPoP key the token request itself presents... this key need
+/// not be, and generally isn't, the same key used anywhere earlier in the
+/// browser login step" (RFC 9449 Section 5) - and, more importantly,
+/// `token.rs`'s account_status check (line ~124) runs *before* its own
+/// DPoP proof verification (line ~132), so the choice of DPoP key here
+/// cannot affect whether that check is reached.
+async fn redeem_code_at_token(
+    client: &reqwest::Client,
+    code: &str,
+    client_id: &str,
+    redirect_uri: &str,
+    verifier: &str,
+) -> (reqwest::StatusCode, serde_json::Value) {
+    let dpop_key = {
+        let mut seed = [0u8; 32];
+        rand_core::OsRng.fill_bytes(&mut seed);
+        SigningKey::from_bytes(&seed)
+    };
+    let proof = build_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let form_body = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("grant_type", "authorization_code")
+        .append_pair("code", code)
+        .append_pair("redirect_uri", redirect_uri)
+        .append_pair("client_id", client_id)
+        .append_pair("code_verifier", verifier)
+        .finish();
+    let response = client
+        .post(format!("{BASE}/v1/oidc/token"))
+        .header("DPoP", proof)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(form_body)
         .send()
         .await
         .unwrap();
-    println!("admin disable response: {}", disable_resp.status());
+    let status = response.status();
+    let body: serde_json::Value = response.json().await.unwrap();
+    (status, body)
+}
+
+#[tokio::test]
+#[ignore]
+async fn disabled_account_can_still_mint_a_fresh_token_via_stale_browser_cookie() {
+    let admin_id = std::env::var("ADMIN_ID")
+        .expect("set ADMIN_ID (UUID of an already-minted admin credential - not secret)");
+
+    let client = tls_client();
+    let no_redirect = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .danger_accept_invalid_certs(true)
+        .build()
+        .unwrap();
+
+    let redirect_uri = format!("http://localhost:9999/callback-{}", random_suffix());
+    let register_client: serde_json::Value = client
+        .post(format!("{BASE}/v1/oidc/register"))
+        .json(&serde_json::json!({ "redirect_uris": [redirect_uri], "client_name": "disable-bypass-test" }))
+        .send().await.unwrap().json().await.unwrap();
+    let client_id = register_client["client_id"].as_str().unwrap().to_string();
+
+    // --- ALICE: the account that will be disabled -------------------
+    let alice = establish_user_with_pre_disable_code(
+        &client,
+        &no_redirect,
+        &client_id,
+        &redirect_uri,
+        "alice",
+    )
+    .await;
+
+    // --- BOB: control, never disabled, otherwise identical shape -----
+    let bob = establish_user_with_pre_disable_code(
+        &client,
+        &no_redirect,
+        &client_id,
+        &redirect_uri,
+        "bob",
+    )
+    .await;
+
+    // --- Disable Alice via the real admin API, from inside the ------
+    // --- purpose-built non-root helper container --------------------
+    let disable_output = admin_disable_user(&admin_id, &alice.user_id);
+    println!("admin-disable-user container: {disable_output}");
+    assert!(
+        disable_output.contains("disable response: 202"),
+        "admin disable_user call itself must succeed for this test to mean anything, got: {disable_output}"
+    );
+
+    // --- CONTROL: Bob's equivalently-obtained, equivalently-aged ----
+    // --- pre-disable code must still redeem successfully RIGHT NOW --
+    // This proves the code/PKCE/client mechanism, DPoP verification, and
+    // rate limiting are all unaffected by what was just done to Alice -
+    // isolating Alice's own rejection below to her disable specifically.
+    let (bob_status, bob_body) = redeem_code_at_token(
+        &client,
+        &bob.pre_disable_code,
+        &client_id,
+        &redirect_uri,
+        &bob.verifier,
+    )
+    .await;
+    println!("[bob/CONTROL] pre-disable code redeemed at /v1/oidc/token: {bob_status}");
     assert_eq!(
-        disable_resp.status(),
-        reqwest::StatusCode::ACCEPTED,
-        "admin disable_user call itself must succeed for this test to mean anything"
+        bob_status,
+        reqwest::StatusCode::OK,
+        "CONTROL must succeed (Bob was never disabled) - if this fails, the difference below \
+         proves nothing about account_status; got {bob_status} body={bob_body}"
+    );
+    assert!(
+        bob_body.get("access_token").is_some() && bob_body.get("id_token").is_some(),
+        "CONTROL response must contain a real access_token/id_token, got body={bob_body}"
     );
 
-    // THE FINDING: does the OLD, already-issued browser_sessions cookie
-    // still work, immediately after a real admin disable?
+    // --- TARGET: Alice's equivalently-shaped pre-disable code, at ---
+    // --- the same moment, must now be rejected -----------------------
+    let (alice_race_status, alice_race_body) = redeem_code_at_token(
+        &client,
+        &alice.pre_disable_code,
+        &client_id,
+        &redirect_uri,
+        &alice.verifier,
+    )
+    .await;
+    println!(
+        "[alice/TARGET] pre-disable code redeemed at /v1/oidc/token AFTER disable: {alice_race_status} body={alice_race_body}"
+    );
+    assert_ne!(
+        alice_race_status,
+        reqwest::StatusCode::OK,
+        "token.rs's account_status re-check must reject a pre-disable code redeemed after disable \
+         - causally isolated by Bob's CONTROL succeeding moments earlier under an identical mechanism"
+    );
+
+    // --- MAIN FINDING: does Alice's stale browser_sessions cookie ---
+    // --- still work, immediately after her real admin disable? ------
     let post_disable_authorize = no_redirect
-        .get(format!("{BASE}/v1/oidc/authorize?{authorize_query}"))
-        .header("Cookie", &cookie_pair)
+        .get(format!(
+            "{BASE}/v1/oidc/authorize?{}",
+            alice.authorize_query
+        ))
+        .header("Cookie", &alice.cookie_pair)
         .send()
         .await
         .unwrap();
-    println!(
-        "POST-DISABLE /v1/oidc/authorize with the stale cookie: {}",
-        post_disable_authorize.status()
-    );
+    let post_disable_status = post_disable_authorize.status();
     let post_disable_location = post_disable_authorize
         .headers()
         .get("location")
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
-    println!("  Location: {post_disable_location:?}");
+    println!(
+        "[alice] POST-DISABLE /v1/oidc/authorize with the stale cookie: {post_disable_status}"
+    );
+    println!("[alice]   Location: {post_disable_location:?}");
 
-    if let Some(loc) = &post_disable_location
-        && loc.starts_with(&redirect_uri)
-    {
+    let stale_cookie_yielded_a_code = post_disable_location
+        .as_deref()
+        .map(|l| l.starts_with(&redirect_uri))
+        .unwrap_or(false);
+    if stale_cookie_yielded_a_code {
         println!(
-            "FINDING CONFIRMED: a fresh authorization code was issued for a DISABLED account \
+            "[alice] REGRESSION: a fresh authorization code was issued for a DISABLED account \
              via the stale browser_sessions cookie."
         );
-        let code = url::Url::parse(loc)
-            .unwrap()
-            .query_pairs()
-            .find(|(k, _)| k == "code")
-            .map(|(_, v)| v.to_string())
-            .unwrap();
-
-        let token_dpop_key = {
-            let mut seed = [0u8; 32];
-            rand_core::OsRng.fill_bytes(&mut seed);
-            SigningKey::from_bytes(&seed)
-        };
-        let token_proof = build_proof(&token_dpop_key, "POST", "/v1/oidc/token");
-        let form_body = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("grant_type", "authorization_code")
-            .append_pair("code", &code)
-            .append_pair("redirect_uri", &redirect_uri)
-            .append_pair("client_id", &client_id)
-            .append_pair("code_verifier", &verifier)
-            .finish();
-        let token_response = client
-            .post(format!("{BASE}/v1/oidc/token"))
-            .header("DPoP", token_proof)
-            .header("content-type", "application/x-www-form-urlencoded")
-            .body(form_body)
-            .send()
-            .await
-            .unwrap();
-        let token_status = token_response.status();
-        let token_body: serde_json::Value = token_response.json().await.unwrap();
-        println!("  /v1/oidc/token for a disabled account: {token_status} body={token_body}");
-        if token_status == reqwest::StatusCode::OK {
-            println!(
-                "FINDING FULLY CONFIRMED: a DISABLED account's stale browser cookie produced a \
-                 real, working access_token/id_token: {token_body}"
-            );
-        }
     } else {
         println!(
-            "Finding NOT reproduced: the disabled account's stale cookie did not yield a fresh \
-             authorization code (status={}, location={post_disable_location:?}) - either this \
-             analysis was wrong, or something else already guards this path.",
-            post_disable_authorize.status()
+            "[alice] Correct: the disabled account's stale cookie did not yield a fresh \
+             authorization code (status={post_disable_status}, location={post_disable_location:?})."
         );
     }
+    assert!(
+        !stale_cookie_yielded_a_code,
+        "REGRESSION: a disabled account's stale browser_sessions cookie must not yield a fresh \
+         authorization code, got status={post_disable_status} location={post_disable_location:?}"
+    );
+
+    println!(
+        "alice_user_id={} bob_user_id={}",
+        alice.user_id, bob.user_id
+    );
 }

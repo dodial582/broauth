@@ -1,5 +1,7 @@
 # API Design
 
+**Correction, 2026-09-01 — this document describes an early, pre-implementation paper design and does NOT match the shipped API.** Found during a fresh-external-developer integration exercise: a real integrator following this document's `POST /v1/token`/`POST /v1/token/refresh` section below would call endpoints that do not exist on the live server. The actual, shipped token endpoint is `POST /v1/oidc/token` (standard OAuth2/OIDC `grant_type=authorization_code`, `application/x-www-form-urlencoded` body — not a bespoke JSON `/v1/token` call), there is no refresh-token grant at all (`crates/broauth-server/src/routes/oidc/token.rs`'s own doc comment: explicitly out of scope for this phase), and DPoP is a request header, not a body field. For the real, current, authoritative API shape, use the live OIDC discovery document (`GET /.well-known/openid-configuration`) and `GET /.well-known/jwks.json` against a running deployment, plus `crates/broauth-server/src/routes/mod.rs`'s actual route table — not this file. Kept below unmodified, per this project's own documentation convention of correcting in place rather than rewriting history.
+
 Scope note: like `DATABASE_SCHEMA.md`, this is the `broauth-server` phase's API — v0.1 itself is a library with no network endpoints. Designed on paper now per explicit request.
 
 ## Common error format (referenced by every endpoint below, not repeated per-endpoint)

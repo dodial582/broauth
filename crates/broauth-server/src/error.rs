@@ -226,9 +226,25 @@ impl ServerError {
                 "totp_enrollment_expired",
                 "TOTP enrollment has expired; enroll again",
             ),
+            // Wire-format/deserialization failure - the caller sent bytes
+            // that don't parse as an OPAQUE message, not a password/identity
+            // being wrong (which never reaches this arm at all - see
+            // routes::login::login_finish_attempt, which matches its own
+            // server_login_finish result directly into AuthenticationFailed
+            // rather than letting it propagate here). Same status/code/body
+            // as MalformedRequest - this is the same class of caller error,
+            // just discovered one crate layer down. Every other OpaqueError
+            // variant (Failed - a genuine internal/protocol-level fault at
+            // a step with no wrong-password concept yet, e.g. server_login_start)
+            // stays grouped with the other true-internal-fault variants below.
+            ServerError::Opaque(broauth_opaque::OpaqueError::Malformed) => (
+                StatusCode::BAD_REQUEST,
+                "malformed_request",
+                "the request could not be parsed",
+            ),
             ServerError::Database(_)
             | ServerError::Token(_)
-            | ServerError::Opaque(_)
+            | ServerError::Opaque(broauth_opaque::OpaqueError::Failed)
             | ServerError::Frost(_)
             | ServerError::Json(_)
             | ServerError::Internal(_) => (

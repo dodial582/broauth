@@ -27,6 +27,21 @@ const SESSION_LIFETIME_SECONDS: i64 = 3600;
 const TOTP_ACCOUNT_RATE_LIMIT: i64 = 10;
 const TOTP_ACCOUNT_WINDOW_SECONDS: i64 = 300;
 
+/// Exact wire length of a real OPAQUE login `CredentialRequest` (OPRF
+/// blinded element + KE1 message) for this workspace's ciphersuite -
+/// empirically confirmed via `broauth_opaque::client_login_start`, not
+/// guessed. Checked here, before `server_login_start` is ever called, so
+/// a malformed/wrong-length `opaque_message1` is rejected as the client's
+/// own `400` at this request's boundary - not conflated with the
+/// separate, unrelated deserialization of this *server's own stored*
+/// OPAQUE record inside `server_login_start` (whose corruption would
+/// genuinely be a `500`, and which `broauth_opaque::OpaqueError` cannot
+/// currently distinguish from wrong-length client input once the two are
+/// both already inside that call - see docs/DESIGN_DELTA.md's entry on
+/// this fix for the full account of why the length check lives here
+/// rather than deeper in the OPAQUE error taxonomy).
+const LOGIN_CREDENTIAL_REQUEST_LEN: usize = 96;
+
 #[derive(Deserialize)]
 pub struct LoginStartRequest {
     email: String,
@@ -57,6 +72,9 @@ pub async fn login_start(
     let user = users.find_by_email(&req.email).await?;
 
     let request_bytes = base64_decode(&req.opaque_message1)?;
+    if request_bytes.len() != LOGIN_CREDENTIAL_REQUEST_LEN {
+        return Err(ServerError::MalformedRequest);
+    }
     let record = user
         .as_ref()
         .map(|u| OpaqueRecord::from_bytes(u.opaque_envelope.clone()));

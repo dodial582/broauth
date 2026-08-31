@@ -421,6 +421,59 @@ async fn mismatched_credential_and_nonexistent_account_are_indistinguishable(
     Ok(())
 }
 
+/// Regression test for a real bug found via live-Docker verification: a
+/// malformed/wrong-length `opaque_message1` returned `500 internal_error`
+/// instead of `400`, because `ServerError::Opaque(_)` grouped
+/// `broauth_opaque::OpaqueError::Malformed` (wire-format/deserialization
+/// failure - the caller's fault) with genuine internal faults. Also
+/// confirms the fix doesn't introduce an account-enumeration oracle: the
+/// 400 must be byte-identical whether or not the email exists, same
+/// anti-enumeration discipline as `AuthenticationFailed`.
+#[sqlx::test]
+async fn malformed_login_message_returns_400_not_500_and_no_enumeration_oracle(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state);
+    let existent_email = "erin@example.com";
+    let password = b"a real password for erin";
+    register_user(&app, existent_email, password).await;
+
+    let (status_existent, body_existent) = send(
+        &app,
+        "POST",
+        "/v1/auth/login/start",
+        Some(json!({ "email": existent_email, "opaque_message1": "AAAA" })),
+        None,
+    )
+    .await;
+    let (status_nonexistent, body_nonexistent) = send(
+        &app,
+        "POST",
+        "/v1/auth/login/start",
+        Some(json!({ "email": "no-such-user@example.com", "opaque_message1": "AAAA" })),
+        None,
+    )
+    .await;
+
+    assert_eq!(
+        status_existent,
+        StatusCode::BAD_REQUEST,
+        "malformed opaque_message1 must be 400, not 500: {body_existent:?}"
+    );
+    assert_eq!(status_existent, status_nonexistent);
+    assert_eq!(
+        body_existent, body_nonexistent,
+        "a malformed-input 400 must not become an enumeration oracle - response bodies must be byte-for-byte identical regardless of whether the email exists"
+    );
+
+    // A genuinely valid login must still succeed - no regression from
+    // this fix.
+    login_user(&app, existent_email, password).await;
+
+    Ok(())
+}
+
 #[sqlx::test]
 async fn dpop_proof_cannot_be_replayed(pool: PgPool) -> sqlx::Result<()> {
     let (state, _secrets) = test_state(pool).await;

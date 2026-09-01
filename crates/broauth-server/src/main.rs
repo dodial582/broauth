@@ -80,6 +80,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .filter(|s| !s.is_empty())
         .filter_map(|s| s.parse().ok())
         .collect();
+    // Comma-separated full origins (`https://app.example.com`) a real SPA
+    // relying party's browser-side `fetch` is allowed to call the OIDC API
+    // surface from cross-origin - empty by default, meaning no cross-origin
+    // browser request succeeds until a deployment names its own RPs here.
+    // Malformed/empty entries are dropped rather than failing startup, same
+    // reasoning as `trusted_proxy_ips` above.
+    let cors_allowed_origins: Vec<String> = env::var("CORS_ALLOWED_ORIGINS")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
 
     let pool = PgPoolOptions::new()
         .max_connections(10)
@@ -104,6 +117,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         dpop_validity_seconds,
         dpop_prune_interval_seconds,
         trusted_proxy_ips: Arc::new(trusted_proxy_ips),
+        cors_allowed_origins: Arc::new(cors_allowed_origins),
     };
 
     broauth_server::prune::spawn_dpop_jti_prune_task(

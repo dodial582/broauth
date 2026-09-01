@@ -70,4 +70,18 @@ pub struct AppState {
     /// this project (a known, separate gap - docs/PRODUCTION_READINESS.md
     /// area S) - this only matters once one does.
     pub trusted_proxy_ips: Arc<Vec<IpAddr>>,
+    /// Origins allowed to make cross-origin browser requests (`fetch`/XHR)
+    /// against the bearer/DPoP-authenticated OIDC API surface - full
+    /// `scheme://host[:port]` strings, e.g. `https://app.example.com`. Empty
+    /// by default (safe-by-default: no origin is cross-origin-readable
+    /// until a deployment explicitly names its own RPs), matching
+    /// `trusted_proxy_ips` above. This exists for real SPA relying parties
+    /// that run the authorization_code+PKCE flow entirely in the browser -
+    /// `fetch("<issuer>/v1/oidc/token")`/`userinfo` from the RP's own origin
+    /// otherwise fails the browser's CORS check before broauth-server ever
+    /// sees the request, regardless of anything this API itself does right.
+    /// Cookie-authenticated endpoints (`/v1/oidc/authorize`,
+    /// `/v1/oidc/authorize/complete`) are deliberately NOT covered by this -
+    /// see `routes::cors_layer`'s own comment for why.
+    pub cors_allowed_origins: Arc<Vec<String>>,
 }

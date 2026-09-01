@@ -8,8 +8,10 @@ mod session;
 mod totp;
 
 use axum::Router;
+use axum::http::{HeaderName, Method, header};
 use axum::middleware::from_fn_with_state;
 use axum::routing::{delete, get, post};
+use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::services::ServeDir;
 
 use crate::rate_limit;
@@ -89,21 +91,69 @@ fn observability_routes() -> Router<AppState> {
         .route("/metrics", get(observability::metrics_handler))
 }
 
-fn default_routes() -> Router<AppState> {
+/// The two cookie-authenticated endpoints (`browser_sessions` cookie, see
+/// `authorize.rs`'s own doc comment) - deliberately excluded from
+/// `cors_layer` below. A real SPA relying party navigates the browser here
+/// with a top-level redirect (`window.location = ...`), never a
+/// `fetch`/XHR call, so CORS headers are irrelevant to how these are
+/// actually used; adding them would only widen this cookie's exposure for
+/// no real interoperability gain.
+fn session_routes() -> Router<AppState> {
+    Router::new()
+        .route("/v1/oidc/authorize", get(oidc::authorize))
+        .route(
+            "/v1/oidc/authorize/complete",
+            post(oidc::authorize_complete),
+        )
+}
+
+/// The bearer/DPoP-authenticated (or unauthenticated-public-metadata) part
+/// of the OIDC API surface - real, mainstream SPA relying parties running
+/// authorization_code+PKCE entirely in the browser call `token` and
+/// `userinfo` directly via `fetch` from their own origin, which fails the
+/// browser's CORS preflight before broauth-server ever sees the request
+/// unless this group publishes matching `Access-Control-Allow-*` headers
+/// (`cors_layer`, wired onto this exact group in `router`/
+/// `router_without_rate_limits` below). None of these rely on a cookie, so
+/// exposing them cross-origin (to only the operator-configured
+/// `AppState::cors_allowed_origins`, never a wildcard) carries none of
+/// `session_routes`'s risk.
+fn api_routes() -> Router<AppState> {
     Router::new()
         .route("/v1/token/revoke", post(session::revoke_token))
         .route("/v1/me", get(session::get_me))
         .route("/v1/me", delete(session::delete_me))
         .route("/.well-known/openid-configuration", get(oidc::discovery))
         .route("/.well-known/jwks.json", get(oidc::jwks))
-        .route("/v1/oidc/authorize", get(oidc::authorize))
-        .route(
-            "/v1/oidc/authorize/complete",
-            post(oidc::authorize_complete),
-        )
         .route("/v1/oidc/token", post(oidc::token))
         .route("/v1/oidc/userinfo", get(oidc::userinfo))
         .route("/v1/oidc/register", post(oidc::register_client))
+}
+
+/// Builds the `CorsLayer` applied to `api_routes` alone. Safe-by-default:
+/// an empty `cors_allowed_origins` (`AppState`'s own default, `main.rs`'s
+/// `CORS_ALLOWED_ORIGINS` unset) produces `AllowOrigin::list([])`, which
+/// never matches any real `Origin` header a browser sends - equivalent to
+/// no cross-origin access at all, not a wildcard. `DPoP` is listed
+/// explicitly alongside the standard headers because it is this API's own
+/// bearer-equivalent credential (`AuthenticatedSession`,
+/// `dpop::verify_fresh_dpop_proof`) - a browser preflight rejects the real
+/// request before it is ever sent if this API's own auth header is not in
+/// `Access-Control-Allow-Headers`.
+fn cors_layer(state: &AppState) -> CorsLayer {
+    let origins = state
+        .cors_allowed_origins
+        .iter()
+        .filter_map(|origin| origin.parse().ok())
+        .collect::<Vec<header::HeaderValue>>();
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::list(origins))
+        .allow_methods([Method::GET, Method::POST, Method::DELETE])
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::AUTHORIZATION,
+            HeaderName::from_static("dpop"),
+        ])
 }
 
 /// Endpoints wired in the exact order docs/API_DESIGN.md lists them,
@@ -126,12 +176,24 @@ pub fn router(state: AppState) -> Router {
     ));
     let admin =
         admin_routes().route_layer(from_fn_with_state(state.clone(), rate_limit::admin_tier));
-    let default =
-        default_routes().route_layer(from_fn_with_state(state.clone(), rate_limit::default_tier));
+    let session =
+        session_routes().route_layer(from_fn_with_state(state.clone(), rate_limit::default_tier));
+    // `cors_layer` must be the outermost layer (added last) on this
+    // sub-router specifically - tower-http's CORS middleware answers a
+    // preflight `OPTIONS` request itself, without ever calling the inner
+    // service (confirmed by reading tower-http 0.7.0's own
+    // `Cors::call` - the `Method::OPTIONS` branch returns
+    // `Kind::PreflightCall` and never invokes `self.inner.call`), so
+    // wrapping it around `route_layer`'s rate limiting means a preflight
+    // never consumes a request from a real client's rate-limit budget.
+    let api = api_routes()
+        .route_layer(from_fn_with_state(state.clone(), rate_limit::default_tier))
+        .layer(cors_layer(&state));
     login
         .merge(expensive)
         .merge(admin)
-        .merge(default)
+        .merge(session)
+        .merge(api)
         .merge(observability_routes())
         .with_state(state)
         .nest_service(
@@ -161,10 +223,12 @@ pub fn router(state: AppState) -> Router {
 /// `credential::issue_credential_with_lifetime`) in this crate's public
 /// API already has.
 pub fn router_without_rate_limits(state: AppState) -> Router {
+    let api = api_routes().layer(cors_layer(&state));
     login_routes()
         .merge(expensive_routes())
         .merge(admin_routes())
-        .merge(default_routes())
+        .merge(session_routes())
+        .merge(api)
         .merge(observability_routes())
         .with_state(state)
         .nest_service(

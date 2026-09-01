@@ -80,6 +80,7 @@ async fn test_state(pool: PgPool) -> (AppState, common::SignerGuard) {
             dpop_validity_seconds: 60,
             dpop_prune_interval_seconds: 300,
             trusted_proxy_ips: Arc::new(Vec::new()),
+            cors_allowed_origins: Arc::new(Vec::new()),
         },
         signers,
     )
@@ -587,6 +588,7 @@ async fn register_finish_leaves_no_orphaned_user_on_quorum_loss(pool: PgPool) ->
         dpop_validity_seconds: 60,
         dpop_prune_interval_seconds: 300,
         trusted_proxy_ips: Arc::new(Vec::new()),
+        cors_allowed_origins: Arc::new(Vec::new()),
     };
     let app = router(state);
 

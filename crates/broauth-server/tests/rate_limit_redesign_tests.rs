@@ -58,6 +58,7 @@ async fn test_state(pool: PgPool) -> (AppState, common::SignerGuard) {
             dpop_validity_seconds: 60,
             dpop_prune_interval_seconds: 300,
             trusted_proxy_ips: Arc::new(Vec::new()),
+            cors_allowed_origins: Arc::new(Vec::new()),
         },
         signers,
     )
@@ -937,6 +938,7 @@ async fn trusted_proxy_forwarded_clients_get_independent_buckets_through_the_rea
         dpop_validity_seconds: 60,
         dpop_prune_interval_seconds: 300,
         trusted_proxy_ips: Arc::new(vec![proxy_peer]),
+        cors_allowed_origins: Arc::new(Vec::new()),
     };
     let app = router(state);
 

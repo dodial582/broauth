@@ -41,6 +41,24 @@ services:
       # point of this field: only requests whose direct TCP peer is this
       # exact address get their X-Forwarded-For header trusted at all.
       TRUSTED_PROXY_IPS: "172.18.0.100"
+    # Real, live-reproduced defect (release-candidate final verification):
+    # `docker/nginx/nginx.conf`'s `upstream {}` block (the connection-churn
+    # fix) resolves `broauth-server`'s hostname to an IP once, at nginx's
+    # own startup, then pools/reuses connections to that IP via
+    # `keepalive`. Docker's IPAM does NOT guarantee this service keeps the
+    # same IP across a recreate (confirmed live: 172.18.0.6 -> 172.18.0.4
+    # after `--force-recreate broauth-server` during a key-rotation drill,
+    # with nginx never told to re-resolve) - every proxied request then
+    # gets a real `502` (`connect() failed (111: Connection refused)` to
+    # the stale IP in nginx's own error log) until nginx is separately
+    # reloaded or recreated. Pinning this IP, the same way nginx's own
+    # address is already pinned above (for `TRUSTED_PROXY_IPS`'s benefit),
+    # removes the root cause entirely: nginx's cached resolution is never
+    # wrong in the first place, regardless of how many times
+    # broauth-server itself is restarted or recreated.
+    networks:
+      default:
+        ipv4_address: 172.18.0.101
 
 networks:
   default:

@@ -488,3 +488,48 @@ async fn totp_enrolled_login_requires_and_verifies_a_code(pool: PgPool) -> sqlx:
     assert_eq!(body["error_code"], "totp_invalid");
     Ok(())
 }
+
+/// Regression test for a real bug found via live-Docker verification
+/// (docs/DESIGN_DELTA.md): RL-004's per-account TOTP-attempt counter used
+/// to be checked *before* the presented code, so an attacker who already
+/// has the password (this whole branch's own precondition) could send
+/// wrong TOTP guesses past the budget and lock the *legitimate* holder's
+/// own correct code out too, for the rest of the window - the same class
+/// of bug RL-003 already closed for the password-failure lock, just not
+/// yet applied here. Proof priority: a correct, current, not-yet-claimed
+/// code must always succeed, no matter how many prior wrong guesses this
+/// account has seen.
+#[sqlx::test]
+async fn totp_lockout_never_blocks_a_correct_code(pool: PgPool) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state);
+    let email = "totp-lockout-user@example.com";
+    let password = b"totp lockout regression password";
+    register_user(&app, email, password).await;
+
+    let (session_id, dpop_key) = login_and_get_dpop_key(&app, email, password).await;
+    let totp = enroll_and_confirm_totp(&app, &session_id, &dpop_key).await;
+
+    // Attacker sends far more than the old 10-attempt budget.
+    for i in 0..15 {
+        let (status, body) = attempt_login(&app, email, password, Some("000000")).await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "wrong guess {i}: {body:?}"
+        );
+    }
+
+    // The real secret holder's own correct, current, not-yet-claimed code
+    // must still succeed immediately afterward.
+    tokio::time::sleep(std::time::Duration::from_secs(totp.ttl() + 1)).await;
+    let code = totp.generate_current().to_string();
+    let (status, body) = attempt_login(&app, email, password, Some(&code)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "legitimate code after 15 wrong guesses must still succeed: {body:?}"
+    );
+    assert!(body["session_id"].as_str().is_some());
+    Ok(())
+}

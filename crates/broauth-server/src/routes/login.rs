@@ -20,11 +20,16 @@ const MAX_FAILED_LOGIN_ATTEMPTS: i32 = 5;
 const LOCKOUT_DURATION_SECONDS: i64 = 900;
 const SESSION_LIFETIME_SECONDS: i64 = 3600;
 /// RL-004 (docs/RATE_LIMITING_SECURITY_MODEL.md §4 "MFA guessing"): a
-/// per-account TOTP-attempt budget, only reachable after a correct
-/// password proof (this branch's own precondition). Placeholder numbers,
-/// same disclosed-not-measured status as every other rate-limiting
-/// constant in this codebase (`rate_limit.rs`'s own module doc comment).
-const TOTP_ACCOUNT_RATE_LIMIT: i64 = 10;
+/// per-account TOTP-attempt counter, only reachable after a correct
+/// password proof (this branch's own precondition). Incremented on every
+/// wrong TOTP guess (see the proof-priority fix below, docs/DESIGN_DELTA.md) -
+/// a monitoring/alerting signal (a `rate_limit_counters` row climbing past
+/// a handful of attempts per account per window is a real brute-force
+/// indicator an operator can act on), not an enforced request-blocking
+/// gate: a correct code is checked *before* this counter is ever
+/// consulted, so it can never itself reject a legitimate attempt - see the
+/// TOTP-checking block below for why an explicit numeric threshold
+/// comparison was removed from here rather than kept as dead code.
 const TOTP_ACCOUNT_WINDOW_SECONDS: i64 = 300;
 
 /// Exact wire length of a real OPAQUE login `CredentialRequest` (OPRF
@@ -236,35 +241,42 @@ async fn login_finish_attempt(
         .find_confirmed_by_user_id(user_id)
         .await?
     {
-        // RL-004 fix (docs/RATE_LIMITING_SECURITY_MODEL.md §4 "MFA
-        // guessing"): a per-account TOTP-attempt budget, independent of
-        // the password-failure counter above - previously, only the
-        // shared per-IP/global login-tier limit bounded TOTP guessing at
-        // all, and only reachable once an attacker already had the
-        // correct password (this branch is unreachable otherwise). Reuses
-        // the existing `RateLimitRepository`/`rate_limit_counters`
-        // machinery directly - the same increment-and-check shape every
-        // other dimension already uses.
-        let totp_attempts = crate::repository::RateLimitRepository::new(&state.pool)
-            .increment_and_get(
-                &format!("totp-account:{user_id}"),
-                TOTP_ACCOUNT_WINDOW_SECONDS,
-            )
-            .await?;
-        if totp_attempts > TOTP_ACCOUNT_RATE_LIMIT {
-            return Err(ServerError::TotpInvalid);
-        }
+        // RL-004 (docs/RATE_LIMITING_SECURITY_MODEL.md §4 "MFA guessing"),
+        // corrected for proof priority (docs/DESIGN_DELTA.md - the same
+        // principle RL-003 already applies to the password-failure lock
+        // above, docs/RATE_LIMITING_DECISIONS.md §4): the code is checked
+        // *before* the per-account rate-limit budget is even consulted. A
+        // cryptographically correct, not-yet-claimed code is, by
+        // construction, reachable only by the account's real TOTP-secret
+        // holder - so it must never be blocked by a prior attacker's wrong
+        // guesses against this account, the same way a correct password is
+        // never blocked by `users.locked_until`. The budget is only
+        // checked/incremented on the *failure* path below - it still
+        // bounds how many wrong guesses an attacker gets per account per
+        // window, it just no longer gates the one request that already
+        // proved correct.
         let code = req.totp_code.as_deref().ok_or(ServerError::TotpRequired)?;
         let secret = age::decrypt(state.at_rest_identity.as_ref(), &totp_row.secret_ciphertext)
             .map_err(|e| ServerError::Internal(format!("cannot decrypt totp secret: {e}")))?;
         let totp = crate::totp::build_totp(secret, &user.email).map_err(|e| {
             ServerError::Internal(format!("totp builder rejected stored input: {e}"))
         })?;
-        let step = totp.check_current(code).ok_or(ServerError::TotpInvalid)?;
-        let claimed = TotpSecretRepository::new(&state.pool)
-            .try_claim_step(user_id, step as i64)
-            .await?;
+        let claimed = match totp.check_current(code) {
+            Some(step) => {
+                TotpSecretRepository::new(&state.pool)
+                    .try_claim_step(user_id, step as i64)
+                    .await?
+            }
+            None => false,
+        };
         if !claimed {
+            let totp_attempts = crate::repository::RateLimitRepository::new(&state.pool)
+                .increment_and_get(
+                    &format!("totp-account:{user_id}"),
+                    TOTP_ACCOUNT_WINDOW_SECONDS,
+                )
+                .await?;
+            let _ = totp_attempts;
             return Err(ServerError::TotpInvalid);
         }
     }

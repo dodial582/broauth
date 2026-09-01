@@ -24,6 +24,12 @@ use crate::state::AppState;
 /// `registration_endpoint` publishes the real RFC 7591 Dynamic Client
 /// Registration endpoint now that one exists - OIDC Discovery lists it as
 /// RECOMMENDED once a provider supports it.
+///
+/// `dpop_signing_alg_values_supported` (RFC 9449 §5.1) is OPTIONAL - the
+/// spec text has no MUST/SHALL requiring an AS to publish it or a client
+/// to check it before sending a proof. Published anyway now that
+/// `broauth-token::dpop::verify_dpop_proof` genuinely accepts both listed
+/// algorithms, so a caller who does check it gets an accurate answer.
 pub async fn discovery(State(state): State<AppState>) -> Json<Value> {
     let issuer = &state.issuer_url;
     // Release blocker B4: additive, opt-in RS256 (docs/DESIGN_DELTA.md,
@@ -49,5 +55,6 @@ pub async fn discovery(State(state): State<AppState>) -> Json<Value> {
         "scopes_supported": ["openid"],
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none", "client_secret_post"],
+        "dpop_signing_alg_values_supported": ["EdDSA", "ES256"],
     }))
 }

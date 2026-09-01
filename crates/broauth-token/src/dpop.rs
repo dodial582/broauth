@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use base64::Engine;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier as DalekVerifier, VerifyingKey};
+use p256::ecdsa::signature::Verifier as P256Verifier;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -30,13 +31,28 @@ use web_time::{SystemTime, UNIX_EPOCH};
 /// they're kept structurally separate here too.
 ///
 /// What's still fixed, not attacker-controlled, despite the key being
-/// embedded: the algorithm. `alg` must be exactly `"EdDSA"` or `"Ed25519"`
-/// (RFC 9864's fully-specified identifier for the same operation - both
-/// accepted, see `verify_dpop_proof`) and `jwk.kty`/`jwk.crv` must be
-/// exactly `"OKP"`/`"Ed25519"` - there is no path here that accepts any
-/// other algorithm or key type, so this isn't a reintroduction of
-/// alg-confusion risk, just two spellings (one current, one deprecated but
-/// still real) of the same RFC-mandated place for the key to live.
+/// embedded: `alg` must be one of a small, closed allow-list this module
+/// itself picks based on `jwk.kty`/`jwk.crv` - never whatever the header
+/// merely claims. Two families are accepted:
+///
+/// - `"EdDSA"` or `"Ed25519"` (RFC 9864's fully-specified identifier for
+///   the same operation, both accepted) with `jwk.kty`/`jwk.crv` exactly
+///   `"OKP"`/`"Ed25519"` - this coordinator's own DPoP proofs
+///   (`create_dpop_proof`) are always this shape.
+/// - `"ES256"` with `jwk.kty`/`jwk.crv` exactly `"EC"`/`"P-256"` - added
+///   because real, mainstream OIDC/DPoP client libraries (`openid-client`
+///   and others) default to ES256 with no documented way to force
+///   Ed25519, so a verifier that only ever accepted Ed25519 could not
+///   interoperate with an unmodified relying-party library at all
+///   (docs/DESIGN_DELTA.md's own developer-integration finding). This
+///   coordinator never *creates* an ES256 proof itself - only verifies
+///   one a caller presents.
+///
+/// Every combination outside these two exact pairs is rejected - this is
+/// not a generic "accept whatever `alg` says", which is exactly the shape
+/// of a real alg-confusion vulnerability; each `alg` is checked against
+/// the *specific* `kty`/`crv` RFC 8037/RFC 7518 mandate for it, not
+/// independently trusted.
 #[derive(Debug, Deserialize)]
 struct RawDpopHeader {
     alg: String,
@@ -51,6 +67,11 @@ struct RawJwk {
     kty: String,
     crv: String,
     x: String,
+    /// REQUIRED for EC public keys (RFC 7518 §6.2.1), absent for OKP -
+    /// `Option` here, not defaulted to empty, so a caller can't smuggle an
+    /// EC-shaped key through with `y` silently missing.
+    #[serde(default)]
+    y: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -98,8 +119,20 @@ fn b64_decode(input: &str) -> Result<Vec<u8>, VerifyError> {
 /// assumed). Field-name literals are written out directly here rather than
 /// built from a serde-derived struct specifically so nothing can silently
 /// reorder them.
-fn jwk_thumbprint(crv: &str, kty: &str, x: &str) -> String {
+fn jwk_thumbprint_okp(crv: &str, kty: &str, x: &str) -> String {
     let canonical = format!(r#"{{"crv":"{crv}","kty":"{kty}","x":"{x}"}}"#);
+    let digest = Sha256::digest(canonical.as_bytes());
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
+}
+
+/// RFC 7638 JWK Thumbprint for an EC key: the required members for the
+/// P-256/P-384/P-521 curves (RFC 7518 §6.2.1) are `crv`, `kty`, `x`, `y` -
+/// one more member than OKP, and in a different lexicographic position
+/// (`x` before `y`) - verified directly against RFC 7638 §3.2's own text
+/// naming exactly these four members for these curves, not assumed by
+/// analogy with the OKP case above.
+fn jwk_thumbprint_ec(crv: &str, kty: &str, x: &str, y: &str) -> String {
+    let canonical = format!(r#"{{"crv":"{crv}","kty":"{kty}","x":"{x}","y":"{y}"}}"#);
     let digest = Sha256::digest(canonical.as_bytes());
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
 }
@@ -132,46 +165,83 @@ pub fn verify_dpop_proof(token: &str) -> Result<VerifiedDpopProof, VerifyError> 
             return Err(VerifyError::DisallowedHeaderField(forbidden));
         }
     }
-    // RFC 9864 (Oct 2025, docs/PROTOCOL_CONFORMANCE.md) deprecates the
-    // "polymorphic" `"EdDSA"` identifier (needs `crv` to fully determine
-    // the operation) in favor of the "fully-specified" `"Ed25519"` one - a
-    // real, current, mainstream OIDC client library emits the latter by
-    // default and was rejected outright before this widened to accept
-    // both. Never narrows: every proof that verified before still does.
-    if header.alg != "EdDSA" && header.alg != "Ed25519" {
-        return Err(VerifyError::AlgorithmMismatch);
-    }
     if header.typ != "dpop+jwt" {
         return Err(VerifyError::Malformed);
     }
-    if header.jwk.kty != "OKP" || header.jwk.crv != "Ed25519" {
-        return Err(VerifyError::AlgorithmMismatch);
-    }
-
-    let public_key_bytes = b64_decode(&header.jwk.x)?;
-    let public_key_array: [u8; 32] = public_key_bytes
-        .try_into()
-        .map_err(|_| VerifyError::Malformed)?;
-    let public_key =
-        VerifyingKey::from_bytes(&public_key_array).map_err(|_| VerifyError::Malformed)?;
 
     let signature_bytes = b64_decode(signature_b64)?;
-    let signature_array: [u8; 64] = signature_bytes
-        .as_slice()
-        .try_into()
-        .map_err(|_| VerifyError::SignatureInvalid)?;
-    let signature = Signature::from_bytes(&signature_array);
-
     let signing_input = format!("{header_b64}.{payload_b64}");
-    public_key
-        .verify(signing_input.as_bytes(), &signature)
-        .map_err(|_| VerifyError::SignatureInvalid)?;
+
+    // RFC 9864 (Oct 2025, docs/PROTOCOL_CONFORMANCE.md) deprecates the
+    // "polymorphic" `"EdDSA"` identifier (needs `crv` to fully determine
+    // the operation) in favor of the "fully-specified" `"Ed25519"` one -
+    // both accepted, never narrows: every proof that verified before still
+    // does. `alg` is checked *together with* `kty`/`crv`, never alone - an
+    // `alg` that doesn't match its own key type/curve is rejected outright
+    // by falling through to the final `AlgorithmMismatch`, not silently
+    // reinterpreted as whichever branch happens to parse.
+    let jkt = if (header.alg == "EdDSA" || header.alg == "Ed25519")
+        && header.jwk.kty == "OKP"
+        && header.jwk.crv == "Ed25519"
+    {
+        let public_key_bytes = b64_decode(&header.jwk.x)?;
+        let public_key_array: [u8; 32] = public_key_bytes
+            .try_into()
+            .map_err(|_| VerifyError::Malformed)?;
+        let public_key =
+            VerifyingKey::from_bytes(&public_key_array).map_err(|_| VerifyError::Malformed)?;
+
+        let signature_array: [u8; 64] = signature_bytes
+            .as_slice()
+            .try_into()
+            .map_err(|_| VerifyError::SignatureInvalid)?;
+        let signature = Signature::from_bytes(&signature_array);
+
+        public_key
+            .verify(signing_input.as_bytes(), &signature)
+            .map_err(|_| VerifyError::SignatureInvalid)?;
+
+        jwk_thumbprint_okp(&header.jwk.crv, &header.jwk.kty, &header.jwk.x)
+    } else if header.alg == "ES256" && header.jwk.kty == "EC" && header.jwk.crv == "P-256" {
+        let y = header.jwk.y.as_deref().ok_or(VerifyError::Malformed)?;
+        let x_bytes = b64_decode(&header.jwk.x)?;
+        let y_bytes = b64_decode(y)?;
+        if x_bytes.len() != 32 || y_bytes.len() != 32 {
+            return Err(VerifyError::Malformed);
+        }
+        // Uncompressed SEC1 point: 0x04 || X (32 bytes) || Y (32 bytes) -
+        // the standard encoding `VerifyingKey::from_sec1_bytes` expects,
+        // built directly from the JWK's separate x/y members (RFC 7518
+        // §6.2.1) rather than assuming any other point encoding.
+        let mut sec1 = Vec::with_capacity(65);
+        sec1.push(0x04);
+        sec1.extend_from_slice(&x_bytes);
+        sec1.extend_from_slice(&y_bytes);
+        let public_key = p256::ecdsa::VerifyingKey::from_sec1_bytes(&sec1)
+            .map_err(|_| VerifyError::Malformed)?;
+
+        // RFC 7518 §3.4: the JWS ES256 signature is R || S, each a
+        // 32-byte big-endian fixed-width octet string (64 bytes total) -
+        // not DER/ASN.1 - verified against the RFC's own worked
+        // description before writing this, not assumed.
+        if signature_bytes.len() != 64 {
+            return Err(VerifyError::SignatureInvalid);
+        }
+        let signature = p256::ecdsa::Signature::from_slice(&signature_bytes)
+            .map_err(|_| VerifyError::SignatureInvalid)?;
+
+        public_key
+            .verify(signing_input.as_bytes(), &signature)
+            .map_err(|_| VerifyError::SignatureInvalid)?;
+
+        jwk_thumbprint_ec(&header.jwk.crv, &header.jwk.kty, &header.jwk.x, y)
+    } else {
+        return Err(VerifyError::AlgorithmMismatch);
+    };
 
     let payload_bytes = b64_decode(payload_b64)?;
     let claims: RawDpopClaims =
         serde_json::from_slice(&payload_bytes).map_err(|_| VerifyError::Malformed)?;
-
-    let jkt = jwk_thumbprint(&header.jwk.crv, &header.jwk.kty, &header.jwk.x);
 
     Ok(VerifiedDpopProof {
         htm: claims.htm,

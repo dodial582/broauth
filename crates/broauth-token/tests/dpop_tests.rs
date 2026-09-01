@@ -284,3 +284,135 @@ fn ed25519_alg_widening_is_exact_not_case_insensitive_or_a_substring_match() {
         );
     }
 }
+
+/// Real-client-shape ES256 proofs, added alongside `broauth-server`'s own
+/// developer-integration finding: mainstream OIDC/DPoP client libraries
+/// (`openid-client` and others) default to ES256, not Ed25519, with no
+/// documented way to force the latter - a coordinator that only ever
+/// accepted Ed25519 could not interoperate with an unmodified relying-party
+/// library at all. Builds a real P-256 keypair and a real ECDSA signature
+/// via the same `p256` crate `verify_dpop_proof` itself uses to verify -
+/// not a hand-rolled reimplementation that could silently agree with
+/// itself while disagreeing with every other real ES256 producer.
+fn make_es256_proof(signing_key: &p256::ecdsa::SigningKey, htm: &str, htu: &str) -> String {
+    use p256::ecdsa::signature::Signer;
+    let verifying_key = signing_key.verifying_key();
+    let encoded_point = verifying_key.to_encoded_point(false);
+    let x = b64(encoded_point.x().unwrap());
+    let y = b64(encoded_point.y().unwrap());
+
+    let header = serde_json::json!({
+        "alg": "ES256", "typ": "dpop+jwt",
+        "jwk": {"kty": "EC", "crv": "P-256", "x": x, "y": y},
+    });
+    let payload =
+        serde_json::json!({"htm": htm, "htu": htu, "iat": 1_900_000_000u64, "jti": "es256-test"});
+    let header_b64 = b64(&serde_json::to_vec(&header).unwrap());
+    let payload_b64 = b64(&serde_json::to_vec(&payload).unwrap());
+    let signing_input = format!("{header_b64}.{payload_b64}");
+    let signature: p256::ecdsa::Signature = signing_key.sign(signing_input.as_bytes());
+    format!("{signing_input}.{}", b64(&signature.to_bytes()))
+}
+
+#[test]
+fn accepts_a_real_es256_proof_from_a_genuine_p256_keypair() {
+    let signing_key = p256::ecdsa::SigningKey::random(&mut rand_core::OsRng);
+    let token = make_es256_proof(&signing_key, "POST", "/v1/oidc/token");
+
+    let verified = verify_dpop_proof(&token).unwrap();
+    assert_eq!(verified.htm, "POST");
+    assert_eq!(verified.htu, "/v1/oidc/token");
+    assert!(!verified.jkt.is_empty());
+}
+
+#[test]
+fn es256_and_ed25519_keys_never_collide_on_jkt() {
+    let ed_key = SigningKey::generate(&mut rand::rng());
+    let ed_token = create_dpop_proof(&ed_key, "GET", "/x");
+    let ed_jkt = verify_dpop_proof(&ed_token).unwrap().jkt;
+
+    let ec_key = p256::ecdsa::SigningKey::random(&mut rand_core::OsRng);
+    let ec_token = make_es256_proof(&ec_key, "GET", "/x");
+    let ec_jkt = verify_dpop_proof(&ec_token).unwrap().jkt;
+
+    assert_ne!(ed_jkt, ec_jkt);
+}
+
+#[test]
+fn es256_jkt_is_stable_across_different_proofs_from_the_same_key() {
+    let signing_key = p256::ecdsa::SigningKey::random(&mut rand_core::OsRng);
+    let token_a = make_es256_proof(&signing_key, "GET", "/a");
+    let token_b = make_es256_proof(&signing_key, "POST", "/b");
+
+    let jkt_a = verify_dpop_proof(&token_a).unwrap().jkt;
+    let jkt_b = verify_dpop_proof(&token_b).unwrap().jkt;
+    assert_eq!(jkt_a, jkt_b);
+}
+
+#[test]
+fn rejects_an_es256_proof_tampered_after_signing() {
+    let signing_key = p256::ecdsa::SigningKey::random(&mut rand_core::OsRng);
+    let token = make_es256_proof(&signing_key, "GET", "/x");
+    let mut parts: Vec<&str> = token.split('.').collect();
+    // Corrupt one byte of the payload - re-encoding a slightly different
+    // htm claim than what was actually signed.
+    let tampered_payload = b64(br#"{"htm":"POST","htu":"/x","iat":1900000000,"jti":"es256-test"}"#);
+    parts[1] = &tampered_payload;
+    let tampered = parts.join(".");
+
+    assert_eq!(
+        verify_dpop_proof(&tampered),
+        Err(VerifyError::SignatureInvalid)
+    );
+}
+
+#[test]
+fn rejects_es256_alg_with_a_mismatched_key_type() {
+    // alg says ES256 but the embedded key is OKP/Ed25519 - the exact
+    // inverse of `rejects_non_okp_embedded_key_types` above, closing the
+    // same alg-confusion class from the other direction now that ES256 is
+    // a legitimate alg at all.
+    let signing_key = p256::ecdsa::SigningKey::random(&mut rand_core::OsRng);
+    use p256::ecdsa::signature::Signer;
+    let verifying_key = signing_key.verifying_key();
+    let encoded_point = verifying_key.to_encoded_point(false);
+    let x = b64(encoded_point.x().unwrap());
+
+    let header = serde_json::json!({
+        "alg": "ES256", "typ": "dpop+jwt",
+        "jwk": {"kty": "OKP", "crv": "Ed25519", "x": x},
+    });
+    let payload = serde_json::json!({"htm": "GET", "htu": "https://x.test", "iat": 1, "jti": "a"});
+    let header_b64 = b64(&serde_json::to_vec(&header).unwrap());
+    let payload_b64 = b64(&serde_json::to_vec(&payload).unwrap());
+    let signing_input = format!("{header_b64}.{payload_b64}");
+    let signature: p256::ecdsa::Signature = signing_key.sign(signing_input.as_bytes());
+    let token = format!("{signing_input}.{}", b64(&signature.to_bytes()));
+
+    assert_eq!(
+        verify_dpop_proof(&token),
+        Err(VerifyError::AlgorithmMismatch)
+    );
+}
+
+#[test]
+fn rejects_ec_key_missing_the_required_y_member() {
+    let signing_key = p256::ecdsa::SigningKey::random(&mut rand_core::OsRng);
+    let verifying_key = signing_key.verifying_key();
+    let encoded_point = verifying_key.to_encoded_point(false);
+    let x = b64(encoded_point.x().unwrap());
+
+    let header = serde_json::json!({
+        "alg": "ES256", "typ": "dpop+jwt",
+        "jwk": {"kty": "EC", "crv": "P-256", "x": x},
+    });
+    let payload = serde_json::json!({"htm": "GET", "htu": "https://x.test", "iat": 1, "jti": "a"});
+    let header_b64 = b64(&serde_json::to_vec(&header).unwrap());
+    let payload_b64 = b64(&serde_json::to_vec(&payload).unwrap());
+    let signing_input = format!("{header_b64}.{payload_b64}");
+    use p256::ecdsa::signature::Signer;
+    let signature: p256::ecdsa::Signature = signing_key.sign(signing_input.as_bytes());
+    let token = format!("{signing_input}.{}", b64(&signature.to_bytes()));
+
+    assert_eq!(verify_dpop_proof(&token), Err(VerifyError::Malformed));
+}

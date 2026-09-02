@@ -19,7 +19,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use broauth_opaque::{
     client_login_finish, client_login_start, client_register_finish, client_register_start,
 };
-use broauth_server::repository::{BrowserSessionRepository, OAuthClientRepository};
+use broauth_server::repository::{BrowserSessionRepository, OAuthClientRepository, UserRepository};
 use broauth_server::routes::oidc::BROWSER_SESSION_COOKIE;
 // Rate-limit-free: this file tests the OIDC provider surface, not rate
 // limiting itself (see `tests/rate_limit_tests.rs` for that; the real,
@@ -562,6 +562,378 @@ async fn token_rejects_wrong_code_verifier(pool: PgPool) -> sqlx::Result<()> {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "invalid_grant");
+
+    Ok(())
+}
+
+/// Item 7 (refresh tokens, RFC 6749 §6 / RFC 9449 §5) tests. Each redeems
+/// a real authorization code through the real router to get a genuine
+/// refresh token, not a hand-crafted one - the same standard every other
+/// test in this file already holds itself to.
+#[sqlx::test]
+async fn token_response_includes_a_refresh_token_that_redeems_a_new_access_token(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state.clone());
+    let (code, verifier, user_id) = setup_valid_code(&app, &state).await;
+
+    let dpop_key = random_signing_key();
+    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let (status, body) = send_form(
+        &app,
+        "/v1/oidc/token",
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", code.as_str()),
+            ("redirect_uri", "https://rp.example.com/callback"),
+            ("client_id", "test-client"),
+            ("code_verifier", verifier.as_str()),
+        ],
+        &[("DPoP", &proof)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "token endpoint: {body:?}");
+    let refresh_token = body["refresh_token"]
+        .as_str()
+        .expect("authorization_code grant must return a refresh_token")
+        .to_string();
+    let first_access_token = body["access_token"].as_str().unwrap().to_string();
+
+    // Redeem it - same DPoP key, per RFC 9449 §5's own MUST.
+    let refresh_proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let (status, body) = send_form(
+        &app,
+        "/v1/oidc/token",
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token.as_str()),
+            ("client_id", "test-client"),
+        ],
+        &[("DPoP", &refresh_proof)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "refresh grant: {body:?}");
+    assert_eq!(body["token_type"], "DPoP");
+    assert!(body["id_token"].as_str().is_some());
+    assert!(
+        body.get("refresh_token").is_none(),
+        "this build does not rotate refresh tokens - the response must not \
+         include a new one, got: {body:?}"
+    );
+    let new_access_token = body["access_token"].as_str().unwrap().to_string();
+    assert_ne!(
+        new_access_token, first_access_token,
+        "a refresh must mint a genuinely new access token"
+    );
+
+    // The new access token actually works.
+    let userinfo_proof =
+        create_dpop_proof_with_ath(&dpop_key, "GET", "/v1/oidc/userinfo", &new_access_token);
+    let ((status, body), _) = send(
+        &app,
+        "GET",
+        "/v1/oidc/userinfo",
+        None,
+        &[
+            ("DPoP", &userinfo_proof),
+            ("Authorization", &format!("DPoP {new_access_token}")),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "userinfo with refreshed token: {body:?}"
+    );
+    assert_eq!(body["sub"], user_id.to_string());
+
+    Ok(())
+}
+
+/// The real "typical client" path `SessionRepository::revoke_by_dpop_jkt`'s
+/// own doc comment names as "most of the time": a device that persists one
+/// long-lived DPoP key refreshes more than once. Proves the
+/// revoke-then-insert fix generalizes past a single cycle, that the one
+/// refresh token stays valid across repeated legitimate use (no-rotation is
+/// intentional, per RFC 9700 §2.2.2 - see the DESIGN_DELTA entry for this
+/// item), and that a different key is still rejected after all that
+/// legitimate reuse.
+#[sqlx::test]
+async fn refresh_token_grant_succeeds_on_a_second_sequential_refresh_with_the_same_persisted_key(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state.clone());
+    let (code, verifier, user_id) = setup_valid_code(&app, &state).await;
+
+    let dpop_key = random_signing_key();
+    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let (status, body) = send_form(
+        &app,
+        "/v1/oidc/token",
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", code.as_str()),
+            ("redirect_uri", "https://rp.example.com/callback"),
+            ("client_id", "test-client"),
+            ("code_verifier", verifier.as_str()),
+        ],
+        &[("DPoP", &proof)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "token endpoint: {body:?}");
+    let refresh_token = body["refresh_token"].as_str().unwrap().to_string();
+    let first_access_token = body["access_token"].as_str().unwrap().to_string();
+
+    // First refresh - same persisted key.
+    let refresh_proof_1 = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let (status, body) = send_form(
+        &app,
+        "/v1/oidc/token",
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token.as_str()),
+            ("client_id", "test-client"),
+        ],
+        &[("DPoP", &refresh_proof_1)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "first refresh: {body:?}");
+    let second_access_token = body["access_token"].as_str().unwrap().to_string();
+    assert_ne!(second_access_token, first_access_token);
+
+    // Second, SEQUENTIAL refresh - same persisted key again. This is the
+    // real regression: the revoke-then-insert fix must not behave any
+    // differently the second time a session already exists for this jkt.
+    let refresh_proof_2 = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let (status, body) = send_form(
+        &app,
+        "/v1/oidc/token",
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token.as_str()),
+            ("client_id", "test-client"),
+        ],
+        &[("DPoP", &refresh_proof_2)],
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "second sequential refresh: {body:?}"
+    );
+    let third_access_token = body["access_token"].as_str().unwrap().to_string();
+    assert_ne!(
+        third_access_token, second_access_token,
+        "a second refresh must mint a genuinely new access token too"
+    );
+    assert!(
+        body.get("refresh_token").is_none(),
+        "no-rotation build: refresh grant response must never include a new refresh_token"
+    );
+
+    // The same original refresh token is what redeemed both times - proves
+    // it stays valid across repeated legitimate use, not single-use.
+    let userinfo_proof =
+        create_dpop_proof_with_ath(&dpop_key, "GET", "/v1/oidc/userinfo", &third_access_token);
+    let ((status, body), _) = send(
+        &app,
+        "GET",
+        "/v1/oidc/userinfo",
+        None,
+        &[
+            ("DPoP", &userinfo_proof),
+            ("Authorization", &format!("DPoP {third_access_token}")),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "userinfo with twice-refreshed token: {body:?}"
+    );
+    assert_eq!(body["sub"], user_id.to_string());
+
+    // A DIFFERENT key must still be rejected after all this legitimate
+    // reuse - the sender-constraint that makes no-rotation RFC-legal isn't
+    // weakened by how many times the real key has refreshed already.
+    let attacker_key = random_signing_key();
+    let attacker_proof = create_dpop_proof(&attacker_key, "POST", "/v1/oidc/token");
+    let (status, body) = send_form(
+        &app,
+        "/v1/oidc/token",
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token.as_str()),
+            ("client_id", "test-client"),
+        ],
+        &[("DPoP", &attacker_proof)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "different key: {body:?}");
+    assert_eq!(body["error"], "invalid_grant");
+
+    Ok(())
+}
+
+#[sqlx::test]
+async fn refresh_token_grant_rejects_a_different_dpop_key_than_the_one_it_was_issued_to(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state.clone());
+    let (code, verifier, _user_id) = setup_valid_code(&app, &state).await;
+
+    let issuing_key = random_signing_key();
+    let proof = create_dpop_proof(&issuing_key, "POST", "/v1/oidc/token");
+    let (_, body) = send_form(
+        &app,
+        "/v1/oidc/token",
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", code.as_str()),
+            ("redirect_uri", "https://rp.example.com/callback"),
+            ("client_id", "test-client"),
+            ("code_verifier", verifier.as_str()),
+        ],
+        &[("DPoP", &proof)],
+    )
+    .await;
+    let refresh_token = body["refresh_token"].as_str().unwrap().to_string();
+
+    // A genuinely different key - not the one this refresh token is bound to.
+    let attacker_key = random_signing_key();
+    let refresh_proof = create_dpop_proof(&attacker_key, "POST", "/v1/oidc/token");
+    let (status, body) = send_form(
+        &app,
+        "/v1/oidc/token",
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token.as_str()),
+            ("client_id", "test-client"),
+        ],
+        &[("DPoP", &refresh_proof)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "invalid_grant");
+
+    Ok(())
+}
+
+#[sqlx::test]
+async fn refresh_token_grant_rejects_a_mismatched_client_id(pool: PgPool) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state.clone());
+    seed_client(&state, "other-client", "https://other.example.com/cb").await;
+    let (code, verifier, _user_id) = setup_valid_code(&app, &state).await;
+
+    let dpop_key = random_signing_key();
+    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let (_, body) = send_form(
+        &app,
+        "/v1/oidc/token",
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", code.as_str()),
+            ("redirect_uri", "https://rp.example.com/callback"),
+            ("client_id", "test-client"),
+            ("code_verifier", verifier.as_str()),
+        ],
+        &[("DPoP", &proof)],
+    )
+    .await;
+    let refresh_token = body["refresh_token"].as_str().unwrap().to_string();
+
+    let refresh_proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let (status, body) = send_form(
+        &app,
+        "/v1/oidc/token",
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token.as_str()),
+            ("client_id", "other-client"),
+        ],
+        &[("DPoP", &refresh_proof)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "invalid_grant");
+
+    Ok(())
+}
+
+#[sqlx::test]
+async fn refresh_token_grant_rejects_a_malformed_token_value(pool: PgPool) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state.clone());
+    seed_client(&state, "test-client", "https://rp.example.com/callback").await;
+
+    let dpop_key = random_signing_key();
+    let refresh_proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let (status, body) = send_form(
+        &app,
+        "/v1/oidc/token",
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", "not-a-uuid-at-all"),
+            ("client_id", "test-client"),
+        ],
+        &[("DPoP", &refresh_proof)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "invalid_grant");
+
+    Ok(())
+}
+
+#[sqlx::test]
+async fn disabling_the_account_revokes_its_refresh_token_too(pool: PgPool) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state.clone());
+    let (code, verifier, user_id) = setup_valid_code(&app, &state).await;
+
+    let dpop_key = random_signing_key();
+    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let (_, body) = send_form(
+        &app,
+        "/v1/oidc/token",
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", code.as_str()),
+            ("redirect_uri", "https://rp.example.com/callback"),
+            ("client_id", "test-client"),
+            ("code_verifier", verifier.as_str()),
+        ],
+        &[("DPoP", &proof)],
+    )
+    .await;
+    let refresh_token = body["refresh_token"].as_str().unwrap().to_string();
+
+    UserRepository::new(&state.pool)
+        .set_account_status(user_id, "disabled")
+        .await
+        .unwrap();
+
+    let refresh_proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let (status, body) = send_form(
+        &app,
+        "/v1/oidc/token",
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token.as_str()),
+            ("client_id", "test-client"),
+        ],
+        &[("DPoP", &refresh_proof)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["error"], "invalid_grant",
+        "a disabled account's still-live refresh token must not mint a fresh access token"
+    );
 
     Ok(())
 }

@@ -102,7 +102,8 @@ impl OidcError {
             OidcError::UnsupportedGrantType => (
                 StatusCode::BAD_REQUEST,
                 "unsupported_grant_type",
-                "only grant_type=authorization_code is supported".to_string(),
+                "only grant_type=authorization_code or grant_type=refresh_token is supported"
+                    .to_string(),
             ),
             OidcError::InvalidRedirectUri => (
                 StatusCode::BAD_REQUEST,

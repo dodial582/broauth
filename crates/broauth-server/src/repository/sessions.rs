@@ -78,6 +78,28 @@ impl<'a> SessionRepository<'a> {
         Ok(result.rows_affected())
     }
 
+    /// `idx_sessions_dpop_jkt` (this table's own partial unique index) allows
+    /// at most one *active* session per DPoP key at a time - real, expected
+    /// behavior for a fresh `authorization_code` exchange, but a genuine
+    /// footgun for `grant_type=refresh_token`: a real client that persists
+    /// one long-lived device DPoP key (very common, RFC 9449 never requires
+    /// rotating it) would otherwise hit a raw unique-violation `500` the
+    /// moment it refreshes while its previous access token from that same
+    /// key is still active - which, for a typical refresh cadence, is most
+    /// of the time. Called by `routes::oidc::token::refresh_token_grant`
+    /// immediately before minting the new session: refreshing legitimately
+    /// replaces the prior access token from that same client instance, so
+    /// revoking it first is the correct semantic, not a workaround.
+    pub async fn revoke_by_dpop_jkt(&self, dpop_jkt: &str) -> Result<u64, sqlx::Error> {
+        let result = sqlx::query!(
+            r#"UPDATE sessions SET revoked_at = now() WHERE dpop_jkt = $1 AND revoked_at IS NULL"#,
+            dpop_jkt,
+        )
+        .execute(self.pool)
+        .await?;
+        Ok(result.rows_affected())
+    }
+
     /// Live count of active (unrevoked, unexpired) sessions - the same
     /// predicate `find_active_by_id` uses, minus the `id` filter.
     /// Used only by `GET /metrics`' `active_sessions_total` gauge

@@ -13,7 +13,7 @@ use crate::state::AppState;
 /// `scopes_supported`, `grant_types_supported`,
 /// `code_challenge_methods_supported`) that cost nothing extra to publish
 /// and describe real, already-decided behavior (PKCE-S256-only,
-/// authorization_code-only).
+/// `authorization_code` and, since item 7, `refresh_token`).
 ///
 /// `id_token_signing_alg_values_supported: ["EdDSA"]` is a deliberate,
 /// documented non-conformance: the spec text says "The algorithm RS256
@@ -51,7 +51,7 @@ pub async fn discovery(State(state): State<AppState>) -> Json<Value> {
         "response_types_supported": ["code"],
         "subject_types_supported": ["public"],
         "id_token_signing_alg_values_supported": id_token_signing_alg_values_supported,
-        "grant_types_supported": ["authorization_code"],
+        "grant_types_supported": ["authorization_code", "refresh_token"],
         "scopes_supported": ["openid"],
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none", "client_secret_post"],

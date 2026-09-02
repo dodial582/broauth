@@ -210,6 +210,17 @@ pub async fn redeem(
     .execute(&mut *tx)
     .await?;
 
+    // Item 7 (refresh tokens): same reasoning as the `sessions` revoke
+    // above - recovery means whatever issued this account's live refresh
+    // token (almost certainly the same lost/compromised device) should no
+    // longer be able to keep silently minting fresh access tokens with it.
+    sqlx::query!(
+        r#"UPDATE refresh_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL"#,
+        user.id,
+    )
+    .execute(&mut *tx)
+    .await?;
+
     // Release blocker B3, real confirmed gap found and fixed while writing
     // this codebase's failure-injection tests (docs/DESIGN_DELTA.md):
     // recovery is specifically the "I lost my device" path, and the TOTP

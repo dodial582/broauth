@@ -8,7 +8,8 @@ use uuid::Uuid;
 use crate::dpop::AuthenticatedSession;
 use crate::error::ServerError;
 use crate::repository::{
-    BrowserSessionRepository, RevocationEventRepository, SessionRepository, UserRepository,
+    BrowserSessionRepository, RefreshTokenRepository, RevocationEventRepository, SessionRepository,
+    UserRepository,
 };
 use crate::state::AppState;
 
@@ -81,6 +82,9 @@ pub async fn delete_me(
     let sessions = SessionRepository::new(&state.pool);
     sessions.revoke_all_for_user(session.user_id).await?;
     BrowserSessionRepository::new(&state.pool)
+        .revoke_all_for_user(session.user_id)
+        .await?;
+    RefreshTokenRepository::new(&state.pool)
         .revoke_all_for_user(session.user_id)
         .await?;
 

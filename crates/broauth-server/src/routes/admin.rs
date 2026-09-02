@@ -9,7 +9,7 @@ use crate::admin::AdminSession;
 use crate::error::ServerError;
 use crate::repository::{
     AdminCredentialRevocationRepository, AuditLogRepository, BrowserSessionRepository,
-    RevocationEventRepository, SessionRepository, UserRepository,
+    RefreshTokenRepository, RevocationEventRepository, SessionRepository, UserRepository,
 };
 use crate::state::AppState;
 
@@ -80,6 +80,13 @@ pub async fn disable_user(
     // new access/id tokens) for up to its own 10-minute lifetime, entirely
     // bypassing this disable.
     BrowserSessionRepository::new(&state.pool)
+        .revoke_all_for_user(user_id)
+        .await?;
+    // Item 7 (refresh tokens): the same gap as the `browser_sessions` fix
+    // above, one level further down the chain - a disabled user's still-
+    // live refresh token must not go on silently minting fresh access
+    // tokens after this call returns.
+    RefreshTokenRepository::new(&state.pool)
         .revoke_all_for_user(user_id)
         .await?;
 

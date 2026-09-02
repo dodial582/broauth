@@ -176,3 +176,25 @@ stricter "never downgrade" rule applied uniformly. Nothing above is a
 regression — every one of these gaps already existed; this phase is the
 first pass that refused to let any of them round up to PASS for the sake
 of a cleaner verdict.
+
+**Updated 2026-09-02 (adversarial re-verification of item 134/refresh
+tokens).** Same-day feature (`docs/DESIGN_DELTA.md` item 134) was
+re-examined harder than its own original verification pass, specifically
+because a feature's own tests passing is not the same claim as the
+feature surviving adversarial pressure. Found and fixed one real defect:
+concurrent refreshes of the same persisted DPoP key could return a raw
+`500` instead of a token (`revoke_by_dpop_jkt` + `create` as two
+statements, not one) — live-reproduced (11/15 truly-concurrent refreshes
+`500`'d against the real deployment before the fix), fixed with a
+transaction-scoped `pg_advisory_xact_lock` per key, red→green regression
+test added, then re-verified live at 15/15 `200` against a freshly
+rebuilt deployment image. Full detail: `docs/DESIGN_DELTA.md` item 135.
+This does not reopen or add to the five numbered blockers above — it is a
+robustness defect in a same-day feature, not a new authorization-boundary
+or authentication gap — and does not change the decision below.
+Everything else probed in this pass (ES256/EdDSA parity, the
+one-active-session invariant proved from raw DB state, an extended
+refresh-grant matrix including expired/revoked/disabled/deleted/
+post-logout/post-recovery/post-restart rows, and a real Chrome browser
+again completing the full flow with no TLS-interstitial issue in this
+environment) held up exactly as item 134 originally claimed.

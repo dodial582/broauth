@@ -307,12 +307,14 @@ async fn refresh_token_grant(
     // still-active prior access token would otherwise hit a raw unique-
     // violation. Revoking it here is the correct semantic (refreshing
     // replaces the prior access token from this same client instance), not
-    // a workaround - see `SessionRepository::revoke_by_dpop_jkt`'s own doc
-    // comment.
-    sessions.revoke_by_dpop_jkt(&verified_dpop.jkt).await?;
+    // a workaround. `revoke_and_create`, not a separate revoke+create pair,
+    // specifically because two truly concurrent refreshes of the same
+    // persisted key can otherwise both pass the revoke and then collide on
+    // the insert - see that method's own doc comment for the live
+    // reproduction.
     let expires_at = Utc::now() + chrono::Duration::seconds(ACCESS_TOKEN_LIFETIME_SECONDS);
     let session_id = sessions
-        .create(refresh_row.user_id, &verified_dpop.jkt, expires_at)
+        .revoke_and_create(&verified_dpop.jkt, refresh_row.user_id, expires_at)
         .await?;
 
     // OIDC Core 1.0 SS12.2: an ID Token returned from a refresh MUST keep

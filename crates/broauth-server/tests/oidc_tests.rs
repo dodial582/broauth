@@ -19,7 +19,9 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use broauth_opaque::{
     client_login_finish, client_login_start, client_register_finish, client_register_start,
 };
-use broauth_server::repository::{BrowserSessionRepository, OAuthClientRepository, UserRepository};
+use broauth_server::repository::{
+    BrowserSessionRepository, OAuthClientRepository, SessionRepository, UserRepository,
+};
 use broauth_server::routes::oidc::BROWSER_SESSION_COOKIE;
 // Rate-limit-free: this file tests the OIDC provider surface, not rate
 // limiting itself (see `tests/rate_limit_tests.rs` for that; the real,
@@ -773,6 +775,93 @@ async fn refresh_token_grant_succeeds_on_a_second_sequential_refresh_with_the_sa
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "different key: {body:?}");
     assert_eq!(body["error"], "invalid_grant");
+
+    Ok(())
+}
+
+/// Live-reproduced against a real deployment (docs/DESIGN_DELTA.md, this
+/// item), not a theoretical worry: `revoke_by_dpop_jkt` followed by
+/// `create` as two separate statements let genuinely concurrent refreshes
+/// of the *same* persisted key (a client's own retry-on-timeout, or a
+/// foreground and background refresh racing) collide on
+/// `idx_sessions_dpop_jkt`'s partial unique index at insert time - the
+/// loser of the race got a raw `500`, not a clean OAuth error. Fired 8
+/// truly concurrent refresh requests (a `tokio::task::JoinSet`, not a
+/// sequential loop - the whole point is genuine interleaving, not N calls
+/// that happen not to overlap) at one still-valid refresh token from one
+/// persisted key. Every one must now come back `200` (the fix retries
+/// through the collision rather than surfacing it), and the DB must be
+/// left with exactly one active session for that key afterward - the
+/// one-active-session invariant was never actually the thing broken here
+/// (confirmed live: it held even before this fix), but a legitimate
+/// concurrent caller getting an opaque `server_error` instead of a token
+/// is a real defect on its own.
+#[sqlx::test]
+async fn refresh_token_grant_survives_truly_concurrent_refreshes_of_the_same_persisted_key(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state.clone());
+    let (code, verifier, _user_id) = setup_valid_code(&app, &state).await;
+
+    let dpop_key = random_signing_key();
+    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let (status, body) = send_form(
+        &app,
+        "/v1/oidc/token",
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", code.as_str()),
+            ("redirect_uri", "https://rp.example.com/callback"),
+            ("client_id", "test-client"),
+            ("code_verifier", verifier.as_str()),
+        ],
+        &[("DPoP", &proof)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "token endpoint: {body:?}");
+    let refresh_token = body["refresh_token"].as_str().unwrap().to_string();
+
+    const N: usize = 8;
+    let mut set = tokio::task::JoinSet::new();
+    for _ in 0..N {
+        let app = app.clone();
+        let dpop_key = dpop_key.clone();
+        let refresh_token = refresh_token.clone();
+        set.spawn(async move {
+            let proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+            send_form(
+                &app,
+                "/v1/oidc/token",
+                &[
+                    ("grant_type", "refresh_token"),
+                    ("refresh_token", refresh_token.as_str()),
+                    ("client_id", "test-client"),
+                ],
+                &[("DPoP", &proof)],
+            )
+            .await
+        });
+    }
+    let results = set.join_all().await;
+
+    let failures: Vec<_> = results
+        .iter()
+        .filter(|(status, _)| *status != StatusCode::OK)
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "every concurrent refresh of the same persisted key must succeed, got: {failures:?}"
+    );
+
+    let active = SessionRepository::new(&state.pool)
+        .count_active()
+        .await
+        .unwrap();
+    assert_eq!(
+        active, 1,
+        "exactly one active session must remain for this user after the race"
+    );
 
     Ok(())
 }

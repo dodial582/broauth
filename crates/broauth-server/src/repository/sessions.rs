@@ -100,6 +100,75 @@ impl<'a> SessionRepository<'a> {
         Ok(result.rows_affected())
     }
 
+    /// `revoke_by_dpop_jkt` immediately followed by `create` for the same
+    /// key - what `routes::oidc::token::refresh_token_grant` needs - but
+    /// safe under real concurrent callers presenting the *same* persisted
+    /// key at once (a client's own retry-on-timeout, or a foreground and
+    /// background refresh racing each other), which the two-call sequence
+    /// on its own is not: revoke and create are separate statements, not
+    /// one transaction, so two concurrent callers can both pass their own
+    /// revoke and then collide on `idx_sessions_dpop_jkt`'s partial unique
+    /// index at insert time. Live-reproduced, not theorized: 11 of 15
+    /// truly-concurrent refreshes of one persisted key against a real
+    /// running deployment came back as raw `500`s before this fix (see
+    /// `docs/DESIGN_DELTA.md`'s entry for this item) - the one-active-
+    /// session invariant itself never broke, but the *losing* caller in
+    /// each collision got an opaque `server_error` instead of a token,
+    /// with no OAuth-meaningful way to know it should just retry.
+    ///
+    /// A first attempt at this fix retried on `unique_violation` (revoke
+    /// again, which now finds the winner's just-inserted row, then insert
+    /// again), bounded to a handful of attempts. Measured, not assumed,
+    /// to be insufficient: under 8-way genuine concurrency it still left
+    /// 3 of 8 callers erroring, since an unlucky caller can need up to
+    /// N-1 retries to reach the front of the queue and a small fixed
+    /// bound starves it - the honest fix isn't a bigger magic number, it's
+    /// not racing in the first place.
+    ///
+    /// `pg_advisory_xact_lock` on a hash of `dpop_jkt`, held for this
+    /// transaction's lifetime (released automatically on commit or
+    /// rollback), fully serializes concurrent callers for that one key
+    /// only; callers for different keys never contend at all, since the
+    /// lock is per-key, not table-wide. The second caller for the same key
+    /// simply waits for the first's transaction to commit, then its own
+    /// revoke correctly finds the first's already-committed row: no
+    /// unique-violation window ever opens, so there is nothing to retry
+    /// around and no attempt count to tune.
+    pub async fn revoke_and_create(
+        &self,
+        dpop_jkt: &str,
+        user_id: Uuid,
+        expires_at: DateTime<Utc>,
+    ) -> Result<Uuid, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+
+        sqlx::query!(
+            r#"SELECT pg_advisory_xact_lock(hashtextextended($1, 0))"#,
+            dpop_jkt,
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query!(
+            r#"UPDATE sessions SET revoked_at = now() WHERE dpop_jkt = $1 AND revoked_at IS NULL"#,
+            dpop_jkt,
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        let row = sqlx::query!(
+            r#"INSERT INTO sessions (user_id, dpop_jkt, expires_at) VALUES ($1, $2, $3) RETURNING id"#,
+            user_id,
+            dpop_jkt,
+            expires_at,
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        Ok(row.id)
+    }
+
     /// Live count of active (unrevoked, unexpired) sessions - the same
     /// predicate `find_active_by_id` uses, minus the `id` filter.
     /// Used only by `GET /metrics`' `active_sessions_total` gauge

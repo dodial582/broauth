@@ -1,0 +1,713 @@
+//! FROST signing throughput capacity measurement at 100k-user scale
+//! (docs/FROST_SCALE_REPORT.md). NOT a correctness test - every request
+//! here is a real `grant_type=refresh_token` call against the real,
+//! currently-running Docker deployment (`http://localhost:8080`,
+//! `broauth-server` reached directly, same pattern as
+//! `full_oidc_e2e_live_docker.rs`), each one triggering a real live
+//! 2-of-3 FROST ceremony against the real `broauth-signer` processes.
+//!
+//! Scope: measure throughput/latency/error-rate at sustained load levels
+//! and one signer-down failure drill. Does NOT touch signing/locking code.
+//!
+//! REQUIRES the rate-limiter bypass documented in
+//! `docs/FROST_SCALE_REPORT.md` and marked inline in
+//! `crate::rate_limit` (DEFAULT_RATE_LIMIT/CLIENT_RATE_LIMIT/
+//! SERVICE_CHEAP_CAPACITY/SERVICE_CHEAP_REFILL_PER_SECOND/
+//! EXPENSIVE_RATE_LIMIT/SERVICE_EXPENSIVE_* all temporarily raised) to be
+//! built into the running image - at shipped values this test cannot
+//! exceed ~1.67-4.17 req/s regardless of signer capacity.
+//!
+//! Run individually, in this order, `--nocapture` (each prints a report):
+//!   cargo test --test frost_scale_load_gen level_a_28rps -- --ignored --nocapture
+//!   cargo test --test frost_scale_load_gen level_b_56rps -- --ignored --nocapture
+//!   cargo test --test frost_scale_load_gen level_c_ramp -- --ignored --nocapture
+//!   cargo test --test frost_scale_load_gen signer_down_under_load -- --ignored --nocapture
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use broauth_opaque::{
+    client_login_finish, client_login_start, client_register_finish, client_register_start,
+};
+use ed25519_dalek::{Signer, SigningKey};
+use rand_core::RngCore;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+use tokio::sync::Mutex;
+
+const BASE: &str = "http://localhost:8080";
+
+// ---- DPoP helpers (duplicated from full_oidc_e2e_live_docker.rs by this
+// codebase's own established per-test-file pattern - see that file). ----
+
+fn b64(bytes: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn random_key() -> SigningKey {
+    let mut seed = [0u8; 32];
+    rand_core::OsRng.fill_bytes(&mut seed);
+    SigningKey::from_bytes(&seed)
+}
+
+fn random_jti() -> String {
+    let mut bytes = [0u8; 16];
+    rand_core::OsRng.fill_bytes(&mut bytes);
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+fn build_proof(key: &SigningKey, htm: &str, htu: &str) -> String {
+    build_proof_inner(key, htm, htu, None)
+}
+
+fn build_proof_with_ath(key: &SigningKey, htm: &str, htu: &str, token: &str) -> String {
+    let ath = b64(&Sha256::digest(token.as_bytes()));
+    build_proof_inner(key, htm, htu, Some(ath))
+}
+
+fn build_proof_inner(key: &SigningKey, htm: &str, htu: &str, ath: Option<String>) -> String {
+    let x = b64(key.verifying_key().as_bytes());
+    let header = serde_json::json!({
+        "alg": "EdDSA", "typ": "dpop+jwt",
+        "jwk": {"kty": "OKP", "crv": "Ed25519", "x": x},
+    });
+    let mut payload =
+        serde_json::json!({"htm": htm, "htu": htu, "iat": now(), "jti": random_jti()});
+    if let Some(ath) = ath {
+        payload["ath"] = serde_json::Value::String(ath);
+    }
+    let header_b64 = b64(&serde_json::to_vec(&header).unwrap());
+    let payload_b64 = b64(&serde_json::to_vec(&payload).unwrap());
+    let signature = key.sign(format!("{header_b64}.{payload_b64}").as_bytes());
+    format!("{header_b64}.{payload_b64}.{}", b64(&signature.to_bytes()))
+}
+
+fn random_suffix() -> String {
+    let mut bytes = [0u8; 8];
+    rand_core::OsRng.fill_bytes(&mut bytes);
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn urlencoding_encode(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            ':' => "%3A".to_string(),
+            '/' => "%2F".to_string(),
+            other => other.to_string(),
+        })
+        .collect()
+}
+
+/// One provisioned end-to-end actor: a real registered+logged-in account
+/// with a real, live, un-rotated refresh token bound to `token_dpop_key` -
+/// exactly the steady state a real client sits in after its first token
+/// exchange, ready to be refreshed repeatedly.
+struct Actor {
+    token_dpop_key: SigningKey,
+    refresh_token_id: String,
+    client_id: String,
+}
+
+/// Real Dynamic Client Registration - one shared client_id, the realistic
+/// single-RP shape 100k users behind one relying party would actually
+/// have (see docs/FROST_SCALE_REPORT.md's rate-limiter-bypass section for
+/// why this is what forced the client_id-dimension bypass in the first
+/// place).
+async fn register_oauth_client(client: &reqwest::Client, redirect_uri: &str) -> String {
+    let register_response = client
+        .post(format!("{BASE}/v1/oidc/register"))
+        .json(&serde_json::json!({
+            "redirect_uris": [redirect_uri],
+            "client_name": "frost-scale-load-gen",
+        }))
+        .send()
+        .await
+        .unwrap();
+    let body: serde_json::Value = register_response.json().await.unwrap();
+    body["client_id"].as_str().unwrap().to_string()
+}
+
+/// Full register -> login -> authorize/complete -> authorize -> token
+/// (authorization_code) sequence for one real account, mirroring
+/// `full_oidc_e2e_live_docker.rs` steps 3-6 exactly. Returns the resulting
+/// steady-state `Actor`.
+async fn provision_actor(client: &reqwest::Client, client_id: &str, redirect_uri: &str) -> Actor {
+    let no_redirect = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    let code_verifier = random_suffix() + &random_suffix() + &random_suffix() + &random_suffix();
+    let code_challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(code_verifier.as_bytes()));
+    let state_param = "load-gen-state";
+    let authorize_query = format!(
+        "response_type=code&client_id={client_id}&redirect_uri={}&scope=openid&state={state_param}\
+         &code_challenge={code_challenge}&code_challenge_method=S256",
+        urlencoding_encode(redirect_uri)
+    );
+
+    let email = format!("frost-load-{}@broauth.local", random_suffix());
+    let password = b"a-fine-real-password-9!";
+    let mut rng = rand::rngs::OsRng;
+
+    let (msg1, client_state) = client_register_start(&mut rng, password).unwrap();
+    let start: serde_json::Value = client
+        .post(format!("{BASE}/v1/auth/register/start"))
+        .json(&serde_json::json!({ "email": email, "opaque_message1": b64(&msg1) }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let registration_id = start["registration_id"].as_str().unwrap();
+    let msg2 = URL_SAFE_NO_PAD
+        .decode(start["opaque_message2"].as_str().unwrap())
+        .unwrap();
+    let (msg3, _export_key) =
+        client_register_finish(&mut rng, client_state, password, &msg2).unwrap();
+    let mut device_pk_seed = [0u8; 32];
+    rand_core::OsRng.fill_bytes(&mut device_pk_seed);
+    let device_pk = SigningKey::from_bytes(&device_pk_seed)
+        .verifying_key()
+        .to_bytes();
+    let register_finish = client
+        .post(format!("{BASE}/v1/auth/register/finish"))
+        .json(&serde_json::json!({
+            "registration_id": registration_id,
+            "opaque_message3": b64(&msg3),
+            "device_pk": b64(&device_pk),
+            "claims": {},
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        register_finish.status(),
+        reqwest::StatusCode::CREATED,
+        "register/finish failed: {:?}",
+        register_finish.text().await
+    );
+
+    let (login_msg1, login_state) = client_login_start(&mut rng, password).unwrap();
+    let login_start: serde_json::Value = client
+        .post(format!("{BASE}/v1/auth/login/start"))
+        .json(&serde_json::json!({ "email": email, "opaque_message1": b64(&login_msg1) }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let login_id = login_start["login_id"].as_str().unwrap();
+    let login_msg2 = URL_SAFE_NO_PAD
+        .decode(login_start["opaque_message2"].as_str().unwrap())
+        .unwrap();
+    let (login_msg3, _session_key, _export_key) =
+        client_login_finish(&mut rng, login_state, password, &login_msg2).unwrap();
+
+    let login_dpop_key = random_key();
+    let login_proof = build_proof(&login_dpop_key, "POST", "/v1/auth/login/finish");
+    let login_finish = client
+        .post(format!("{BASE}/v1/auth/login/finish"))
+        .header("DPoP", login_proof)
+        .json(&serde_json::json!({ "login_id": login_id, "opaque_message3": b64(&login_msg3) }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(login_finish.status(), reqwest::StatusCode::OK);
+    let session_id = login_finish.json::<serde_json::Value>().await.unwrap()["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let complete_proof = build_proof_with_ath(
+        &login_dpop_key,
+        "POST",
+        "/v1/oidc/authorize/complete",
+        &session_id,
+    );
+    let complete = no_redirect
+        .post(format!(
+            "{BASE}/v1/oidc/authorize/complete?{authorize_query}"
+        ))
+        .header("DPoP", complete_proof)
+        .header("Authorization", format!("DPoP {session_id}"))
+        .send()
+        .await
+        .unwrap();
+    let cookie_pair = complete
+        .headers()
+        .get("set-cookie")
+        .and_then(|v| v.to_str().ok())
+        .expect("authorize/complete must set the browser_sessions cookie")
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    let second_authorize = no_redirect
+        .get(format!("{BASE}/v1/oidc/authorize?{authorize_query}"))
+        .header("Cookie", &cookie_pair)
+        .send()
+        .await
+        .unwrap();
+    let rp_location = second_authorize
+        .headers()
+        .get("location")
+        .and_then(|v| v.to_str().ok())
+        .expect("authorize with a real session must redirect to the relying party")
+        .to_string();
+    let code = url::Url::parse(&rp_location)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .map(|(_, v)| v.to_string())
+        .expect("redirect must carry a real authorization code");
+
+    let token_dpop_key = random_key();
+    let token_proof = build_proof(&token_dpop_key, "POST", "/v1/oidc/token");
+    let form_body = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("grant_type", "authorization_code")
+        .append_pair("code", &code)
+        .append_pair("redirect_uri", redirect_uri)
+        .append_pair("client_id", client_id)
+        .append_pair("code_verifier", &code_verifier)
+        .finish();
+    let token_response: serde_json::Value = client
+        .post(format!("{BASE}/v1/oidc/token"))
+        .header("DPoP", token_proof)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(form_body)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let refresh_token_id = token_response["refresh_token"]
+        .as_str()
+        .expect("authorization_code grant must return a refresh_token")
+        .to_string();
+
+    Actor {
+        token_dpop_key,
+        refresh_token_id,
+        client_id: client_id.to_string(),
+    }
+}
+
+async fn provision_actors(n: usize, concurrency: usize) -> (String, Vec<Actor>) {
+    let client = reqwest::Client::new();
+    let redirect_uri = format!("http://localhost:9999/callback-{}", random_suffix());
+    let client_id = register_oauth_client(&client, &redirect_uri).await;
+    println!("[provision] client_id={client_id} n_actors={n}");
+
+    let client_id_arc: Arc<str> = Arc::from(client_id.as_str());
+    let redirect_uri_arc: Arc<str> = Arc::from(redirect_uri.as_str());
+    let mut actors = Vec::with_capacity(n);
+    let mut chunk_start = 0usize;
+    let t0 = Instant::now();
+    while chunk_start < n {
+        let chunk_end = (chunk_start + concurrency).min(n);
+        let mut handles = Vec::new();
+        for _ in chunk_start..chunk_end {
+            let client_id = client_id_arc.clone();
+            let redirect_uri = redirect_uri_arc.clone();
+            handles.push(tokio::spawn(async move {
+                let client = reqwest::Client::new();
+                provision_actor(&client, &client_id, &redirect_uri).await
+            }));
+        }
+        for h in handles {
+            actors.push(h.await.expect("provisioning task panicked"));
+        }
+        chunk_start = chunk_end;
+        println!(
+            "[provision] {}/{n} actors ready ({:.1}s elapsed)",
+            actors.len(),
+            t0.elapsed().as_secs_f64()
+        );
+    }
+    (client_id, actors)
+}
+
+#[derive(Clone)]
+struct Sample {
+    latency_ms: f64,
+    status: u16,
+    error_body: Option<String>,
+}
+
+struct LoadStats {
+    offered: u64,
+    completed: u64,
+    samples: Vec<Sample>,
+}
+
+impl LoadStats {
+    fn percentile(&self, p: f64) -> f64 {
+        let mut ok_latencies: Vec<f64> = self
+            .samples
+            .iter()
+            .filter(|s| s.status == 200)
+            .map(|s| s.latency_ms)
+            .collect();
+        ok_latencies.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        if ok_latencies.is_empty() {
+            return f64::NAN;
+        }
+        let idx = ((p / 100.0) * (ok_latencies.len() as f64 - 1.0)).round() as usize;
+        ok_latencies[idx.min(ok_latencies.len() - 1)]
+    }
+
+    fn error_rate_pct(&self) -> f64 {
+        let errors = self
+            .samples
+            .iter()
+            .filter(|s| s.status != 200)
+            .count() as u64;
+        errors as f64 / self.completed.max(1) as f64 * 100.0
+    }
+
+    fn report(&self, level_name: &str) {
+        let mut ok_latencies: Vec<f64> = self
+            .samples
+            .iter()
+            .filter(|s| s.status == 200)
+            .map(|s| s.latency_ms)
+            .collect();
+        ok_latencies.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let pct = |p: f64| -> f64 {
+            if ok_latencies.is_empty() {
+                return f64::NAN;
+            }
+            let idx = ((p / 100.0) * (ok_latencies.len() as f64 - 1.0)).round() as usize;
+            ok_latencies[idx.min(ok_latencies.len() - 1)]
+        };
+        let errors = self.completed - ok_latencies.len() as u64;
+        let error_rate = errors as f64 / self.completed.max(1) as f64 * 100.0;
+
+        let mut error_breakdown: BTreeMap<String, u64> = BTreeMap::new();
+        for s in &self.samples {
+            if s.status != 200 {
+                let key = match &s.error_body {
+                    Some(b) if b.len() > 120 => format!("{} {}", s.status, &b[..120]),
+                    Some(b) => format!("{} {}", s.status, b),
+                    None => format!("{} <no body/timeout>", s.status),
+                };
+                *error_breakdown.entry(key).or_insert(0) += 1;
+            }
+        }
+
+        println!("\n=== LEVEL {level_name} REPORT ===");
+        println!("offered={} completed={}", self.offered, self.completed);
+        println!(
+            "p50={:.1}ms p95={:.1}ms p99={:.1}ms p99.9={:.1}ms max={:.1}ms",
+            pct(50.0),
+            pct(95.0),
+            pct(99.0),
+            pct(99.9),
+            ok_latencies.last().copied().unwrap_or(f64::NAN)
+        );
+        println!(
+            "error_rate={:.2}% ({} / {})",
+            error_rate, errors, self.completed
+        );
+        for (k, v) in &error_breakdown {
+            println!("  error[{v}]: {k}");
+        }
+    }
+}
+
+/// Open-loop load generator: fires a refresh request every `1/target_rps`
+/// seconds regardless of how long prior requests take (the correct
+/// methodology for a capacity ceiling test - a closed-loop generator that
+/// waits for a response before issuing the next would silently throttle
+/// itself to whatever the server can keep up with, hiding the exact
+/// saturation point this test exists to find).
+async fn run_open_loop(actors: &Arc<Vec<Actor>>, target_rps: f64, duration: Duration) -> LoadStats {
+    let client = reqwest::Client::new();
+    let samples: Arc<Mutex<Vec<Sample>>> = Arc::new(Mutex::new(Vec::new()));
+    let offered = Arc::new(AtomicU64::new(0));
+    let completed = Arc::new(AtomicU64::new(0));
+    let counter = Arc::new(AtomicU64::new(0));
+
+    let interval = Duration::from_secs_f64(1.0 / target_rps);
+    let mut ticker = tokio::time::interval(interval);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Burst);
+
+    let deadline = Instant::now() + duration;
+    let mut handles = Vec::new();
+    while Instant::now() < deadline {
+        ticker.tick().await;
+        offered.fetch_add(1, Ordering::Relaxed);
+        let idx = counter.fetch_add(1, Ordering::Relaxed) as usize % actors.len();
+        let client = client.clone();
+        let actors = actors.clone();
+        let samples = samples.clone();
+        let completed = completed.clone();
+        handles.push(tokio::spawn(async move {
+            let actor = &actors[idx];
+            let proof = build_proof(&actor.token_dpop_key, "POST", "/v1/oidc/token");
+            let form_body = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("grant_type", "refresh_token")
+                .append_pair("refresh_token", &actor.refresh_token_id)
+                .append_pair("client_id", &actor.client_id)
+                .finish();
+            let start = Instant::now();
+            let result = client
+                .post(format!("{BASE}/v1/oidc/token"))
+                .header("DPoP", proof)
+                .header("content-type", "application/x-www-form-urlencoded")
+                .timeout(Duration::from_secs(10))
+                .body(form_body)
+                .send()
+                .await;
+            let latency_ms = start.elapsed().as_secs_f64() * 1000.0;
+            let sample = match result {
+                Ok(resp) => {
+                    let status = resp.status().as_u16();
+                    let error_body = if status != 200 {
+                        Some(resp.text().await.unwrap_or_default())
+                    } else {
+                        None
+                    };
+                    Sample {
+                        latency_ms,
+                        status,
+                        error_body,
+                    }
+                }
+                Err(e) => Sample {
+                    latency_ms,
+                    status: 0,
+                    error_body: Some(format!("transport error: {e}")),
+                },
+            };
+            samples.lock().await.push(sample);
+            completed.fetch_add(1, Ordering::Relaxed);
+        }));
+    }
+    // Drain in-flight requests (bounded - anything still running after 15s
+    // past the deadline is itself evidence of saturation, counted as-is).
+    let drain_deadline = Instant::now() + Duration::from_secs(15);
+    for h in handles {
+        let remaining = drain_deadline.saturating_duration_since(Instant::now());
+        let _ = tokio::time::timeout(remaining, h).await;
+    }
+
+    let samples = Arc::try_unwrap(samples)
+        .unwrap_or_else(|arc| Mutex::new(arc.try_lock().map(|g| g.clone()).unwrap_or_default()))
+        .into_inner();
+    LoadStats {
+        offered: offered.load(Ordering::Relaxed),
+        completed: completed.load(Ordering::Relaxed),
+        samples,
+    }
+}
+
+async fn docker_stats_snapshot() -> String {
+    let out = Command::new("docker")
+        .args([
+            "stats",
+            "--no-stream",
+            "--format",
+            "{{.Name}},{{.CPUPerc}},{{.MemUsage}}",
+        ])
+        .output();
+    match out {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(),
+        Err(e) => format!("docker stats failed: {e}"),
+    }
+}
+
+async fn pg_connection_count() -> String {
+    let out = Command::new("docker")
+        .args([
+            "compose",
+            "-f",
+            "docker-compose.yml",
+            "-f",
+            "docker-compose.proxy.yml",
+            "exec",
+            "-T",
+            "postgres",
+            "psql",
+            "-U",
+            "broauth",
+            "-d",
+            "broauth",
+            "-t",
+            "-c",
+            "SELECT count(*) FROM pg_stat_activity;",
+        ])
+        .current_dir("/home/mrdf/Projects/broauth")
+        .output();
+    match out {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).trim().to_string(),
+        Err(e) => format!("psql failed: {e}"),
+    }
+}
+
+async fn scrape_signer_latency_metric() -> String {
+    let resp = reqwest::get(format!("{BASE}/metrics")).await;
+    match resp {
+        Ok(r) => {
+            let body = r.text().await.unwrap_or_default();
+            body.lines()
+                .filter(|l| l.starts_with("signer_latency_seconds"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+        Err(e) => format!("metrics scrape failed: {e}"),
+    }
+}
+
+async fn run_level(
+    level_name: &str,
+    actors: &Arc<Vec<Actor>>,
+    target_rps: f64,
+    duration_secs: u64,
+) -> LoadStats {
+    println!("\n########## {level_name}: target={target_rps} req/s for {duration_secs}s ##########");
+    println!("[pre] {}", docker_stats_snapshot().await.replace('\n', " | "));
+    println!("[pre] pg_connections={}", pg_connection_count().await);
+    println!("[pre] {}", scrape_signer_latency_metric().await);
+
+    let t0 = Instant::now();
+    let stats = run_open_loop(actors, target_rps, Duration::from_secs(duration_secs)).await;
+    let wall = t0.elapsed().as_secs_f64();
+
+    println!("[post] {}", docker_stats_snapshot().await.replace('\n', " | "));
+    println!("[post] pg_connections={}", pg_connection_count().await);
+    println!("[post] {}", scrape_signer_latency_metric().await);
+    println!(
+        "[wall] {wall:.1}s observed, achieved_throughput={:.2} req/s",
+        stats.completed as f64 / wall
+    );
+    stats.report(level_name);
+    stats
+}
+
+#[tokio::test]
+#[ignore = "requires a live `docker compose up` broauth-server at localhost:8080 with the temporary rate-limit bypass built in"]
+async fn smoke_test_pipeline() {
+    let (_client_id, actors) = provision_actors(3, 3).await;
+    let actors = Arc::new(actors);
+    run_level("SMOKE", &actors, 2.0, 5).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a live `docker compose up` broauth-server at localhost:8080 with the temporary rate-limit bypass built in"]
+async fn level_a_28rps_60s() {
+    let (_client_id, actors) = provision_actors(120, 15).await;
+    let actors = Arc::new(actors);
+    run_level("A-28rps", &actors, 28.0, 65).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a live `docker compose up` broauth-server at localhost:8080 with the temporary rate-limit bypass built in"]
+async fn level_b_56rps_60s() {
+    let (_client_id, actors) = provision_actors(160, 20).await;
+    let actors = Arc::new(actors);
+    run_level("B-56rps", &actors, 56.0, 65).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a live `docker compose up` broauth-server at localhost:8080 with the temporary rate-limit bypass built in"]
+async fn level_c_ramp() {
+    let (_client_id, actors) = provision_actors(250, 25).await;
+    let actors = Arc::new(actors);
+    for rps in [75.0, 100.0, 150.0, 200.0, 300.0, 400.0] {
+        run_level(&format!("C-ramp-{rps}rps"), &actors, rps, 30).await;
+    }
+}
+
+/// Continuation of `level_c_ramp`: that run never broke even at 400 req/s
+/// (14x the 28 req/s floor) - zero errors, p99 under 7ms throughout. This
+/// pushes further, with a larger actor pool (800, vs 250 - at these rates
+/// each actor is refreshed multiple times/sec on average, and a small
+/// pool would start conflating same-key advisory-lock wait time with
+/// genuine capacity limits), until a documented break line is crossed:
+/// p99 > 500ms OR error_rate > 1%, whichever comes first. Stops
+/// immediately once crossed rather than continuing to climb.
+/// Bisection between the two `level_c_ramp_high` data points that
+/// bracketed the real ceiling: 1800 req/s stayed under the break line
+/// (p99=374.5ms, 0% errors) but with a badly growing tail (p95=99.8ms,
+/// vs ~5ms at 300-400 req/s); 2500 req/s broke hard (14.84% errors,
+/// p50=461.6ms). Narrows the actual crossover.
+#[tokio::test]
+#[ignore = "requires a live `docker compose up` broauth-server at localhost:8080 with the temporary rate-limit bypass built in"]
+async fn level_c_bisect() {
+    let (_client_id, actors) = provision_actors(800, 40).await;
+    let actors = Arc::new(actors);
+    for rps in [2000.0, 2200.0] {
+        let stats = run_level(&format!("C-bisect-{rps}rps"), &actors, rps, 30).await;
+        let p99 = stats.percentile(99.0);
+        let err_pct = stats.error_rate_pct();
+        println!(
+            "\n*** {rps} req/s: p99={p99:.1}ms error_rate={err_pct:.2}% ***"
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a live `docker compose up` broauth-server at localhost:8080 with the temporary rate-limit bypass built in"]
+async fn level_c_ramp_high() {
+    let (_client_id, actors) = provision_actors(800, 40).await;
+    let actors = Arc::new(actors);
+    for rps in [600.0, 900.0, 1300.0, 1800.0, 2500.0, 3500.0, 5000.0] {
+        let stats = run_level(&format!("C-ramp-high-{rps}rps"), &actors, rps, 30).await;
+        let p99 = stats.percentile(99.0);
+        let err_pct = stats.error_rate_pct();
+        if p99 > 500.0 || err_pct > 1.0 {
+            println!(
+                "\n*** BREAK LINE CROSSED at {rps} req/s: p99={p99:.1}ms error_rate={err_pct:.2}% (line: p99>500ms OR error_rate>1%) - stopping ramp ***"
+            );
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a live `docker compose up` broauth-server at localhost:8080 with the temporary rate-limit bypass built in"]
+async fn signer_down_under_load() {
+    let (_client_id, actors) = provision_actors(120, 15).await;
+    let actors = Arc::new(actors);
+
+    println!("\n########## signer_down_under_load: 28 req/s, kill signer2 at t=30s, restart at t=60s, total 100s ##########");
+
+    let actors_bg = actors.clone();
+    let load_handle = tokio::spawn(async move { run_open_loop(&actors_bg, 28.0, Duration::from_secs(100)).await });
+
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    println!("[t=30s] stopping broauth-signer2-1 ...");
+    let stop_out = Command::new("docker")
+        .args(["compose", "-f", "docker-compose.yml", "-f", "docker-compose.proxy.yml", "stop", "signer2"])
+        .current_dir("/home/mrdf/Projects/broauth")
+        .output();
+    println!("[t=30s] stop result: {stop_out:?}");
+
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    println!("[t=60s] restarting broauth-signer2-1 ...");
+    let start_out = Command::new("docker")
+        .args(["compose", "-f", "docker-compose.yml", "-f", "docker-compose.proxy.yml", "start", "signer2"])
+        .current_dir("/home/mrdf/Projects/broauth")
+        .output();
+    println!("[t=60s] start result: {start_out:?}");
+
+    let stats = load_handle.await.unwrap();
+    stats.report("signer-down-drill (full 100s, includes down window and recovery)");
+}

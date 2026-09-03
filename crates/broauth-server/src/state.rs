@@ -84,4 +84,12 @@ pub struct AppState {
     /// `/v1/oidc/authorize/complete`) are deliberately NOT covered by this -
     /// see `routes::cors_layer`'s own comment for why.
     pub cors_allowed_origins: Arc<Vec<String>>,
+    /// The rate-limit values that scale with deployment size - the
+    /// service-protection buckets and the per-`client_id` ceiling. See
+    /// `rate_limit::RateLimitConfig` for how each default is derived from
+    /// `docs/FROST_SCALE_REPORT.md`'s measured demand and capacity, and for
+    /// why the per-actor thresholds in that module are deliberately *not*
+    /// here: those bound one caller's attack cost, which does not change
+    /// because the deployment grew.
+    pub rate_limits: crate::rate_limit::RateLimitConfig,
 }

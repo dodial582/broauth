@@ -176,6 +176,26 @@ services:
       RUST_LOG: info
     ports:
       - "8080:8080"
+    # Docker's default soft limit of 1024 open files is the measured
+    # throughput ceiling for this service, not FROST or Postgres:
+    # docs/FROST_SCALE_REPORT.md §3 root-caused the 2200 req/s break to
+    # `accept error: Too many open files (os error 24)`, with the same
+    # exhaustion also failing the coordinator's *outbound* connections to
+    # its signers ("only 1 of 2 required signers reachable"), while
+    # `signer_latency_seconds` stayed under 5ms for 99.98% of ceremonies
+    # throughout. Each in-flight request holds one inbound socket plus
+    # pooled outbound sockets to 2 of the 3 signers, and sockets closing
+    # under churn linger beyond the request that opened them, so the
+    # budget is consumed well ahead of any concurrency the service itself
+    # cannot handle. 65536 is the conventional production value for a
+    # network service of this shape (nginx's own `worker_rlimit_nofile`
+    # guidance and the common systemd `LimitNOFILE=65536` default land in
+    # the same place) and leaves ~64x headroom over the fd count that
+    # actually broke here.
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     volumes:
       - coordinator-secrets:/secrets
     depends_on:

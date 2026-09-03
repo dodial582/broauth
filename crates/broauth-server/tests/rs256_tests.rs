@@ -59,6 +59,7 @@ async fn test_state(
             dpop_prune_interval_seconds: 300,
             trusted_proxy_ips: Arc::new(Vec::new()),
             cors_allowed_origins: Arc::new(Vec::new()),
+            rate_limits: broauth_server::rate_limit::RateLimitConfig::default(),
         },
         signers,
     )

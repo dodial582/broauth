@@ -53,6 +53,23 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 
+/// Deliberately small service-protection values, pinned to what this
+/// module's assertions were originally written against. The production
+/// defaults (`RateLimitConfig::default()`, sized for 100k users in
+/// `rate_limit.rs`) refill far faster than a single sequential caller can
+/// consume, so a shed-load test running against them could never drain a
+/// bucket and would assert nothing. The *mechanism* under test - continuous
+/// refill, per-resource-class isolation, fail-closed behavior - is
+/// value-independent, which is exactly why these are configuration.
+const TEST_RATE_LIMITS: broauth_server::rate_limit::RateLimitConfig =
+    broauth_server::rate_limit::RateLimitConfig {
+        service_cheap_capacity: 250.0,
+        service_cheap_refill_per_second: 250.0 / 60.0,
+        service_expensive_capacity: 20.0,
+        service_expensive_refill_per_second: 20.0 / 60.0,
+        client_rate_limit: 100,
+    };
+
 mod common;
 
 fn b64(bytes: &[u8]) -> String {
@@ -82,6 +99,7 @@ async fn test_state(pool: PgPool) -> (AppState, common::SignerGuard) {
             dpop_prune_interval_seconds: 300,
             trusted_proxy_ips: Arc::new(Vec::new()),
             cors_allowed_origins: Arc::new(Vec::new()),
+            rate_limits: TEST_RATE_LIMITS,
         },
         signers,
     )
@@ -289,7 +307,7 @@ async fn service_protection_bucket_exhausted_on_instance_a_is_enforced_by_instan
     let instance_a = router(state.clone());
     let instance_b = router(state.clone());
 
-    for i in 0..(broauth_server::rate_limit::SERVICE_CHEAP_CAPACITY as u32 + 5) {
+    for i in 0..(TEST_RATE_LIMITS.service_cheap_capacity as u32 + 5) {
         let ip = IpAddr::V4(Ipv4Addr::new(
             10,
             ((i / 65536) % 256) as u8,

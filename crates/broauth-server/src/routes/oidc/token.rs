@@ -108,7 +108,13 @@ pub async fn token(
     // checks - checked as early as possible now that `client_id` is
     // available, before any database lookup this request would otherwise
     // cost. Shared by both grants below.
-    if !crate::rate_limit::client_dimension_admits(&app_state.pool, "token", &req.client_id).await?
+    if !crate::rate_limit::client_dimension_admits(
+        &app_state.pool,
+        "token",
+        &req.client_id,
+        app_state.rate_limits.client_rate_limit,
+    )
+    .await?
     {
         return Err(OidcError::RateLimited);
     }

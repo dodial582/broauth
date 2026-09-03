@@ -17,15 +17,30 @@ use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use broauth_server::rate_limit::{
-    LOGIN_RATE_LIMIT, SERVICE_CHEAP_CAPACITY, SERVICE_CHEAP_REFILL_PER_SECOND,
-};
+use broauth_server::rate_limit::LOGIN_RATE_LIMIT;
 use broauth_server::routes::router;
 use broauth_server::state::AppState;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tower::ServiceExt;
+
+/// Deliberately small service-protection values, pinned to what this
+/// module's assertions were originally written against. The production
+/// defaults (`RateLimitConfig::default()`, sized for 100k users in
+/// `rate_limit.rs`) refill far faster than a single sequential caller can
+/// consume, so a shed-load test running against them could never drain a
+/// bucket and would assert nothing. The *mechanism* under test - continuous
+/// refill, per-resource-class isolation, fail-closed behavior - is
+/// value-independent, which is exactly why these are configuration.
+const TEST_RATE_LIMITS: broauth_server::rate_limit::RateLimitConfig =
+    broauth_server::rate_limit::RateLimitConfig {
+        service_cheap_capacity: 250.0,
+        service_cheap_refill_per_second: 250.0 / 60.0,
+        service_expensive_capacity: 20.0,
+        service_expensive_refill_per_second: 20.0 / 60.0,
+        client_rate_limit: 100,
+    };
 
 mod common;
 
@@ -48,6 +63,7 @@ async fn test_state(pool: PgPool) -> (AppState, common::SignerGuard) {
             dpop_prune_interval_seconds: 300,
             trusted_proxy_ips: Arc::new(Vec::new()),
             cors_allowed_origins: Arc::new(Vec::new()),
+            rate_limits: TEST_RATE_LIMITS,
         },
         signers,
     )
@@ -371,7 +387,7 @@ async fn a_single_source_is_still_rate_limited_on_its_own_budget(pool: PgPool) -
 /// resource-class bucket, which is what this test exercises) so this
 /// doesn't collide with the other tests' use of `login/start`.
 ///
-/// Sends well past `SERVICE_CHEAP_CAPACITY` (not exactly at the boundary)
+/// Sends well past `TEST_RATE_LIMITS.service_cheap_capacity` (not exactly at the boundary)
 /// deliberately - unlike the old fixed-window ceiling, this bucket
 /// refills continuously in real wall-clock time while this test's own
 /// sequential real HTTP+Postgres round trips are running, so an
@@ -385,7 +401,7 @@ async fn distributed_clients_still_hit_the_service_protection_ceiling(
     let (state, _secrets) = test_state(pool).await;
     let app = router(state);
 
-    let overshoot = (SERVICE_CHEAP_CAPACITY as u32) * 2;
+    let overshoot = (TEST_RATE_LIMITS.service_cheap_capacity as u32) * 2;
     let mut rejected = 0u32;
     for i in 0..overshoot {
         // A fresh IP per request - each stays far under its own per-client
@@ -409,10 +425,11 @@ async fn distributed_clients_still_hit_the_service_protection_ceiling(
             rejected += 1;
         }
     }
+    let capacity = TEST_RATE_LIMITS.service_cheap_capacity;
     assert!(
         rejected > 0,
         "sending {overshoot} requests (2x the cheap resource class's own \
-         capacity of {SERVICE_CHEAP_CAPACITY}), each from a distinct IP, \
+         capacity of {capacity}), each from a distinct IP, \
          must eventually trigger the service-protection ceiling - none \
          were rejected"
     );
@@ -435,7 +452,7 @@ async fn service_protection_bucket_recovers_within_seconds_not_a_60_second_windo
     let app = router(state);
 
     // Exhaust the cheap resource class.
-    for i in 0..(SERVICE_CHEAP_CAPACITY as u32 + 5) {
+    for i in 0..(TEST_RATE_LIMITS.service_cheap_capacity as u32 + 5) {
         let ip = IpAddr::V4(Ipv4Addr::new(
             10,
             ((i / 65536) % 256) as u8,
@@ -453,8 +470,8 @@ async fn service_protection_bucket_recovers_within_seconds_not_a_60_second_windo
     }
 
     // Enough real time for several tokens to refill at
-    // SERVICE_CHEAP_REFILL_PER_SECOND, far short of the old 60s window.
-    let wait_seconds = (3.0 / SERVICE_CHEAP_REFILL_PER_SECOND).max(1.0);
+    // TEST_RATE_LIMITS.service_cheap_refill_per_second, far short of the old 60s window.
+    let wait_seconds = (3.0 / TEST_RATE_LIMITS.service_cheap_refill_per_second).max(1.0);
     tokio::time::sleep(std::time::Duration::from_secs_f64(wait_seconds)).await;
 
     let ip = IpAddr::V4(Ipv4Addr::new(10, 250, 250, 250));

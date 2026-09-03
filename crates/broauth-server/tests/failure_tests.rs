@@ -81,6 +81,7 @@ async fn test_state(pool: PgPool) -> (AppState, common::SignerGuard) {
             dpop_prune_interval_seconds: 300,
             trusted_proxy_ips: Arc::new(Vec::new()),
             cors_allowed_origins: Arc::new(Vec::new()),
+            rate_limits: broauth_server::rate_limit::RateLimitConfig::default(),
         },
         signers,
     )
@@ -589,6 +590,7 @@ async fn register_finish_leaves_no_orphaned_user_on_quorum_loss(pool: PgPool) ->
         dpop_prune_interval_seconds: 300,
         trusted_proxy_ips: Arc::new(Vec::new()),
         cors_allowed_origins: Arc::new(Vec::new()),
+        rate_limits: broauth_server::rate_limit::RateLimitConfig::default(),
     };
     let app = router(state);
 

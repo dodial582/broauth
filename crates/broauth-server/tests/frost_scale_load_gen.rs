@@ -373,11 +373,7 @@ impl LoadStats {
     }
 
     fn error_rate_pct(&self) -> f64 {
-        let errors = self
-            .samples
-            .iter()
-            .filter(|s| s.status != 200)
-            .count() as u64;
+        let errors = self.samples.iter().filter(|s| s.status != 200).count() as u64;
         errors as f64 / self.completed.max(1) as f64 * 100.0
     }
 
@@ -581,8 +577,13 @@ async fn run_level(
     target_rps: f64,
     duration_secs: u64,
 ) -> LoadStats {
-    println!("\n########## {level_name}: target={target_rps} req/s for {duration_secs}s ##########");
-    println!("[pre] {}", docker_stats_snapshot().await.replace('\n', " | "));
+    println!(
+        "\n########## {level_name}: target={target_rps} req/s for {duration_secs}s ##########"
+    );
+    println!(
+        "[pre] {}",
+        docker_stats_snapshot().await.replace('\n', " | ")
+    );
     println!("[pre] pg_connections={}", pg_connection_count().await);
     println!("[pre] {}", scrape_signer_latency_metric().await);
 
@@ -590,7 +591,10 @@ async fn run_level(
     let stats = run_open_loop(actors, target_rps, Duration::from_secs(duration_secs)).await;
     let wall = t0.elapsed().as_secs_f64();
 
-    println!("[post] {}", docker_stats_snapshot().await.replace('\n', " | "));
+    println!(
+        "[post] {}",
+        docker_stats_snapshot().await.replace('\n', " | ")
+    );
     println!("[post] pg_connections={}", pg_connection_count().await);
     println!("[post] {}", scrape_signer_latency_metric().await);
     println!(
@@ -657,9 +661,7 @@ async fn level_c_bisect() {
         let stats = run_level(&format!("C-bisect-{rps}rps"), &actors, rps, 30).await;
         let p99 = stats.percentile(99.0);
         let err_pct = stats.error_rate_pct();
-        println!(
-            "\n*** {rps} req/s: p99={p99:.1}ms error_rate={err_pct:.2}% ***"
-        );
+        println!("\n*** {rps} req/s: p99={p99:.1}ms error_rate={err_pct:.2}% ***");
     }
 }
 
@@ -687,15 +689,28 @@ async fn signer_down_under_load() {
     let (_client_id, actors) = provision_actors(120, 15).await;
     let actors = Arc::new(actors);
 
-    println!("\n########## signer_down_under_load: 28 req/s, kill signer2 at t=30s, restart at t=60s, total 100s ##########");
+    println!(
+        "\n########## signer_down_under_load: 28 req/s, kill signer2 at t=30s, restart at t=60s, total 100s ##########"
+    );
 
     let actors_bg = actors.clone();
-    let load_handle = tokio::spawn(async move { run_open_loop(&actors_bg, 28.0, Duration::from_secs(100)).await });
+    let load_handle =
+        tokio::spawn(
+            async move { run_open_loop(&actors_bg, 28.0, Duration::from_secs(100)).await },
+        );
 
     tokio::time::sleep(Duration::from_secs(30)).await;
     println!("[t=30s] stopping broauth-signer2-1 ...");
     let stop_out = Command::new("docker")
-        .args(["compose", "-f", "docker-compose.yml", "-f", "docker-compose.proxy.yml", "stop", "signer2"])
+        .args([
+            "compose",
+            "-f",
+            "docker-compose.yml",
+            "-f",
+            "docker-compose.proxy.yml",
+            "stop",
+            "signer2",
+        ])
         .current_dir("/home/mrdf/Projects/broauth")
         .output();
     println!("[t=30s] stop result: {stop_out:?}");
@@ -703,7 +718,15 @@ async fn signer_down_under_load() {
     tokio::time::sleep(Duration::from_secs(30)).await;
     println!("[t=60s] restarting broauth-signer2-1 ...");
     let start_out = Command::new("docker")
-        .args(["compose", "-f", "docker-compose.yml", "-f", "docker-compose.proxy.yml", "start", "signer2"])
+        .args([
+            "compose",
+            "-f",
+            "docker-compose.yml",
+            "-f",
+            "docker-compose.proxy.yml",
+            "start",
+            "signer2",
+        ])
         .current_dir("/home/mrdf/Projects/broauth")
         .output();
     println!("[t=60s] start result: {start_out:?}");

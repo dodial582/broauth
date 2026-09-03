@@ -130,28 +130,141 @@ pub const DEFAULT_RATE_WINDOW_SECONDS: i64 = 60;
 pub const EXPENSIVE_RATE_LIMIT: i64 = 5;
 pub const EXPENSIVE_RATE_WINDOW_SECONDS: i64 = 60;
 
-/// Service-protection layer parameters (docs/RATE_LIMITING_DECISIONS.md
-/// §2/§3) - conservative placeholders, same disclosed-not-measured status
-/// every tier's numbers in this module have always had (this module's own
-/// history: the original global ceiling's "50x placeholder" comment).
-/// Revisit once real concurrency/capacity numbers exist for this
-/// deployment - `docs/RATE_LIMITING_FALSIFICATION_RESULTS.md` validates
-/// the *mechanism's* shape (continuous refill vs. a discrete window), not
-/// these specific numbers.
-pub const SERVICE_CHEAP_CAPACITY: f64 = 250.0;
-pub const SERVICE_CHEAP_REFILL_PER_SECOND: f64 = 250.0 / 60.0;
-pub const SERVICE_EXPENSIVE_CAPACITY: f64 = 20.0;
-pub const SERVICE_EXPENSIVE_REFILL_PER_SECOND: f64 = 20.0 / 60.0;
-
-/// RL-001 per-`client_id` dimension (docs/RATE_LIMITING_DECISIONS.md §3),
-/// the same tightness as `DEFAULT_RATE_LIMIT` since these are the same
-/// endpoints that tier already covers; this is a *supplementary*
-/// dimension, not a replacement for it. Called directly from
-/// `routes::oidc::token`/`authorize`/`authorize_complete` once `client_id`
-/// is available from the already-parsed request, not from separate
-/// middleware (see this constant's callers for why).
-pub const CLIENT_RATE_LIMIT: i64 = 100;
 pub const CLIENT_RATE_WINDOW_SECONDS: i64 = 60;
+
+/// **Deployment-scale parameters**: the service-protection layer's two
+/// resource-class buckets (docs/RATE_LIMITING_DECISIONS.md §2/§3) and the
+/// RL-001 per-`client_id` ceiling (§3).
+///
+/// These are the only rate-limit numbers in this module that scale with
+/// *how many users a deployment serves*, which is why they are
+/// configuration and the per-actor thresholds above are not. The tiers'
+/// own per-IP limits (`LOGIN_RATE_LIMIT`, `ADMIN_RATE_LIMIT`,
+/// `DEFAULT_RATE_LIMIT`, `EXPENSIVE_RATE_LIMIT`) encode *attack cost* for
+/// one caller - how many password guesses or admin actions a single actor
+/// may attempt - which does not change because the deployment grew, so
+/// they stay compile-time constants.
+///
+/// Until `docs/FROST_SCALE_REPORT.md` these were, in this module's own
+/// words, "conservative placeholders" with no measurement behind them.
+/// That report supplied both halves of the missing arithmetic - the real
+/// demand a 100k-user deployment generates, and the real capacity this
+/// server has - so the defaults below are derived, not guessed:
+///
+/// **Cheap-class peak demand at 100,000 active users** (every non-FROST
+/// route shares this bucket):
+///
+/// | Source | Arithmetic | req/s |
+/// |---|---|---|
+/// | Refresh floor (3600s access tokens) | 100_000 / 3_600 | 27.8 |
+/// | Fresh logins, 5 cheap calls each | (100_000 / 86_400) x 4 peak x 5 | 23.1 |
+/// | Session reads (`userinfo`, `/v1/me`), one per token lifetime | 100_000 / 3_600 | 27.8 |
+/// | Discovery/JWKS (RP-cached) | - | ~1.0 |
+/// | **Total peak** | | **~80** |
+///
+/// `service_cheap_refill_per_second` is that peak x2 headroom = **160/s**
+/// (the same 2x multiple the FROST report used for its own Level B
+/// target). Sanity check against measured capacity, which is the other
+/// half of a service-protection number: the coordinator ran clean to 2000
+/// req/s and first broke at 2200, so 160/s sheds an order of magnitude
+/// before the server itself degrades - still real protection, not a
+/// formality.
+///
+/// `service_cheap_capacity` = **800**, five seconds of that refill (ten
+/// seconds of actual peak demand). Capacity is the size of the
+/// instantaneous flood a bucket releases after idling at full, so it is
+/// bounded from *both* sides: large enough to absorb a genuine
+/// multi-second retry storm when an RP recovers from a blip, small enough
+/// that dumping it all at once stays under the 2000 req/s the server is
+/// measured to handle cleanly.
+///
+/// **Expensive class** (`register/finish`, `recovery/redeem` - each a real
+/// FROST ceremony). Steady-state registration for a mature 100k service
+/// is negligible (~0.002/s at 1%/week churn); the binding case is
+/// onboarding. Sizing for a launch that brings 10% of the base in a
+/// 4-hour window: 10_000 / 14_400 = 0.69/s, x2 headroom = **1.5/s**, with
+/// capacity **30** (20s of refill) because signup traffic is genuinely
+/// bursty - a link shared at once - and each ceremony measured ~2.5ms, so
+/// 1.5/s is a fraction of a percent of demonstrated signer throughput.
+/// The shipped 0.33/s could not onboard a large user base at all.
+///
+/// **Per-`client_id`** = **4800 per 60s** (80/s). A single-RP deployment -
+/// the realistic shape for a dedicated identity provider - carries the
+/// entire cheap-class peak under one `client_id`, so this must admit the
+/// full 80/s or the global bucket's headroom is unreachable. It stops
+/// short of the global sustained rate on purpose: one RP can reach
+/// documented peak, but the 2x headroom stays shared service protection
+/// rather than something a single relying party can monopolize.
+///
+/// **Deployment hazard, not fixed by any number here**: behind a reverse
+/// proxy, `TRUSTED_PROXY_IPS` must name that proxy, or `resolve_client_ip`
+/// correctly falls back to the TCP peer - the proxy - and every request in
+/// the deployment lands in one per-IP bucket, capping the whole service at
+/// `DEFAULT_RATE_LIMIT` (100/60s = 1.67 req/s) no matter what these
+/// values say.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RateLimitConfig {
+    pub service_cheap_capacity: f64,
+    pub service_cheap_refill_per_second: f64,
+    pub service_expensive_capacity: f64,
+    pub service_expensive_refill_per_second: f64,
+    pub client_rate_limit: i64,
+}
+
+impl Default for RateLimitConfig {
+    fn default() -> Self {
+        Self {
+            service_cheap_capacity: 800.0,
+            service_cheap_refill_per_second: 160.0,
+            service_expensive_capacity: 30.0,
+            service_expensive_refill_per_second: 1.5,
+            client_rate_limit: 4800,
+        }
+    }
+}
+
+impl RateLimitConfig {
+    /// Reads each value from its own environment variable, falling back to
+    /// the derived 100k-scale default when unset or unparseable. A
+    /// deployment serving far fewer users should tighten these; the
+    /// defaults are sized for the documented target, not for the smallest
+    /// possible install. Non-positive values are rejected in favor of the
+    /// default - a zero refill rate would wedge the bucket closed
+    /// permanently, which is a worse failure than ignoring a typo.
+    pub fn from_env() -> Self {
+        let defaults = Self::default();
+        fn positive_f64(name: &str, fallback: f64) -> f64 {
+            std::env::var(name)
+                .ok()
+                .and_then(|v| v.parse::<f64>().ok())
+                .filter(|v| *v > 0.0)
+                .unwrap_or(fallback)
+        }
+        Self {
+            service_cheap_capacity: positive_f64(
+                "SERVICE_CHEAP_CAPACITY",
+                defaults.service_cheap_capacity,
+            ),
+            service_cheap_refill_per_second: positive_f64(
+                "SERVICE_CHEAP_REFILL_PER_SECOND",
+                defaults.service_cheap_refill_per_second,
+            ),
+            service_expensive_capacity: positive_f64(
+                "SERVICE_EXPENSIVE_CAPACITY",
+                defaults.service_expensive_capacity,
+            ),
+            service_expensive_refill_per_second: positive_f64(
+                "SERVICE_EXPENSIVE_REFILL_PER_SECOND",
+                defaults.service_expensive_refill_per_second,
+            ),
+            client_rate_limit: std::env::var("CLIENT_RATE_LIMIT")
+                .ok()
+                .and_then(|v| v.parse::<i64>().ok())
+                .filter(|v| *v > 0)
+                .unwrap_or(defaults.client_rate_limit),
+        }
+    }
+}
 
 /// Increments and checks the per-`client_id` bucket for `route` - `true`
 /// if the request may proceed. Reuses `RateLimitRepository` directly,
@@ -161,6 +274,7 @@ pub async fn client_dimension_admits(
     pool: &sqlx::PgPool,
     route: &str,
     client_id: &str,
+    limit: i64,
 ) -> Result<bool, sqlx::Error> {
     let count = RateLimitRepository::new(pool)
         .increment_and_get(
@@ -168,7 +282,7 @@ pub async fn client_dimension_admits(
             CLIENT_RATE_WINDOW_SECONDS,
         )
         .await?;
-    Ok(count <= CLIENT_RATE_LIMIT)
+    Ok(count <= limit)
 }
 
 /// Resolves the address a rate-limit bucket should be keyed on. Uses the
@@ -318,8 +432,8 @@ pub async fn login_tier(
         LOGIN_RATE_LIMIT,
         LOGIN_RATE_WINDOW_SECONDS,
         "cheap",
-        SERVICE_CHEAP_CAPACITY,
-        SERVICE_CHEAP_REFILL_PER_SECOND,
+        state.rate_limits.service_cheap_capacity,
+        state.rate_limits.service_cheap_refill_per_second,
     )
     .await
     {
@@ -346,8 +460,8 @@ pub async fn admin_tier(
         ADMIN_RATE_LIMIT,
         ADMIN_RATE_WINDOW_SECONDS,
         "cheap",
-        SERVICE_CHEAP_CAPACITY,
-        SERVICE_CHEAP_REFILL_PER_SECOND,
+        state.rate_limits.service_cheap_capacity,
+        state.rate_limits.service_cheap_refill_per_second,
     )
     .await
     {
@@ -374,8 +488,8 @@ pub async fn default_tier(
         DEFAULT_RATE_LIMIT,
         DEFAULT_RATE_WINDOW_SECONDS,
         "cheap",
-        SERVICE_CHEAP_CAPACITY,
-        SERVICE_CHEAP_REFILL_PER_SECOND,
+        state.rate_limits.service_cheap_capacity,
+        state.rate_limits.service_cheap_refill_per_second,
     )
     .await
     {
@@ -404,8 +518,8 @@ pub async fn expensive_tier(
         EXPENSIVE_RATE_LIMIT,
         EXPENSIVE_RATE_WINDOW_SECONDS,
         "expensive",
-        SERVICE_EXPENSIVE_CAPACITY,
-        SERVICE_EXPENSIVE_REFILL_PER_SECOND,
+        state.rate_limits.service_expensive_capacity,
+        state.rate_limits.service_expensive_refill_per_second,
     )
     .await
     {

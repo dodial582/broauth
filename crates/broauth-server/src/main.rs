@@ -118,6 +118,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         dpop_prune_interval_seconds,
         trusted_proxy_ips: Arc::new(trusted_proxy_ips),
         cors_allowed_origins: Arc::new(cors_allowed_origins),
+        rate_limits: broauth_server::rate_limit::RateLimitConfig::from_env(),
     };
 
     broauth_server::prune::spawn_dpop_jti_prune_task(

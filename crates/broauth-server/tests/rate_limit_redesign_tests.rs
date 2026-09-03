@@ -30,6 +30,23 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
+/// Deliberately small service-protection values, pinned to what this
+/// module's assertions were originally written against. The production
+/// defaults (`RateLimitConfig::default()`, sized for 100k users in
+/// `rate_limit.rs`) refill far faster than a single sequential caller can
+/// consume, so a shed-load test running against them could never drain a
+/// bucket and would assert nothing. The *mechanism* under test - continuous
+/// refill, per-resource-class isolation, fail-closed behavior - is
+/// value-independent, which is exactly why these are configuration.
+const TEST_RATE_LIMITS: broauth_server::rate_limit::RateLimitConfig =
+    broauth_server::rate_limit::RateLimitConfig {
+        service_cheap_capacity: 250.0,
+        service_cheap_refill_per_second: 250.0 / 60.0,
+        service_expensive_capacity: 20.0,
+        service_expensive_refill_per_second: 20.0 / 60.0,
+        client_rate_limit: 100,
+    };
+
 mod common;
 
 fn b64(bytes: &[u8]) -> String {
@@ -59,6 +76,7 @@ async fn test_state(pool: PgPool) -> (AppState, common::SignerGuard) {
             dpop_prune_interval_seconds: 300,
             trusted_proxy_ips: Arc::new(Vec::new()),
             cors_allowed_origins: Arc::new(Vec::new()),
+            rate_limits: TEST_RATE_LIMITS,
         },
         signers,
     )
@@ -875,7 +893,7 @@ async fn expensive_resource_class_exhaustion_does_not_affect_the_cheap_class(
     let (state, _secrets) = test_state(pool).await;
     let app = router(state);
 
-    let overshoot = (broauth_server::rate_limit::SERVICE_EXPENSIVE_CAPACITY as u32) * 2;
+    let overshoot = (TEST_RATE_LIMITS.service_expensive_capacity as u32) * 2;
     for i in 0..overshoot {
         let ip = IpAddr::V4(Ipv4Addr::new(
             10,
@@ -939,6 +957,7 @@ async fn trusted_proxy_forwarded_clients_get_independent_buckets_through_the_rea
         dpop_prune_interval_seconds: 300,
         trusted_proxy_ips: Arc::new(vec![proxy_peer]),
         cors_allowed_origins: Arc::new(Vec::new()),
+        rate_limits: TEST_RATE_LIMITS,
     };
     let app = router(state);
 

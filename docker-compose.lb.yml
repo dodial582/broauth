@@ -1,0 +1,83 @@
+# Real load-balanced two-replica topology: nginx (TLS termination) in front
+# of TWO broauth-server replicas sharing one Postgres and one signer set.
+#
+#   export BROAUTH_AGE_IDENTITY=$(awk '/^  [A-Za-z0-9_-]+:$/{s=$1} \
+#     s=="broauth-server:" && /BROAUTH_AGE_IDENTITY/{print $2; exit}' \
+#     docker-compose.yml | tr -d '"')
+#   docker compose -f docker-compose.yml -f docker-compose.lb.yml up -d --wait
+#
+# This is the topology docs/PRODUCTION_CONTRACT.md §3 listed as UNKNOWN.
+# It exists to answer three questions with evidence:
+#   1. does a request work regardless of which replica serves it
+#      (i.e. is session affinity actually required, or is the app
+#      genuinely stateless because all state is in Postgres)?
+#   2. what does a rolling restart of each replica cost, in real
+#      client-visible errors, while traffic is flowing?
+#   3. do the security invariants (notably DPoP replay rejection) still
+#      hold when the client cannot control which replica it reaches?
+#
+# All three IPs are pinned. nginx caches upstream DNS resolution at
+# startup, so an unpinned replica that comes back on a different IP after
+# a recreate produces 502s until nginx is reloaded - a real defect already
+# reproduced and documented for the single-upstream case.
+services:
+  nginx:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./docker/nginx/nginx-lb.conf:/etc/nginx/nginx.conf:ro
+      - ./docker/nginx/certs:/etc/nginx/certs:ro
+    ports:
+      - "8443:443"
+      - "8081:80"
+    networks:
+      default:
+        ipv4_address: 172.18.0.100
+    depends_on:
+      broauth-server:
+        condition: service_healthy
+      broauth-server-b:
+        condition: service_healthy
+
+  broauth-server:
+    environment:
+      ISSUER_URL: https://localhost:8443
+      TRUSTED_PROXY_IPS: "172.18.0.100"
+    networks:
+      default:
+        ipv4_address: 172.18.0.101
+
+  broauth-server-b:
+    build:
+      context: .
+      dockerfile: docker/broauth-server.Dockerfile
+    environment:
+      DATABASE_URL: postgres://broauth:broauth_dev_password@postgres:5432/broauth
+      SECRETS_DIR: /secrets
+      BIND_ADDR: 0.0.0.0:8080
+      ISSUER_URL: https://localhost:8443
+      TRUSTED_PROXY_IPS: "172.18.0.100"
+      BROAUTH_AGE_IDENTITY: ${BROAUTH_AGE_IDENTITY:?must be the broauth-server (coordinator) identity, not a signer's}
+      RUST_LOG: info
+    # Published so the drill can scrape THIS replica's own metrics
+    # registry directly and prove which replica served what. A real
+    # deployment behind this LB would not publish either replica.
+    ports:
+      - "8082:8080"
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - coordinator-secrets:/secrets
+    networks:
+      default:
+        ipv4_address: 172.18.0.102
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.18.0.0/16

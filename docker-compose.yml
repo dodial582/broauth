@@ -176,22 +176,24 @@ services:
       RUST_LOG: info
     ports:
       - "8080:8080"
-    # Docker's default soft limit of 1024 open files is the measured
-    # throughput ceiling for this service, not FROST or Postgres:
-    # docs/FROST_SCALE_REPORT.md §3 root-caused the 2200 req/s break to
-    # `accept error: Too many open files (os error 24)`, with the same
-    # exhaustion also failing the coordinator's *outbound* connections to
-    # its signers ("only 1 of 2 required signers reachable"), while
-    # `signer_latency_seconds` stayed under 5ms for 99.98% of ceremonies
-    # throughout. Each in-flight request holds one inbound socket plus
-    # pooled outbound sockets to 2 of the 3 signers, and sockets closing
-    # under churn linger beyond the request that opened them, so the
-    # budget is consumed well ahead of any concurrency the service itself
-    # cannot handle. 65536 is the conventional production value for a
-    # network service of this shape (nginx's own `worker_rlimit_nofile`
-    # guidance and the common systemd `LimitNOFILE=65536` default land in
-    # the same place) and leaves ~64x headroom over the fd count that
-    # actually broke here.
+    # Raised from Docker's 1024 default as ordinary hardening for a network
+    # service, NOT because it was shown to be a throughput ceiling.
+    #
+    # docs/FROST_SCALE_REPORT.md originally root-caused a 2200 req/s break to
+    # `accept error: Too many open files (os error 24)` and this setting was
+    # added to remove it. DESIGN_DELTA item 140 then re-measured and withdrew
+    # that attribution: the ceiling in those runs was substantially the
+    # measurement path, not this service. `docker-proxy` (a userland relay on
+    # the host, outside this ulimit and invisible to `docker stats`) inflated
+    # p99 ~22x at 1800 req/s versus addressing the container directly, and the
+    # load generator was single-threaded, worth a further 4.7x. Across every
+    # level re-run afterwards - including a 2500 req/s collapse - the
+    # coordinator logged ZERO `Too many open files`.
+    #
+    # 65536 is the conventional production value for a service of this shape
+    # (nginx's `worker_rlimit_nofile` guidance and the common systemd
+    # `LimitNOFILE=65536` default agree) and is kept on that basis alone. The
+    # server's true saturation ceiling remains UNKNOWN.
     ulimits:
       nofile:
         soft: 65536

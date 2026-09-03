@@ -1,0 +1,47 @@
+# Two coordinator replicas against one Postgres — the topology
+# docs/PRODUCTION_CONTRACT.md §3 lists as UNKNOWN.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.ha.yml up -d --wait
+#
+# Both replicas are the SAME image, share the SAME database, the SAME
+# signer set and the SAME coordinator secrets volume, and advertise the
+# SAME ISSUER_URL — i.e. the shape they would have behind one load
+# balancer. Only BIND_ADDR/published port differ, so that a test can
+# address each replica individually instead of being round-robined.
+#
+# This file is for verification, not a production deployment: it publishes
+# the second replica directly rather than putting a real load balancer in
+# front, and it gives no answer for TLS termination or session affinity.
+services:
+  broauth-server-b:
+    build:
+      context: .
+      dockerfile: docker/broauth-server.Dockerfile
+    environment:
+      DATABASE_URL: postgres://broauth:broauth_dev_password@postgres:5432/broauth
+      SECRETS_DIR: /secrets
+      BIND_ADDR: 0.0.0.0:8080
+      ISSUER_URL: http://localhost:8080
+      # Inherited from the environment rather than duplicated here, so this
+      # file never carries a second copy of a credential. It must be the
+      # COORDINATOR's identity - docker-compose.yml holds four different age
+      # identities (one per signer plus this one), and picking the wrong one
+      # fails at startup with "cannot decrypt opaque config: No matching keys
+      # found". Export it with:
+      #
+      #   export BROAUTH_AGE_IDENTITY=$(awk '/^  [A-Za-z0-9_-]+:$/{s=$1}
+      #     s=="broauth-server:" && /BROAUTH_AGE_IDENTITY/{print $2; exit}' \
+      #     docker-compose.yml | tr -d '"')
+      BROAUTH_AGE_IDENTITY: ${BROAUTH_AGE_IDENTITY:?must be the broauth-server (coordinator) identity, not a signer's}
+      RUST_LOG: info
+    ports:
+      - "8081:8080"
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - coordinator-secrets:/secrets
+    depends_on:
+      postgres:
+        condition: service_healthy

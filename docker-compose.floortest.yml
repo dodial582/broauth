@@ -1,0 +1,37 @@
+# Override for measuring the DECLARED CAPACITY FLOOR under otherwise
+# PRODUCTION rate-limit configuration.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.floortest.yml up -d --wait
+#
+# Unlike docker-compose.loadtest.yml (which takes every limiter out of the
+# way to hunt for the ceiling), this file leaves the limits that govern the
+# measured path at their shipped defaults:
+#
+#   cheap refill 160/s      vs. 28-56 req/s offered   -> production value
+#   per-client 4800/60s     vs. 1680-3360/60s offered -> production value
+#   per-IP 100/60s          vs. ~0.22 req/s per actor -> production value
+#
+# so a PASS here is evidence about the artifact a real deployment would run.
+#
+# Two deviations, both required by the harness rather than by capacity:
+#
+# 1. TRUSTED_PROXY_IPS names the docker bridge gateway so each simulated
+#    user can present its own source address via X-Forwarded-For. Without
+#    it the whole population collapses into ONE per-IP bucket and the
+#    1.67 req/s per-IP constant - not capacity - decides the result. This
+#    does not relax the per-IP limit; it makes it apply per simulated user,
+#    which is the model the constant was sized for.
+#    NEVER set this on a real deployment: it lets any client forge its
+#    own rate-limit bucket.
+#
+# 2. The EXPENSIVE tier is raised for provisioning only. Standing up N test
+#    actors runs N real OPAQUE registrations (a FROST-ceremony path) which
+#    the shipped 1.5/s refill / capacity 30 valve is deliberately sized to
+#    throttle. That valve governs onboarding, not the refresh path under
+#    measurement, so raising it does not touch the property being tested.
+services:
+  broauth-server:
+    environment:
+      TRUSTED_PROXY_IPS: "172.18.0.1"
+      SERVICE_EXPENSIVE_CAPACITY: "200000"
+      SERVICE_EXPENSIVE_REFILL_PER_SECOND: "20000"

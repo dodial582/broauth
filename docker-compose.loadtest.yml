@@ -1,0 +1,34 @@
+# Throwaway override for CAPACITY MEASUREMENT ONLY.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.loadtest.yml up -d --wait
+#
+# Used by `crates/broauth-server/tests/frost_scale_load_gen.rs` to answer
+# "where does the server break?" without measuring a rate-limit policy
+# constant instead. It is never part of a normal `docker compose up`.
+#
+# ############ NEVER APPLY THIS TO A REAL DEPLOYMENT ############
+#
+# `TRUSTED_PROXY_IPS` here names the docker bridge gateway, i.e. the peer
+# every host-side connection arrives from. That makes the server honor an
+# `X-Forwarded-For` header from any local client, which is exactly what
+# lets the load generator present each simulated user as its own source
+# address (`synthetic_ip`) instead of collapsing the whole population into
+# one per-IP bucket. On a real deployment the same setting would let any
+# client forge its own rate-limit bucket and evade per-IP limits entirely.
+# It is safe here only because the peer is the load generator itself.
+#
+# The rate ceilings below are deliberately far above the production
+# defaults derived in `rate_limit::RateLimitConfig` (cheap 160/s, expensive
+# 1.5/s, per-client 4800/60s). Those defaults are a real service-protection
+# valve sized for 100k users; raising them here does not re-tune them, it
+# takes them out of the measurement so the binding constraint that remains
+# is the server's own transport/fd capacity.
+services:
+  broauth-server:
+    environment:
+      TRUSTED_PROXY_IPS: "172.18.0.1"
+      SERVICE_CHEAP_CAPACITY: "400000"
+      SERVICE_CHEAP_REFILL_PER_SECOND: "40000"
+      SERVICE_EXPENSIVE_CAPACITY: "200000"
+      SERVICE_EXPENSIVE_REFILL_PER_SECOND: "20000"
+      CLIENT_RATE_LIMIT: "9000000"

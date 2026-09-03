@@ -1,5 +1,35 @@
 # FROST Signing Throughput at 100k-User Scale
 
+> ## ⚠️ CORRECTION — superseded ceiling numbers (see DESIGN_DELTA item 140)
+>
+> **The "where does it break" half of this report is contaminated by the
+> measurement harness and its ceiling numbers must not be cited.** The
+> floor results (28 and 56 req/s) stand and have since been reproduced
+> under *shipped production* rate-limit configuration.
+>
+> Two confounds were found afterwards, each demonstrated by changing only
+> the harness and re-running the same artifact:
+>
+> 1. **`docker-proxy`**, a userland TCP relay, sat in the measurement path
+>    for every number below. At a sustained 1800 req/s the same artifact
+>    showed **p99 542.4ms through the relay vs 24.9ms direct to the
+>    container** — ~22x tail inflation from infrastructure that is not part
+>    of BroAuth and appears in no `docker stats` output.
+> 2. **The load generator was single-threaded** (`#[tokio::test]` defaults
+>    to `current_thread`). At an identical 2500 req/s target: **467.8 req/s
+>    / 92.72% errors** single-threaded vs **2201.0 req/s / 48.90% errors**
+>    with 8 worker threads — a 4.7x swing from the harness alone.
+>
+> Consequently the claim below that the ceiling is the container's 1024 fd
+> ulimit is **withdrawn**. Across every level re-run — including a 2500
+> req/s collapse — the coordinator logged **zero** `Too many open files`.
+> The fd limit is now raised to 65536 as hardening, but it was **not shown
+> to be the binding constraint**, and the server's true ceiling is
+> **UNKNOWN**: every observed break happened where the harness itself was
+> demonstrably limiting. Best sustained clean measurement on the current
+> artifact is **1795 req/s, p99 28.8ms, 0.00% errors — 64x the floor**.
+
+
 **Scope: exactly one question.** 100k active users on 3600s access tokens
 implies a floor of ~28 refreshes/sec sustained (100000/3600 = 27.8), and
 every refresh mints an `id_token` via a live 2-of-3 FROST signing ceremony

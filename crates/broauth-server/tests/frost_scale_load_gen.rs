@@ -9,13 +9,23 @@
 //! Scope: measure throughput/latency/error-rate at sustained load levels
 //! and one signer-down failure drill. Does NOT touch signing/locking code.
 //!
-//! REQUIRES the rate-limiter bypass documented in
-//! `docs/FROST_SCALE_REPORT.md` and marked inline in
-//! `crate::rate_limit` (DEFAULT_RATE_LIMIT/CLIENT_RATE_LIMIT/
-//! SERVICE_CHEAP_CAPACITY/SERVICE_CHEAP_REFILL_PER_SECOND/
-//! EXPENSIVE_RATE_LIMIT/SERVICE_EXPENSIVE_* all temporarily raised) to be
-//! built into the running image - at shipped values this test cannot
-//! exceed ~1.67-4.17 req/s regardless of signer capacity.
+//! REQUIRES the rate limiters to be moved out of the way, because a
+//! capacity measurement must not measure a policy constant. This no
+//! longer needs the edit-shipped-code-then-revert bypass item 138 had to
+//! disclose: run with the throwaway override
+//!
+//!   docker compose -f docker-compose.yml -f docker-compose.loadtest.yml up -d
+//!
+//! which supplies the service-class and per-`client_id` ceilings as plain
+//! environment configuration (they became config in item 139b) and names
+//! the docker bridge gateway in `TRUSTED_PROXY_IPS` so this generator's
+//! per-actor `X-Forwarded-For` is honored (see `synthetic_ip`). The
+//! per-IP `DEFAULT_RATE_LIMIT` constant is then satisfied honestly - by
+//! giving each simulated user its own address - rather than raised.
+//!
+//! `TRUSTED_PROXY_IPS` must never be set this way on a real deployment:
+//! trusting `X-Forwarded-For` from an arbitrary peer lets any client forge
+//! its own rate-limit bucket.
 //!
 //! Run individually, in this order, `--nocapture` (each prints a report):
 //!   cargo test --test frost_scale_load_gen level_a_28rps -- --ignored --nocapture
@@ -39,7 +49,71 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
-const BASE: &str = "http://localhost:8080";
+/// Synthetic per-actor source IP, sent as `X-Forwarded-For`.
+///
+/// The server honors this header only when the peer is named in
+/// `TRUSTED_PROXY_IPS`, which is set **only** by the throwaway
+/// `docker-compose.loadtest.yml` override used for a capacity run - never
+/// in the committed `docker-compose.yml`. Trusting `X-Forwarded-For` from
+/// an arbitrary peer would let any client forge its own rate-limit bucket,
+/// so this must never be enabled on a real deployment.
+///
+/// Why the load generator needs it at all: `DEFAULT_RATE_LIMIT`
+/// (100/60s per IP) is a deliberate compile-time constant - it bounds one
+/// *actor's* attack cost and correctly does not scale with deployment size
+/// (`rate_limit.rs`). Driving thousands of req/s from one host would
+/// otherwise collapse the entire population into a single per-IP bucket and
+/// measure that constant instead of server capacity. Giving each actor its
+/// own address is also the *faithful* model - the justification for keeping
+/// that constant is precisely that real users have distinct IPs.
+///
+/// `space` partitions the address range so that separate load levels never
+/// share a per-IP fixed window: two back-to-back 30s levels at ~2000 req/s
+/// over 800 actors would otherwise put ~157 requests per actor into one
+/// 60s window and trip the limiter, which would look like a capacity break
+/// but would only be policy.
+fn synthetic_ip(space: u8, idx: usize) -> String {
+    format!("10.{space}.{}.{}", (idx >> 8) & 0xff, idx & 0xff)
+}
+
+/// IP space reserved for provisioning traffic, kept disjoint from every
+/// measured load level.
+const PROVISION_IP_SPACE: u8 = 100;
+
+/// Hands each load level its own IP space (1..=99).
+fn next_run_ip_space() -> u8 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    ((NEXT.fetch_add(1, Ordering::Relaxed) % 99) + 1) as u8
+}
+
+fn forwarded_for_headers(ip: &str) -> reqwest::header::HeaderMap {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert("x-forwarded-for", ip.parse().expect("valid header value"));
+    headers
+}
+
+fn client_for_ip(ip: &str) -> reqwest::Client {
+    reqwest::Client::builder()
+        .default_headers(forwarded_for_headers(ip))
+        .build()
+        .expect("client builds")
+}
+
+/// Target base URL, overridable with `BROAUTH_LOAD_BASE`.
+///
+/// The default reaches the stack through the published host port, but that
+/// path is relayed by `docker-proxy` - a *userland* TCP proxy on the host.
+/// That relay is not part of BroAuth, does not appear in `docker stats`
+/// (which reports containers only), and is not covered by the container's
+/// `nofile` ulimit. A ceiling caused by the relay can therefore look
+/// exactly like a server-side limit: clients fail to connect while the
+/// server sits near-idle.
+///
+/// Set `BROAUTH_LOAD_BASE=http://<container-bridge-ip>:8080` to measure the
+/// server with that relay out of the path.
+static BASE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    std::env::var("BROAUTH_LOAD_BASE").unwrap_or_else(|_| "http://localhost:8080".to_string())
+});
 
 // ---- DPoP helpers (duplicated from full_oidc_e2e_live_docker.rs by this
 // codebase's own established per-test-file pattern - see that file). ----
@@ -126,7 +200,7 @@ struct Actor {
 /// place).
 async fn register_oauth_client(client: &reqwest::Client, redirect_uri: &str) -> String {
     let register_response = client
-        .post(format!("{BASE}/v1/oidc/register"))
+        .post(format!("{}/v1/oidc/register", *BASE))
         .json(&serde_json::json!({
             "redirect_uris": [redirect_uri],
             "client_name": "frost-scale-load-gen",
@@ -142,9 +216,15 @@ async fn register_oauth_client(client: &reqwest::Client, redirect_uri: &str) -> 
 /// (authorization_code) sequence for one real account, mirroring
 /// `full_oidc_e2e_live_docker.rs` steps 3-6 exactly. Returns the resulting
 /// steady-state `Actor`.
-async fn provision_actor(client: &reqwest::Client, client_id: &str, redirect_uri: &str) -> Actor {
+async fn provision_actor(
+    client: &reqwest::Client,
+    client_id: &str,
+    redirect_uri: &str,
+    ip: &str,
+) -> Actor {
     let no_redirect = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
+        .default_headers(forwarded_for_headers(ip))
         .build()
         .unwrap();
 
@@ -163,7 +243,7 @@ async fn provision_actor(client: &reqwest::Client, client_id: &str, redirect_uri
 
     let (msg1, client_state) = client_register_start(&mut rng, password).unwrap();
     let start: serde_json::Value = client
-        .post(format!("{BASE}/v1/auth/register/start"))
+        .post(format!("{}/v1/auth/register/start", *BASE))
         .json(&serde_json::json!({ "email": email, "opaque_message1": b64(&msg1) }))
         .send()
         .await
@@ -183,7 +263,7 @@ async fn provision_actor(client: &reqwest::Client, client_id: &str, redirect_uri
         .verifying_key()
         .to_bytes();
     let register_finish = client
-        .post(format!("{BASE}/v1/auth/register/finish"))
+        .post(format!("{}/v1/auth/register/finish", *BASE))
         .json(&serde_json::json!({
             "registration_id": registration_id,
             "opaque_message3": b64(&msg3),
@@ -202,7 +282,7 @@ async fn provision_actor(client: &reqwest::Client, client_id: &str, redirect_uri
 
     let (login_msg1, login_state) = client_login_start(&mut rng, password).unwrap();
     let login_start: serde_json::Value = client
-        .post(format!("{BASE}/v1/auth/login/start"))
+        .post(format!("{}/v1/auth/login/start", *BASE))
         .json(&serde_json::json!({ "email": email, "opaque_message1": b64(&login_msg1) }))
         .send()
         .await
@@ -220,7 +300,7 @@ async fn provision_actor(client: &reqwest::Client, client_id: &str, redirect_uri
     let login_dpop_key = random_key();
     let login_proof = build_proof(&login_dpop_key, "POST", "/v1/auth/login/finish");
     let login_finish = client
-        .post(format!("{BASE}/v1/auth/login/finish"))
+        .post(format!("{}/v1/auth/login/finish", *BASE))
         .header("DPoP", login_proof)
         .json(&serde_json::json!({ "login_id": login_id, "opaque_message3": b64(&login_msg3) }))
         .send()
@@ -240,7 +320,8 @@ async fn provision_actor(client: &reqwest::Client, client_id: &str, redirect_uri
     );
     let complete = no_redirect
         .post(format!(
-            "{BASE}/v1/oidc/authorize/complete?{authorize_query}"
+            "{}/v1/oidc/authorize/complete?{authorize_query}",
+            *BASE
         ))
         .header("DPoP", complete_proof)
         .header("Authorization", format!("DPoP {session_id}"))
@@ -258,7 +339,7 @@ async fn provision_actor(client: &reqwest::Client, client_id: &str, redirect_uri
         .to_string();
 
     let second_authorize = no_redirect
-        .get(format!("{BASE}/v1/oidc/authorize?{authorize_query}"))
+        .get(format!("{}/v1/oidc/authorize?{authorize_query}", *BASE))
         .header("Cookie", &cookie_pair)
         .send()
         .await
@@ -286,7 +367,7 @@ async fn provision_actor(client: &reqwest::Client, client_id: &str, redirect_uri
         .append_pair("code_verifier", &code_verifier)
         .finish();
     let token_response: serde_json::Value = client
-        .post(format!("{BASE}/v1/oidc/token"))
+        .post(format!("{}/v1/oidc/token", *BASE))
         .header("DPoP", token_proof)
         .header("content-type", "application/x-www-form-urlencoded")
         .body(form_body)
@@ -322,12 +403,13 @@ async fn provision_actors(n: usize, concurrency: usize) -> (String, Vec<Actor>) 
     while chunk_start < n {
         let chunk_end = (chunk_start + concurrency).min(n);
         let mut handles = Vec::new();
-        for _ in chunk_start..chunk_end {
+        for idx in chunk_start..chunk_end {
             let client_id = client_id_arc.clone();
             let redirect_uri = redirect_uri_arc.clone();
             handles.push(tokio::spawn(async move {
-                let client = reqwest::Client::new();
-                provision_actor(&client, &client_id, &redirect_uri).await
+                let ip = synthetic_ip(PROVISION_IP_SPACE, idx);
+                let client = client_for_ip(&ip);
+                provision_actor(&client, &client_id, &redirect_uri, &ip).await
             }));
         }
         for h in handles {
@@ -435,6 +517,7 @@ impl LoadStats {
 /// saturation point this test exists to find).
 async fn run_open_loop(actors: &Arc<Vec<Actor>>, target_rps: f64, duration: Duration) -> LoadStats {
     let client = reqwest::Client::new();
+    let ip_space = next_run_ip_space();
     let samples: Arc<Mutex<Vec<Sample>>> = Arc::new(Mutex::new(Vec::new()));
     let offered = Arc::new(AtomicU64::new(0));
     let completed = Arc::new(AtomicU64::new(0));
@@ -456,6 +539,7 @@ async fn run_open_loop(actors: &Arc<Vec<Actor>>, target_rps: f64, duration: Dura
         let completed = completed.clone();
         handles.push(tokio::spawn(async move {
             let actor = &actors[idx];
+            let forwarded_ip = synthetic_ip(ip_space, idx);
             let proof = build_proof(&actor.token_dpop_key, "POST", "/v1/oidc/token");
             let form_body = url::form_urlencoded::Serializer::new(String::new())
                 .append_pair("grant_type", "refresh_token")
@@ -464,8 +548,9 @@ async fn run_open_loop(actors: &Arc<Vec<Actor>>, target_rps: f64, duration: Dura
                 .finish();
             let start = Instant::now();
             let result = client
-                .post(format!("{BASE}/v1/oidc/token"))
+                .post(format!("{}/v1/oidc/token", *BASE))
                 .header("DPoP", proof)
+                .header("X-Forwarded-For", &forwarded_ip)
                 .header("content-type", "application/x-www-form-urlencoded")
                 .timeout(Duration::from_secs(10))
                 .body(form_body)
@@ -558,7 +643,7 @@ async fn pg_connection_count() -> String {
 }
 
 async fn scrape_signer_latency_metric() -> String {
-    let resp = reqwest::get(format!("{BASE}/metrics")).await;
+    let resp = reqwest::get(format!("{}/metrics", *BASE)).await;
     match resp {
         Ok(r) => {
             let body = r.text().await.unwrap_or_default();
@@ -605,32 +690,32 @@ async fn run_level(
     stats
 }
 
-#[tokio::test]
-#[ignore = "requires a live `docker compose up` broauth-server at localhost:8080 with the temporary rate-limit bypass built in"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "capacity measurement: requires the live stack up with docker-compose.loadtest.yml (see module docs)"]
 async fn smoke_test_pipeline() {
     let (_client_id, actors) = provision_actors(3, 3).await;
     let actors = Arc::new(actors);
     run_level("SMOKE", &actors, 2.0, 5).await;
 }
 
-#[tokio::test]
-#[ignore = "requires a live `docker compose up` broauth-server at localhost:8080 with the temporary rate-limit bypass built in"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "capacity measurement: requires the live stack up with docker-compose.loadtest.yml (see module docs)"]
 async fn level_a_28rps_60s() {
     let (_client_id, actors) = provision_actors(120, 15).await;
     let actors = Arc::new(actors);
     run_level("A-28rps", &actors, 28.0, 65).await;
 }
 
-#[tokio::test]
-#[ignore = "requires a live `docker compose up` broauth-server at localhost:8080 with the temporary rate-limit bypass built in"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "capacity measurement: requires the live stack up with docker-compose.loadtest.yml (see module docs)"]
 async fn level_b_56rps_60s() {
     let (_client_id, actors) = provision_actors(160, 20).await;
     let actors = Arc::new(actors);
     run_level("B-56rps", &actors, 56.0, 65).await;
 }
 
-#[tokio::test]
-#[ignore = "requires a live `docker compose up` broauth-server at localhost:8080 with the temporary rate-limit bypass built in"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "capacity measurement: requires the live stack up with docker-compose.loadtest.yml (see module docs)"]
 async fn level_c_ramp() {
     let (_client_id, actors) = provision_actors(250, 25).await;
     let actors = Arc::new(actors);
@@ -652,8 +737,8 @@ async fn level_c_ramp() {
 /// (p99=374.5ms, 0% errors) but with a badly growing tail (p95=99.8ms,
 /// vs ~5ms at 300-400 req/s); 2500 req/s broke hard (14.84% errors,
 /// p50=461.6ms). Narrows the actual crossover.
-#[tokio::test]
-#[ignore = "requires a live `docker compose up` broauth-server at localhost:8080 with the temporary rate-limit bypass built in"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "capacity measurement: requires the live stack up with docker-compose.loadtest.yml (see module docs)"]
 async fn level_c_bisect() {
     let (_client_id, actors) = provision_actors(800, 40).await;
     let actors = Arc::new(actors);
@@ -665,8 +750,8 @@ async fn level_c_bisect() {
     }
 }
 
-#[tokio::test]
-#[ignore = "requires a live `docker compose up` broauth-server at localhost:8080 with the temporary rate-limit bypass built in"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "capacity measurement: requires the live stack up with docker-compose.loadtest.yml (see module docs)"]
 async fn level_c_ramp_high() {
     let (_client_id, actors) = provision_actors(800, 40).await;
     let actors = Arc::new(actors);
@@ -683,8 +768,8 @@ async fn level_c_ramp_high() {
     }
 }
 
-#[tokio::test]
-#[ignore = "requires a live `docker compose up` broauth-server at localhost:8080 with the temporary rate-limit bypass built in"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "capacity measurement: requires the live stack up with docker-compose.loadtest.yml (see module docs)"]
 async fn signer_down_under_load() {
     let (_client_id, actors) = provision_actors(120, 15).await;
     let actors = Arc::new(actors);

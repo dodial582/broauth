@@ -25,6 +25,18 @@
   <button type="button" id="register-btn">Register</button>
 </form>
 
+<!--
+  Hidden until a login attempt comes back `totp_required`. The email and
+  password already proved themselves correct to get that far (the server
+  only reaches its TOTP check after OPAQUE credential verification
+  succeeds - see login.rs), so this form only ever asks for the code, not
+  a re-entered password.
+-->
+<form id="totp-form" style="display: none">
+  <label>Authenticator code <input type="text" inputmode="numeric" autocomplete="one-time-code" id="totp-code" required /></label><br />
+  <button type="submit" id="totp-btn">Verify</button>
+</form>
+
 <pre id="timing"></pre>
 <pre id="error" style="color: red"></pre>
 
@@ -60,7 +72,12 @@
     });
     const json = await res.json();
     if (!res.ok) {
-      throw new Error(json.message || json.error_description || `request to ${path} failed`);
+      const err = new Error(json.message || json.error_description || `request to ${path} failed`);
+      // `error_code` (login/finish's totp_required / totp_invalid, among
+      // others) carried through so callers can branch on the specific
+      // failure instead of pattern-matching the human-readable message.
+      err.code = json.error_code || json.error;
+      throw err;
     }
     return json;
   }
@@ -86,7 +103,7 @@
       `register_finish (includes Argon2 envelope open): ${(t2 - t1).toFixed(1)}ms`;
   }
 
-  async function doLoginAndComplete(email, password) {
+  async function doLoginAndComplete(email, password, totpCode) {
     const t0 = performance.now();
     const start = login_start(password);
     const t1 = performance.now();
@@ -104,9 +121,17 @@
 
     const dpopKey = new DpopKey();
     const finishProof = dpopKey.create_proof("POST", "/v1/auth/login/finish");
+    const finishBody = { login_id: startResp.login_id, opaque_message3: finish.message3 };
+    // Only present when the caller already knows a code is needed (the
+    // TOTP-form retry path below) - omitted entirely on a plain first
+    // attempt, matching the server's own `Option<String>` field exactly
+    // and letting non-enrolled accounts log in exactly as before.
+    if (totpCode) {
+      finishBody.totp_code = totpCode;
+    }
     const loginFinishResp = await postJson(
       "/v1/auth/login/finish",
-      { login_id: startResp.login_id, opaque_message3: finish.message3 },
+      finishBody,
       { DPoP: finishProof },
     );
 
@@ -154,6 +179,12 @@
     window.location.href = "/v1/oidc/authorize?" + params.toString();
   }
 
+  // Set only once a first attempt comes back `totp_required` - the
+  // already-proven-correct credentials the TOTP-form retry reuses,
+  // never re-read from the (by then hidden) password field.
+  let pendingEmail = null;
+  let pendingPassword = null;
+
   document.getElementById("auth-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     errorEl.textContent = "";
@@ -163,8 +194,42 @@
       statusEl.textContent = "Logging in...";
       await doLoginAndComplete(email, password);
     } catch (err) {
+      if (err.code === "totp_required") {
+        pendingEmail = email;
+        pendingPassword = password;
+        document.getElementById("auth-form").style.display = "none";
+        document.getElementById("totp-form").style.display = "block";
+        document.getElementById("totp-code").focus();
+        statusEl.textContent = "Enter your authenticator code.";
+        return;
+      }
       errorEl.textContent = String(err);
       statusEl.textContent = "Login failed.";
+    }
+  });
+
+  document.getElementById("totp-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    errorEl.textContent = "";
+    const totpCode = document.getElementById("totp-code").value;
+    try {
+      statusEl.textContent = "Verifying code...";
+      // A full fresh OPAQUE handshake, not a resubmission of the first
+      // attempt's messages - `login_id` is single-use server-side
+      // (`FlowCorrelationRepository::take_login`), so this is the only
+      // way a retry (with or without a code) can ever work, and it has
+      // the real benefit of proving the password again with genuinely
+      // fresh proof material rather than reusing anything stale.
+      await doLoginAndComplete(pendingEmail, pendingPassword, totpCode);
+    } catch (err) {
+      // Stays on the TOTP form for any failure here, not just a wrong
+      // code (network hiccup, rate limit) - the password already proved
+      // correct once, so there is nothing to gain by forcing the user
+      // back through re-entering it.
+      errorEl.textContent = String(err);
+      statusEl.textContent = "Verification failed.";
+      document.getElementById("totp-code").value = "";
+      document.getElementById("totp-code").focus();
     }
   });
 

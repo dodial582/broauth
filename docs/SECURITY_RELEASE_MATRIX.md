@@ -198,3 +198,35 @@ refresh-grant matrix including expired/revoked/disabled/deleted/
 post-logout/post-recovery/post-restart rows, and a real Chrome browser
 again completing the full flow with no TLS-interstitial issue in this
 environment) held up exactly as item 134 originally claimed.
+
+**Updated 2026-09-02, final closure pass, frozen artifact
+`b76848c9bdf867998ca8535817a39503bd238e81` /
+`sha256:5d7aac39991568dd5300ac2135c79579a3390faed27f77780f95cbd44f8e09fd`
+(`--no-cache` rebuild, no reused layers).** The fix above was committed
+and pushed after independent review of the four correctness properties a
+transaction-scoped advisory lock depends on (tx-scoped not session-scoped,
+per-key not global, no signer call held under the lock, revoke-then-insert
+order preserved) — all four held on inspection of the actual diff, not
+assumed. This pass then re-verified everything fresh against the rebuilt
+image with no code changes (none needed — zero new defects reproduced):
+DPoP algorithm parity checked separately at discovery, the token endpoint,
+and the resource endpoint (no split; historical EdDSA-only claim is
+already correctly superseded in-place, nothing stale found to remove);
+the concurrency invariant split into same-key/cross-key/global-policy and
+each proved independently (one real account confirmed to hold 3
+simultaneously active sessions across 3 distinct keys — there is no
+global one-session-per-account policy anywhere in this codebase); a real
+live issuer-key rotation (`ISSUER_KEY_VERSION` 1→2, full documented
+procedure, not simulated) executed against a pre-existing refresh token,
+which continued to redeem correctly post-rotation with its freshly-minted
+`id_token` carrying the new `kid`; the full refresh-grant matrix re-run
+against the frozen image with DB state checked at every row. One
+carry-forward, stated explicitly rather than silently reused: Chrome's
+browser-flow success is item 135's same-session evidence, not
+re-observed this pass — the `claude-in-chrome` extension disconnected
+and did not reconnect on retry. The exercised code paths are unmodified
+by this session's only change, so regression is unlikely, but this is
+recorded as UNKNOWN-for-this-exact-build, not rounded up to PASS.
+`cargo audit` run for the first time this program and found clean (one
+pre-existing, already-`deny.toml`-allowed unmaintained-crate advisory,
+not new). Decision unchanged.

@@ -80,6 +80,17 @@ fn synthetic_ip(space: u8, idx: usize) -> String {
 /// measured load level.
 const PROVISION_IP_SPACE: u8 = 100;
 
+/// IP space for login attempts. Each attempt gets its OWN address
+/// because `LOGIN_RATE_LIMIT` is 5 per 60s per IP - a deliberately tight
+/// anti-guessing bound on one actor. Reusing a small pool of addresses at
+/// tens of logins/sec would measure that constant instead of OPAQUE cost.
+/// Distinct-IP-per-attempt is also the faithful model at the declared
+/// scale: 100k users at ~1.2 logins/day each is ~1 login per address per
+/// day, orders of magnitude under 5/60s, so this limiter never binds in
+/// production. The limiter still runs on every request here; it is simply
+/// not the thing being measured.
+const LOGIN_IP_SPACE: u8 = 200;
+
 /// Hands each load level its own IP space (1..=99).
 fn next_run_ip_space() -> u8 {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -818,4 +829,410 @@ async fn signer_down_under_load() {
 
     let stats = load_handle.await.unwrap();
     stats.report("signer-down-drill (full 100s, includes down window and recovery)");
+}
+
+// ===================================================================
+// LOGIN / OPAQUE CAPACITY
+//
+// docs/PRODUCTION_CONTRACT.md §7 records the peak login rate as an
+// INFERENCE (~2.5 logins/sec at 100k users) and says plainly that it "has
+// never been measured by anything in this repository". Refresh capacity
+// cannot stand in for it: a refresh is a DB read plus a FROST ceremony,
+// whereas a login runs the real OPAQUE AKE with its real server-side KDF
+// cost. Nothing below weakens those parameters - the point is to measure
+// what the shipped configuration actually costs.
+//
+// One login here = `login/start` + `login/finish`, i.e. the whole
+// user-visible operation, timed end to end.
+// ===================================================================
+
+struct LoginActor {
+    email: String,
+}
+
+/// The password every provisioned login actor shares. Constant on purpose:
+/// OPAQUE's server-side cost does not depend on the password's value, and a
+/// shared constant keeps the generator's own per-request work minimal so it
+/// does not become the bottleneck being measured.
+const LOGIN_PASSWORD: &[u8] = b"a-fine-real-password-9!";
+
+/// Registers one account and returns just what a later login needs. The
+/// caller supplies a client already bound to this actor's source address;
+/// the address itself is not retained, because each later login attempt
+/// gets its own (see `LOGIN_IP_SPACE`).
+async fn provision_login_actor(client: &reqwest::Client) -> LoginActor {
+    let email = format!("login-load-{}@broauth.local", random_suffix());
+    let mut rng = rand::rngs::OsRng;
+
+    let (msg1, client_state) = client_register_start(&mut rng, LOGIN_PASSWORD).unwrap();
+    let start: serde_json::Value = client
+        .post(format!("{}/v1/auth/register/start", *BASE))
+        .json(&serde_json::json!({ "email": email, "opaque_message1": b64(&msg1) }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let registration_id = start["registration_id"].as_str().unwrap();
+    let msg2 = URL_SAFE_NO_PAD
+        .decode(start["opaque_message2"].as_str().unwrap())
+        .unwrap();
+    let (msg3, _export_key) =
+        client_register_finish(&mut rng, client_state, LOGIN_PASSWORD, &msg2).unwrap();
+    let mut seed = [0u8; 32];
+    rand_core::OsRng.fill_bytes(&mut seed);
+    let device_pk = SigningKey::from_bytes(&seed).verifying_key().to_bytes();
+
+    let resp = client
+        .post(format!("{}/v1/auth/register/finish", *BASE))
+        .json(&serde_json::json!({
+            "registration_id": registration_id,
+            "opaque_message3": b64(&msg3),
+            "device_pk": b64(&device_pk),
+            "claims": {},
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        resp.status().is_success(),
+        "register/finish failed while provisioning a login actor: {:?}",
+        resp.text().await
+    );
+    LoginActor { email }
+}
+
+async fn provision_login_actors(n: usize, concurrency: usize) -> Vec<LoginActor> {
+    let mut actors = Vec::with_capacity(n);
+    let t0 = Instant::now();
+    let mut chunk_start = 0usize;
+    while chunk_start < n {
+        let chunk_end = (chunk_start + concurrency).min(n);
+        let mut handles = Vec::new();
+        for idx in chunk_start..chunk_end {
+            handles.push(tokio::spawn(async move {
+                let ip = synthetic_ip(PROVISION_IP_SPACE, idx);
+                let client = client_for_ip(&ip);
+                let _ = &ip;
+                provision_login_actor(&client).await
+            }));
+        }
+        for h in handles {
+            actors.push(h.await.expect("login provisioning task panicked"));
+        }
+        chunk_start = chunk_end;
+        println!(
+            "[login-provision] {}/{n} accounts ready ({:.1}s elapsed)",
+            actors.len(),
+            t0.elapsed().as_secs_f64()
+        );
+    }
+    actors
+}
+
+/// Open-loop login load. Each iteration performs a complete OPAQUE login
+/// (`login/start` then `login/finish`) as one timed unit.
+///
+/// `valid_fraction` controls the valid/invalid credential mix. An invalid
+/// login is the cheaper-to-attack path and a real deployment sees plenty of
+/// it, so measuring only successful logins would understate the load a real
+/// population generates. Invalid attempts use a wrong password against a
+/// real account, so the server still pays the full OPAQUE cost - it does not
+/// short-circuit on "no such user".
+async fn run_login_load(
+    actors: &Arc<Vec<LoginActor>>,
+    target_rps: f64,
+    duration: Duration,
+    valid_fraction: f64,
+) -> LoadStats {
+    let samples: Arc<Mutex<Vec<Sample>>> = Arc::new(Mutex::new(Vec::new()));
+    let offered = Arc::new(AtomicU64::new(0));
+    let completed = Arc::new(AtomicU64::new(0));
+    let counter = Arc::new(AtomicU64::new(0));
+
+    // One shared client so connection pooling is preserved - building a
+    // client per attempt would make the generator, not the server, the limit.
+    let client = reqwest::Client::new();
+    // OPAQUE deliberately puts the password-stretching KDF on the CLIENT, so
+    // `client_login_start`/`client_login_finish` run real Argon2 *in this
+    // process*. Timing a login end-to-end therefore measures the generator's
+    // own crypto as much as the server's. These two accumulators keep the
+    // halves apart: `client_crypto_us` is work this test process did, and the
+    // reported latency covers only the HTTP round trips.
+    let client_crypto_us = Arc::new(AtomicU64::new(0));
+    let http_us = Arc::new(AtomicU64::new(0));
+    let start_us = Arc::new(AtomicU64::new(0));
+    let finish_us = Arc::new(AtomicU64::new(0));
+    let mut ticker = tokio::time::interval(Duration::from_secs_f64(1.0 / target_rps));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Burst);
+    let deadline = Instant::now() + duration;
+    let mut handles = Vec::new();
+
+    while Instant::now() < deadline {
+        ticker.tick().await;
+        offered.fetch_add(1, Ordering::Relaxed);
+        let n = counter.fetch_add(1, Ordering::Relaxed) as usize;
+        let idx = n % actors.len();
+        let valid = ((n % 100) as f64) < valid_fraction * 100.0;
+        let attempt_ip = synthetic_ip(LOGIN_IP_SPACE, n);
+        let client = client.clone();
+        let (actors, samples, completed) = (actors.clone(), samples.clone(), completed.clone());
+        let (client_crypto_us, http_us) = (client_crypto_us.clone(), http_us.clone());
+        let (start_us, finish_us) = (start_us.clone(), finish_us.clone());
+        handles.push(tokio::spawn(async move {
+            let actor = &actors[idx];
+            let password: &[u8] = if valid {
+                LOGIN_PASSWORD
+            } else {
+                b"wrong-password-entirely"
+            };
+            let mut rng = rand::rngs::OsRng;
+
+            let crypto_t = Instant::now();
+            let (msg1, state) = client_login_start(&mut rng, password).unwrap();
+            client_crypto_us.fetch_add(crypto_t.elapsed().as_micros() as u64, Ordering::Relaxed);
+
+            // Server-attributable time starts HERE - after the client's own
+            // Argon2, not before it.
+            let start_t = Instant::now();
+            let resp = client
+                .post(format!("{}/v1/auth/login/start", *BASE))
+                .header("X-Forwarded-For", &attempt_ip)
+                .json(&serde_json::json!({
+                    "email": actor.email, "opaque_message1": b64(&msg1)
+                }))
+                .timeout(Duration::from_secs(20))
+                .send()
+                .await;
+            let sample = match resp {
+                Err(e) => Sample {
+                    latency_ms: start_t.elapsed().as_secs_f64() * 1000.0,
+                    status: 0,
+                    error_body: Some(format!("transport error (start): {e}")),
+                },
+                Ok(r) if r.status() != reqwest::StatusCode::OK => Sample {
+                    latency_ms: start_t.elapsed().as_secs_f64() * 1000.0,
+                    status: r.status().as_u16(),
+                    error_body: Some(r.text().await.unwrap_or_default()),
+                },
+                Ok(r) => {
+                    let body: serde_json::Value = r.json().await.unwrap_or_default();
+                    let login_id = body["login_id"].as_str().unwrap_or_default().to_string();
+                    let msg2 = URL_SAFE_NO_PAD
+                        .decode(body["opaque_message2"].as_str().unwrap_or_default())
+                        .unwrap_or_default();
+                    // A wrong password fails inside the client's own OPAQUE
+                    // finish; that is the protocol behaving correctly, and the
+                    // server has already paid its full cost by this point.
+                    let http1_us = start_t.elapsed().as_micros() as u64;
+                    start_us.fetch_add(http1_us, Ordering::Relaxed);
+                    let crypto_t = Instant::now();
+                    let finished = client_login_finish(&mut rng, state, password, &msg2);
+                    client_crypto_us
+                        .fetch_add(crypto_t.elapsed().as_micros() as u64, Ordering::Relaxed);
+                    let http2_t = Instant::now();
+                    match finished {
+                        Err(_) => Sample {
+                            latency_ms: http1_us as f64 / 1000.0,
+                            status: if valid { 599 } else { 200 },
+                            error_body: if valid {
+                                Some("valid credentials failed OPAQUE finish".into())
+                            } else {
+                                None
+                            },
+                        },
+                        Ok((msg3, _sk, _ek)) => {
+                            let key = random_key();
+                            let proof = build_proof(&key, "POST", "/v1/auth/login/finish");
+                            let fin = client
+                                .post(format!("{}/v1/auth/login/finish", *BASE))
+                                .header("DPoP", proof)
+                                .header("X-Forwarded-For", &attempt_ip)
+                                .json(&serde_json::json!({
+                                    "login_id": login_id, "opaque_message3": b64(&msg3)
+                                }))
+                                .timeout(Duration::from_secs(20))
+                                .send()
+                                .await;
+                            let h2 = http2_t.elapsed().as_micros() as u64;
+                            finish_us.fetch_add(h2, Ordering::Relaxed);
+                            let latency_ms = (http1_us + h2) as f64 / 1000.0;
+                            http_us.fetch_add((latency_ms * 1000.0) as u64, Ordering::Relaxed);
+                            match fin {
+                                Err(e) => Sample {
+                                    latency_ms,
+                                    status: 0,
+                                    error_body: Some(format!("transport error (finish): {e}")),
+                                },
+                                Ok(r) => {
+                                    let status = r.status().as_u16();
+                                    let error_body = if status == 200 {
+                                        None
+                                    } else {
+                                        Some(r.text().await.unwrap_or_default())
+                                    };
+                                    Sample {
+                                        latency_ms,
+                                        status,
+                                        error_body,
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+            completed.fetch_add(1, Ordering::Relaxed);
+            samples.lock().await.push(sample);
+        }));
+    }
+    for h in handles {
+        let _ = h.await;
+    }
+    let samples = Arc::try_unwrap(samples)
+        .unwrap_or_else(|arc| Mutex::new(arc.try_lock().map(|g| g.clone()).unwrap_or_default()))
+        .into_inner();
+    let done = completed.load(Ordering::Relaxed).max(1);
+    println!(
+        "[split] per login: client-side OPAQUE (this process) {:.1}ms | server HTTP {:.1}ms \
+         (login/start {:.1}ms + login/finish {:.1}ms)",
+        client_crypto_us.load(Ordering::Relaxed) as f64 / 1000.0 / done as f64,
+        http_us.load(Ordering::Relaxed) as f64 / 1000.0 / done as f64,
+        start_us.load(Ordering::Relaxed) as f64 / 1000.0 / done as f64,
+        finish_us.load(Ordering::Relaxed) as f64 / 1000.0 / done as f64,
+    );
+    LoadStats {
+        offered: offered.load(Ordering::Relaxed),
+        completed: completed.load(Ordering::Relaxed),
+        samples,
+    }
+}
+
+/// Ramps login load with the SHIPPED OPAQUE/KDF configuration.
+///
+/// **Read the numbers this produces with care.** OPAQUE deliberately puts
+/// the password-stretching KDF on the CLIENT, so every login costs this
+/// test process ~430ms of Argon2 (measured: `login_single_sequential_timing`)
+/// and that Argon2 BLOCKS a tokio worker thread. With 8 workers the
+/// generator therefore tops out near 8 / 0.43s = ~19 logins/s no matter how
+/// fast the server is - and the observed "ceiling" of ~16.5-16.9 logins/s
+/// sits exactly there. The per-level "server HTTP" figures below are also
+/// inflated by the same effect, because a response that has already arrived
+/// cannot be polled while workers are busy hashing.
+///
+/// The server's own cost is ~11ms per login, measured with concurrency
+/// removed in `login_single_sequential_timing`. Treat THAT as the
+/// server-side number and treat this ramp as a statement about sustained
+/// error-free operation, not about the server's ceiling - which this
+/// harness cannot reach.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "capacity measurement: requires the live stack up (see module docs)"]
+async fn login_capacity_ramp() {
+    let actors = Arc::new(provision_login_actors(200, 25).await);
+    println!("\n[login] {} accounts provisioned", actors.len());
+
+    for rps in [2.5, 5.0, 10.0, 20.0, 40.0, 80.0] {
+        println!(
+            "\n########## LOGIN {rps} req/s for 30s (90% valid / 10% wrong-password) ##########"
+        );
+        println!(
+            "[pre] {}",
+            docker_stats_snapshot().await.replace('\n', " | ")
+        );
+        let t0 = Instant::now();
+        let stats = run_login_load(&actors, rps, Duration::from_secs(30), 0.9).await;
+        let wall = t0.elapsed().as_secs_f64();
+        println!(
+            "[post] {}",
+            docker_stats_snapshot().await.replace('\n', " | ")
+        );
+        println!("[post] pg_connections={}", pg_connection_count().await);
+        println!(
+            "[wall] {wall:.1}s observed, achieved={:.2} logins/s",
+            stats.completed as f64 / wall
+        );
+        stats.report(&format!("LOGIN-{rps}rps"));
+
+        let p99 = stats.percentile(99.0);
+        let err = stats.error_rate_pct();
+        if p99 > 2000.0 || err > 1.0 {
+            println!(
+                "\n*** LOGIN BREAK LINE CROSSED at {rps} logins/s: p99={p99:.1}ms \
+                 error_rate={err:.2}% (line: p99>2000ms OR error>1%) - stopping ***"
+            );
+            break;
+        }
+    }
+}
+
+/// Isolates server-side login cost from the generator's own Argon2.
+///
+/// The ramp reported `login/finish` at ~350ms while the coordinator sat at
+/// under 5% CPU - which cannot be server compute. The suspected cause is
+/// this process: `client_login_start`/`client_login_finish` run real Argon2,
+/// which BLOCKS a tokio worker thread (it is CPU work, not an await point),
+/// so a response that has already arrived cannot be polled until a worker
+/// frees up. Under concurrency that inflates measured "HTTP" time even
+/// though the server answered promptly.
+///
+/// This test removes concurrency entirely: one login, single-threaded
+/// runtime, nothing else in flight. Whatever `login/finish` costs here is
+/// server-attributable.
+#[tokio::test]
+#[ignore = "capacity measurement: requires the live stack up (see module docs)"]
+async fn login_single_sequential_timing() {
+    let ip = synthetic_ip(LOGIN_IP_SPACE, 4242);
+    let client = client_for_ip(&ip);
+    let actor = provision_login_actor(&client).await;
+    let mut rng = rand::rngs::OsRng;
+
+    for round in 1..=3 {
+        let t = Instant::now();
+        let (msg1, state) = client_login_start(&mut rng, LOGIN_PASSWORD).unwrap();
+        let client_start_ms = t.elapsed().as_secs_f64() * 1000.0;
+
+        let t = Instant::now();
+        let body: serde_json::Value = client
+            .post(format!("{}/v1/auth/login/start", *BASE))
+            .json(&serde_json::json!({
+                "email": actor.email, "opaque_message1": b64(&msg1)
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let http_start_ms = t.elapsed().as_secs_f64() * 1000.0;
+
+        let login_id = body["login_id"].as_str().unwrap();
+        let msg2 = URL_SAFE_NO_PAD
+            .decode(body["opaque_message2"].as_str().unwrap())
+            .unwrap();
+
+        let t = Instant::now();
+        let (msg3, _sk, _ek) = client_login_finish(&mut rng, state, LOGIN_PASSWORD, &msg2).unwrap();
+        let client_finish_ms = t.elapsed().as_secs_f64() * 1000.0;
+
+        let key = random_key();
+        let proof = build_proof(&key, "POST", "/v1/auth/login/finish");
+        let t = Instant::now();
+        let resp = client
+            .post(format!("{}/v1/auth/login/finish", *BASE))
+            .header("DPoP", proof)
+            .json(&serde_json::json!({
+                "login_id": login_id, "opaque_message3": b64(&msg3)
+            }))
+            .send()
+            .await
+            .unwrap();
+        let http_finish_ms = t.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(resp.status(), reqwest::StatusCode::OK, "login must succeed");
+
+        println!(
+            "[seq {round}] CLIENT argon2: start={client_start_ms:.1}ms finish={client_finish_ms:.1}ms \
+             | SERVER http: login/start={http_start_ms:.1}ms login/finish={http_finish_ms:.1}ms"
+        );
+    }
 }

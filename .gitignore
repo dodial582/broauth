@@ -40,3 +40,5 @@
 # -days 30 -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"),
 # never commit it.
 /docker/nginx/certs/key.pem
+tests/e2e-browser/node_modules/
+tests/e2e-browser/package-lock.json

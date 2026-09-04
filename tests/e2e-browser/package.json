@@ -1,0 +1,9 @@
+{
+  "name": "broauth-e2e-browser",
+  "private": true,
+  "type": "module",
+  "description": "Real-browser and external-RP interoperability evidence for BroAuth.",
+  "dependencies": {
+    "openid-client": "^6"
+  }
+}

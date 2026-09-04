@@ -201,6 +201,34 @@ client acting as if it were a browser):
 - Cookie security (`HttpOnly`/`Secure`/`SameSite=Lax`) confirmed both at the wire level and via a real browser's own `document.cookie` returning empty.
 - **A real defect was found only because a real browser was used**: the production login page's own JS was still calling the pre-DPoP-hardening proof function, silently breaking every real login, for a period during which every *other* verification method (this project's own `reqwest`-based test files, hand-crafted Python DPoP proofs acting as an RP) reported success. This is the concrete argument for why this section keeps the two evidence types separate rather than treating a backend-only pass as "browser tested."
 
+**Re-established on the CURRENT artifact, 2026-09-04, and now automated**
+(`tests/e2e-browser/`, DESIGN_DELTA item 146). The evidence above was real
+but belonged to an older build; per this document's own rule, historical
+PASS is not current-artifact PASS. Both engines were re-driven against
+image `sha256:a42c2cff8892` through the real nginx/TLS proxy, by scripted
+Selenium rather than interactive tooling, so it is repeatable rather than a
+one-off session result:
+
+- **Chromium 150.0.7871.181** and **Firefox 140.13.0esr**, independently:
+  authorize → real login UI → registration and login through the UI →
+  PKCE → callback carrying `code` with correctly echoed `state` → the code
+  redeemed for real tokens whose `nonce` matched. Reported as *Chromium*,
+  not Chrome: the installed `chromedriver` (150) matches Chromium, while
+  the branded `google-chrome` here is 152 and cannot be driven by it.
+- **Negative paths, both engines**: a wrong password fails visibly and does
+  **not** redirect; a wrong TOTP code reports `TOTP code invalid` and leaves
+  the form usable.
+- **TOTP through the real UI, both engines** — the first automated browser
+  cover for DESIGN_DELTA item 137, where the served page had no TOTP support
+  at all and silently locked out every enrolled account.
+- **Cookie hardening observed from inside the browser**: `document.cookie`
+  returns empty while `broauth_session` carries
+  `httpOnly=true, secure=true, sameSite=Lax`.
+
+Still **UNKNOWN for the browser surface**: logout/post-logout behaviour (the
+minimal login page exposes no logout control), browser-driven refresh, and
+any engine other than these two.
+
 **Backend HTTP-exchange evidence, correctly not labeled "browser tested"**:
 The FROST throughput test (`docs/FROST_SCALE_REPORT.md`), the multi-actor
 distributed-load test (item 129), and most of the DPoP negative-matrix

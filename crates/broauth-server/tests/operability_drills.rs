@@ -636,3 +636,122 @@ async fn drill_verify_after_rotation() {
     );
     println!("[rotation] cutover behaved exactly as documented");
 }
+
+/// Seeds a TOTP-ENROLLED account for the real-browser TOTP drill.
+///
+/// Enrolment needs a DPoP-authenticated session, and a session needs a real
+/// OPAQUE login, which only exists in Rust here - so this half runs in Rust
+/// and writes what the browser drill needs (the `otpauth://` URI carrying the
+/// base32 secret, plus the session and its DPoP key so the browser drill can
+/// finish confirmation over the API).
+///
+/// This exists to regression-prove item 137 in a real browser: the served
+/// login page had NO TOTP support at all, silently locking out every enrolled
+/// account. That fix has never been exercised by an automated browser test.
+#[tokio::test]
+#[ignore = "operability drill: seeds a TOTP account for the browser drill"]
+async fn drill_seed_totp() {
+    let c = client();
+    let b = base();
+    let mut rng = rand::rngs::OsRng;
+    let email = format!("totp-{}@broauth.local", random_suffix());
+
+    let (msg1, cstate) = client_register_start(&mut rng, PASSWORD).unwrap();
+    let s1: serde_json::Value = c
+        .post(format!("{b}/v1/auth/register/start"))
+        .json(&serde_json::json!({"email": email, "opaque_message1": b64(&msg1)}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let msg2 = URL_SAFE_NO_PAD
+        .decode(s1["opaque_message2"].as_str().unwrap())
+        .unwrap();
+    let (msg3, _ek) = client_register_finish(&mut rng, cstate, PASSWORD, &msg2).unwrap();
+    let mut dseed = [0u8; 32];
+    rand_core::OsRng.fill_bytes(&mut dseed);
+    let device_pk = SigningKey::from_bytes(&dseed).verifying_key().to_bytes();
+    let rf = c
+        .post(format!("{b}/v1/auth/register/finish"))
+        .json(&serde_json::json!({
+            "registration_id": s1["registration_id"].as_str().unwrap(),
+            "opaque_message3": b64(&msg3), "device_pk": b64(&device_pk), "claims": {},
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        rf.status().is_success(),
+        "register/finish: {:?}",
+        rf.text().await
+    );
+
+    let (lm1, lstate) = client_login_start(&mut rng, PASSWORD).unwrap();
+    let l1: serde_json::Value = c
+        .post(format!("{b}/v1/auth/login/start"))
+        .json(&serde_json::json!({"email": email, "opaque_message1": b64(&lm1)}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let lm2 = URL_SAFE_NO_PAD
+        .decode(l1["opaque_message2"].as_str().unwrap())
+        .unwrap();
+    let (lm3, _sk, _ek) = client_login_finish(&mut rng, lstate, PASSWORD, &lm2).unwrap();
+    let mut login_seed = [0u8; 32];
+    rand_core::OsRng.fill_bytes(&mut login_seed);
+    let login_key = SigningKey::from_bytes(&login_seed);
+    let lf: serde_json::Value = c
+        .post(format!("{b}/v1/auth/login/finish"))
+        .header(
+            "DPoP",
+            build_proof(&login_key, "POST", "/v1/auth/login/finish", None),
+        )
+        .json(&serde_json::json!({
+            "login_id": l1["login_id"].as_str().unwrap(), "opaque_message3": b64(&lm3)
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let session_id = lf["session_id"].as_str().unwrap().to_string();
+
+    let enroll: serde_json::Value = c
+        .post(format!("{b}/v1/auth/totp/enroll"))
+        .header(
+            "DPoP",
+            build_proof(
+                &login_key,
+                "POST",
+                "/v1/auth/totp/enroll",
+                Some(&access_token_hash(&session_id)),
+            ),
+        )
+        .header("Authorization", format!("DPoP {session_id}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let otpauth = enroll["otpauth_url"]
+        .as_str()
+        .expect("enroll returns otpauth_url")
+        .to_string();
+
+    let state = serde_json::json!({
+        "email": email,
+        "password": String::from_utf8_lossy(PASSWORD),
+        "session_id": session_id,
+        "login_key_seed": b64(&login_seed),
+        "otpauth_url": otpauth,
+    });
+    std::fs::write(state_path(), serde_json::to_vec_pretty(&state).unwrap()).unwrap();
+    println!("[totp-seed] enrolled (pending) account={email}");
+}

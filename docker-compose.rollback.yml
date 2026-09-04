@@ -1,0 +1,9 @@
+# Pins broauth-server to an explicitly tagged image instead of building, so a
+# rollback/roll-forward drill can run the SAME stack on a DIFFERENT binary.
+#   docker tag <old-image-id> broauth-broauth-server:prior
+#   BROAUTH_IMAGE=broauth-broauth-server:prior \
+#     docker compose -f docker-compose.yml -f docker-compose.rollback.yml up -d --no-build --wait
+services:
+  broauth-server:
+    image: ${BROAUTH_IMAGE:?set to the tagged image to run}
+    pull_policy: never

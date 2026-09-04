@@ -732,3 +732,42 @@ Item 71 above and the admin-credential residual gap named in item 66 were flagge
     Per-attempt source addresses were used (`LOGIN_IP_SPACE`) because `LOGIN_RATE_LIMIT` is 5 per 60s per IP - a deliberately tight anti-guessing bound that would otherwise be the only thing measured. At the declared scale (100k users at ~1.2 logins/day) that limiter never binds; it still ran on every request here.
 
     Verified this pass: `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo fmt --check` clean. Release decision unchanged: **`NO-GO — audit`**.
+
+144. **Release blocker 5 (POST during rolling restart) is closed, and closing it found a REAL defect - in the load-balancer configuration this project ships as its own reference, not in BroAuth. Root-caused, minimally fixed, and proven red -> green on the same stack.**
+
+    **The question.** `docker/nginx/nginx-lb.conf` deliberately does not set `proxy_next_upstream non_idempotent`, because replaying a POST that may already have been processed is worse than failing it. Item 142 therefore left POST-during-restart UNMEASURED. What decides whether that is a real gap or an operational note is *what the failure actually is*: a connection **refused or timed out while connecting** means nginx never sent the request, so retrying it is safe even for a POST; a connection **reset mid-flight** means the request was sent and may have been processed, so it must not be replayed.
+
+    **What actually happens on `docker compose stop`, measured.** Across two full drills (551 POSTs each, both replicas cycled stop -> wait -> start), nginx's own error log contains **zero** `reset by peer` and **zero** `upstream prematurely closed connection`. Every single failure was connect-phase: `upstream timed out (110: Operation timed out) while connecting to upstream` and `connect() failed (111: Connection refused)`. Removing a container makes its address unroutable, so SYNs are silently **dropped** rather than refused - which is why timeout, not refusal, dominates. **In this topology no POST is ever at risk of having been half-processed by a retry**, because no request is ever in flight when the upstream dies.
+
+    **The defect.** First drill: **28 of 551 POSTs (5.08%) returned 502 to the client**, and the error log showed exactly 28 connect timeouts. The single `connection refused` in that same run produced **no** client-visible error - nginx transparently retried it onto the surviving replica, empirically confirming that a never-sent POST *is* retried despite `non_idempotent` being unset. So why did the 28 timeouts not get the same treatment? Because `proxy_connect_timeout` was **5s** and `proxy_next_upstream_timeout` was also **5s**: the first attempt consumed the entire retry budget, leaving nginx no time to try the second replica. The directive that exists to perform the retry could never fire. This was a defect in the reference config introduced with the two-upstream setup in item 142 - the single-upstream `nginx.conf` it was derived from has no survivor to retry to, so 5s was harmless there and stopped being harmless the moment a second replica existed.
+
+    **The fix, minimal and targeted** (`docker/nginx/nginx-lb.conf` only): `proxy_connect_timeout` 5s -> **2s**, `proxy_next_upstream_timeout` 5s -> **15s**. A dead upstream is now detected quickly and there is budget left to try the other one inside the same client request. `non_idempotent` remains deliberately **unset** - the fix relies only on retrying requests that were never sent, which is safe by construction.
+
+    **Red -> green, same drill, same stack, only the timeout budget changed:**
+
+    | | client-visible 502s | first-attempt failure rate |
+    |---|---|---|
+    | before | 28 / 551 | **5.08%** |
+    | after | **0 / 551** | **0.00%** |
+
+    The mechanism is confirmed rather than assumed: after the fix nginx still logs 13 connect timeouts and 2 refusals at the upstream layer, and returns **0** `502` responses to clients. The failures did not stop happening - they stopped reaching users.
+
+    **POST classification** (the other half of the answer). Retry-safety is a property of the *endpoint*, independent of the LB:
+
+    | POST endpoint | Client-retry safe? | Basis |
+    |---|---|---|
+    | `/v1/oidc/token` (refresh_token) | **YES** | Refresh tokens are intentionally **non-rotating** (RFC 9700 §2.2.2, `oidc_tests::refresh_token_grant_succeeds_on_a_second_sequential_refresh_with_the_same_persisted_key`) - a retry consumes nothing |
+    | `/v1/token/revoke` | **YES** | Revocation is semantically idempotent |
+    | `/v1/auth/register/start`, `/v1/auth/login/start` | **YES** | Each creates a fresh flow id; a retry starts a new flow and the orphan expires |
+    | `/v1/auth/register/finish` | NO - restart the flow | `take_registration` is single-use; user creation is transactional (`routes/register.rs` uses an explicit transaction), so the outcome is all-or-nothing, never half-written |
+    | `/v1/auth/login/finish` | NO - restart the flow | `take_login` is single-use (this is exactly why item 137's TOTP fix redoes the whole OPAQUE handshake rather than resubmitting) |
+    | `/v1/oidc/token` (authorization_code) | NO - restart the flow | Authorization codes are single-use by DB constraint |
+    | `/v1/auth/recovery/redeem` | NO - restart the flow | Single-use secret; transactional (`routes/recovery.rs`) |
+    | `/v1/oidc/register` (DCR) | NO - would duplicate | Creates a new client each time; transactional (`repository/oauth_clients.rs`) |
+    | `/v1/oidc/authorize/complete`, `/v1/auth/totp/enroll`, `/v1/auth/totp/confirm` | Not individually verified this pass | Named for completeness; each is a flow-state transition, not re-examined here |
+
+    **The classification does not change the verdict, and that is the point**: none of the not-retry-safe endpoints is ever *reached* by the LB's retry, because every observed failure occurs before the request is sent. The single-use endpoints are additionally transactional, so a client that gives up mid-flow leaves no half-written state - only an unconsumed flow id that expires.
+
+    **Residual risk, stated rather than rounded away.** A POST that is reset *after* being sent - a replica crashing mid-request, or a graceful shutdown that closes established connections rather than vanishing - would correctly return 502 and would **not** be retried. That case did not occur in either drill and is therefore **UNMEASURED**; `docker compose stop` does not produce it. For a retry-safe endpoint the client simply retries; for a single-use one the client restarts the flow, and transactionality means nothing is half-written either way. A production rolling upgrade should still drain connections rather than remove containers outright, which avoids the case entirely.
+
+    Verified this pass: `cargo test --workspace` **175 passed, 0 failed**; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo fmt --check` clean. Release decision unchanged: **`NO-GO — audit`**.

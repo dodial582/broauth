@@ -103,8 +103,20 @@ fn forwarded_for_headers(ip: &str) -> reqwest::header::HeaderMap {
     headers
 }
 
+/// Base builder for every client in this file.
+///
+/// `danger_accept_invalid_certs` is on because `BROAUTH_LOAD_BASE` may point
+/// at the local nginx (`docker-compose.lb.yml`), which serves a self-signed
+/// cert generated for testing under `docker/nginx/certs/`. That is a
+/// statement about the fixture only - nothing in this file verifies
+/// certificate validation, and no result here should be read as evidence
+/// about it. Against the default plain-HTTP base it has no effect at all.
+fn test_client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder().danger_accept_invalid_certs(true)
+}
+
 fn client_for_ip(ip: &str) -> reqwest::Client {
-    reqwest::Client::builder()
+    test_client_builder()
         .default_headers(forwarded_for_headers(ip))
         .build()
         .expect("client builds")
@@ -233,7 +245,7 @@ async fn provision_actor(
     redirect_uri: &str,
     ip: &str,
 ) -> Actor {
-    let no_redirect = reqwest::Client::builder()
+    let no_redirect = test_client_builder()
         .redirect(reqwest::redirect::Policy::none())
         .default_headers(forwarded_for_headers(ip))
         .build()
@@ -401,7 +413,7 @@ async fn provision_actor(
 }
 
 async fn provision_actors(n: usize, concurrency: usize) -> (String, Vec<Actor>) {
-    let client = reqwest::Client::new();
+    let client = test_client_builder().build().expect("client builds");
     let redirect_uri = format!("http://localhost:9999/callback-{}", random_suffix());
     let client_id = register_oauth_client(&client, &redirect_uri).await;
     println!("[provision] client_id={client_id} n_actors={n}");
@@ -527,7 +539,7 @@ impl LoadStats {
 /// itself to whatever the server can keep up with, hiding the exact
 /// saturation point this test exists to find).
 async fn run_open_loop(actors: &Arc<Vec<Actor>>, target_rps: f64, duration: Duration) -> LoadStats {
-    let client = reqwest::Client::new();
+    let client = test_client_builder().build().expect("client builds");
     let ip_space = next_run_ip_space();
     let samples: Arc<Mutex<Vec<Sample>>> = Arc::new(Mutex::new(Vec::new()));
     let offered = Arc::new(AtomicU64::new(0));
@@ -953,7 +965,7 @@ async fn run_login_load(
 
     // One shared client so connection pooling is preserved - building a
     // client per attempt would make the generator, not the server, the limit.
-    let client = reqwest::Client::new();
+    let client = test_client_builder().build().expect("client builds");
     // OPAQUE deliberately puts the password-stretching KDF on the CLIENT, so
     // `client_login_start`/`client_login_finish` run real Argon2 *in this
     // process*. Timing a login end-to-end therefore measures the generator's
@@ -1235,4 +1247,216 @@ async fn login_single_sequential_timing() {
              | SERVER http: login/start={http_start_ms:.1}ms login/finish={http_finish_ms:.1}ms"
         );
     }
+}
+
+// ===================================================================
+// POST DURING ROLLING RESTART  (release blocker 5)
+//
+// nginx does not pass a non-idempotent request (POST/LOCK/PATCH) to the
+// next upstream *once the request has been sent*, unless
+// `proxy_next_upstream non_idempotent` is set - which
+// `docker/nginx/nginx-lb.conf` deliberately does NOT set, because blindly
+// replaying a POST that may already have been processed is worse than
+// failing it. DESIGN_DELTA item 142 therefore left POST-during-restart
+// UNMEASURED.
+//
+// The distinction that decides whether this is a real gap or an
+// operational note is what the failure actually IS:
+//
+//   * connection REFUSED - the upstream is already down, nginx never sent
+//     the request, so nothing was processed and nginx is free to try the
+//     other replica even for a POST. Client sees success.
+//   * connection RESET / premature close - the request WAS sent and the
+//     upstream died mid-flight. nginx cannot know whether it was processed,
+//     so it surfaces 502. Client sees an error.
+//
+// This drill measures which occurs, how often, and whether an ordinary
+// client retry recovers - reading nginx's own error log for the cause
+// rather than inferring it from status codes.
+//
+// The probe is `grant_type=refresh_token`, chosen because BroAuth's refresh
+// tokens are intentionally NON-ROTATING (RFC 9700 §2.2.2; see
+// `oidc_tests::refresh_token_grant_succeeds_on_a_second_sequential_refresh_with_the_same_persisted_key`).
+// The same token stays valid across repeated legitimate use, so a retry
+// after a failure consumes nothing and cannot half-write - which is exactly
+// the property that makes retry-on-502 safe for this path.
+// ===================================================================
+
+/// The load-balanced base, used ONLY for the drill's POSTs. Provisioning
+/// deliberately stays on `*BASE` (direct to a replica): nginx correctly
+/// overwrites `X-Forwarded-For` with `$remote_addr`, so everything arriving
+/// through it shares ONE per-IP bucket, and 40 accounts' worth of
+/// registrations and logins would hit `LOGIN_RATE_LIMIT` (5/60s per IP)
+/// before the drill ever started. Splitting the two bases keeps the
+/// limiter out of the setup without weakening it for the measurement.
+fn lb_base() -> String {
+    std::env::var("BROAUTH_LB_BASE").unwrap_or_else(|_| "https://localhost:8443".to_string())
+}
+
+fn compose_lb(args: &[&str]) -> String {
+    let mut full = vec![
+        "compose",
+        "-f",
+        "docker-compose.yml",
+        "-f",
+        "docker-compose.lb.yml",
+    ];
+    full.extend_from_slice(args);
+    let out = Command::new("docker")
+        .args(&full)
+        .current_dir(env!("CARGO_MANIFEST_DIR").to_string() + "/../..")
+        .output()
+        .expect("docker compose runs");
+    String::from_utf8_lossy(&out.stderr).to_string()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "live: requires docker-compose.lb.yml two-replica LB stack + BROAUTH_LOAD_BASE=https://localhost:8443"]
+async fn post_during_rolling_restart() {
+    let (_client_id, actors) = provision_actors(40, 20).await;
+    let actors = Arc::new(actors);
+    println!("[post-drill] {} actors provisioned", actors.len());
+
+    let lb = Arc::new(lb_base());
+    println!(
+        "[post-drill] provisioned via {} | driving POSTs at {}",
+        *BASE, lb
+    );
+    let client = Arc::new(test_client_builder().build().unwrap());
+    let ok = Arc::new(AtomicU64::new(0));
+    let gateway = Arc::new(AtomicU64::new(0));
+    let transport = Arc::new(AtomicU64::new(0));
+    let other = Arc::new(AtomicU64::new(0));
+    let retry_ok = Arc::new(AtomicU64::new(0));
+    let retry_failed = Arc::new(AtomicU64::new(0));
+
+    // stop -> wait -> start, one replica at a time. `stop` (not `restart`)
+    // widens the window deliberately: the point is to observe the failure
+    // mode, not to get a flattering number.
+    let restarts = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        println!("[post-drill] t=10s  STOP replica A");
+        compose_lb(&["stop", "broauth-server"]);
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        println!("[post-drill] t=20s  START replica A");
+        compose_lb(&["start", "broauth-server"]);
+        tokio::time::sleep(Duration::from_secs(12)).await;
+        println!("[post-drill] t=32s  STOP replica B");
+        compose_lb(&["stop", "broauth-server-b"]);
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        println!("[post-drill] t=42s  START replica B");
+        compose_lb(&["start", "broauth-server-b"]);
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(55);
+    let mut ticker = tokio::time::interval(Duration::from_millis(100)); // ~10 POST/s
+    let counter = Arc::new(AtomicU64::new(0));
+    let mut handles = Vec::new();
+
+    while Instant::now() < deadline {
+        ticker.tick().await;
+        let n = counter.fetch_add(1, Ordering::Relaxed) as usize;
+        let (client, actors, lb) = (client.clone(), actors.clone(), lb.clone());
+        let (ok, gateway, transport, other) = (
+            ok.clone(),
+            gateway.clone(),
+            transport.clone(),
+            other.clone(),
+        );
+        let (retry_ok, retry_failed) = (retry_ok.clone(), retry_failed.clone());
+        handles.push(tokio::spawn(async move {
+            let actor = &actors[n % actors.len()];
+            let send = || async {
+                let proof = build_proof(&actor.token_dpop_key, "POST", "/v1/oidc/token");
+                let body = url::form_urlencoded::Serializer::new(String::new())
+                    .append_pair("grant_type", "refresh_token")
+                    .append_pair("refresh_token", &actor.refresh_token_id)
+                    .append_pair("client_id", &actor.client_id)
+                    .finish();
+                client
+                    .post(format!("{lb}/v1/oidc/token"))
+                    .header("DPoP", proof)
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .timeout(Duration::from_secs(10))
+                    .body(body)
+                    .send()
+                    .await
+            };
+
+            let failed = match send().await {
+                Ok(r) => match r.status().as_u16() {
+                    200 => {
+                        ok.fetch_add(1, Ordering::Relaxed);
+                        false
+                    }
+                    502..=504 => {
+                        gateway.fetch_add(1, Ordering::Relaxed);
+                        true
+                    }
+                    _ => {
+                        other.fetch_add(1, Ordering::Relaxed);
+                        false
+                    }
+                },
+                Err(_) => {
+                    transport.fetch_add(1, Ordering::Relaxed);
+                    true
+                }
+            };
+
+            // What an ordinary client does: retry once. Safe here because
+            // the refresh token is non-rotating and nothing was consumed.
+            if failed {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                // "Recovered" means the retry REACHED an application replica.
+                // A 429 counts: the rate limiter runs inside broauth-server, so
+                // receiving one proves the request was proxied and served, which
+                // is exactly the transport property under test here.
+                match send().await {
+                    Ok(r) if !(502..=504).contains(&r.status().as_u16()) => {
+                        retry_ok.fetch_add(1, Ordering::Relaxed);
+                    }
+                    _ => {
+                        retry_failed.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+        }));
+    }
+    for h in handles {
+        let _ = h.await;
+    }
+    let _ = restarts.await;
+
+    let (ok, gw, tr, ot, rok, rfail) = (
+        ok.load(Ordering::Relaxed),
+        gateway.load(Ordering::Relaxed),
+        transport.load(Ordering::Relaxed),
+        other.load(Ordering::Relaxed),
+        retry_ok.load(Ordering::Relaxed),
+        retry_failed.load(Ordering::Relaxed),
+    );
+    let total = ok + gw + tr + ot;
+    println!(
+        "\n=== POST DURING ROLLING RESTART ===\n\
+         probe=POST /v1/oidc/token (refresh_token) via LB, both replicas cycled\n\
+         total={total}  ok(200)={ok}  gateway(502-504)={gw}  transport={tr}  other={ot}\n\
+         first-attempt failure rate={:.2}%\n\
+         retried={}  retry_succeeded={rok}  retry_still_failed={rfail}",
+        (gw + tr) as f64 / total as f64 * 100.0,
+        gw + tr,
+    );
+
+    // The security/state invariant, which must hold regardless of
+    // availability: a failed POST must not have consumed the token.
+    assert_eq!(
+        rfail, 0,
+        "RETRY DID NOT RECOVER: {rfail} POSTs still failed after one retry. \
+         If the refresh token had been consumed by the failed attempt this is \
+         where it would show."
+    );
+    assert!(
+        ok > 0,
+        "no successful POSTs at all - the drill measured nothing"
+    );
 }

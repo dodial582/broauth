@@ -12,7 +12,7 @@ authorize flow through to a real authorization code at the relying party.
 
 Usage: browser_totp_drill.py chrome|firefox <state.json>
 """
-import base64, hashlib, hmac, json, secrets, ssl, struct, sys, time
+import base64, hashlib, hmac, json, os, secrets, ssl, struct, sys, time
 import urllib.parse, urllib.request
 
 BASE = "https://localhost:8443"
@@ -60,8 +60,12 @@ def make_driver(kind):
                   "--ignore-certificate-errors", "--allow-insecure-localhost"):
             o.add_argument(a)
         o.set_capability("acceptInsecureCerts", True)
-        o.binary_location = "/usr/bin/chromium"
-        return webdriver.Chrome(service=Service("/usr/bin/chromedriver"), options=o)
+        # Real Google Chrome when a matching driver is supplied, else the
+        # Chromium build the system chromedriver matches. These MUST be the
+        # same major version or session creation fails outright.
+        o.binary_location = os.environ.get("BROAUTH_CHROME_BINARY", "/usr/bin/chromium")
+        driver = os.environ.get("BROAUTH_CHROMEDRIVER", "/usr/bin/chromedriver")
+        return webdriver.Chrome(service=Service(driver), options=o)
     from selenium.webdriver.firefox.options import Options
     from selenium.webdriver.firefox.service import Service
     o = Options()

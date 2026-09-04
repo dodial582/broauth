@@ -37,12 +37,16 @@ def make_driver(kind):
                   "--ignore-certificate-errors", "--allow-insecure-localhost"):
             o.add_argument(a)
         o.set_capability("acceptInsecureCerts", True)
-        o.binary_location = "/usr/bin/chromium"  # matches installed chromedriver 150
+        # Real Google Chrome when a matching driver is supplied, else the
+        # Chromium build the system chromedriver matches. These MUST be the
+        # same major version or session creation fails outright.
+        o.binary_location = os.environ.get("BROAUTH_CHROME_BINARY", "/usr/bin/chromium")
         from selenium import webdriver
         from selenium.webdriver.chrome.service import Service
         # Explicit driver path: Selenium Manager auto-download is unavailable
         # offline, but a real chromedriver is installed on this host.
-        return webdriver.Chrome(service=Service("/usr/bin/chromedriver"), options=o)
+        driver = os.environ.get("BROAUTH_CHROMEDRIVER", "/usr/bin/chromedriver")
+        return webdriver.Chrome(service=Service(driver), options=o)
     from selenium.webdriver.firefox.options import Options
     o = Options()
     o.add_argument("-headless")
@@ -172,10 +176,25 @@ def main():
                 BASE + "/v1/oidc/token", data=body,
                 headers={"content-type": "application/x-www-form-urlencoded",
                          "DPoP": f"{hdr}.{pay}.{sig}"})
+            pay2 = b64u(json.dumps({"htm": "POST", "htu": "/v1/oidc/token",
+                                    "iat": int(time.time()), "jti": secrets.token_hex(16)}).encode())
+            sig2 = b64u(k.sign(f"{hdr}.{pay2}".encode()))
             with urllib.request.urlopen(req, context=CTX) as r:
                 tok = json.loads(r.read().decode())
             results["code_redeemed"] = r.status
             results["got_id_token"] = "id_token" in tok
+
+            # SECURITY: the SAME code must not redeem twice. Authorization
+            # codes are single-use; a second exchange must be refused.
+            try:
+                req2 = urllib.request.Request(
+                    BASE + "/v1/oidc/token", data=body,
+                    headers={"content-type": "application/x-www-form-urlencoded",
+                             "DPoP": f"{hdr}.{pay2}.{sig2}"})
+                with urllib.request.urlopen(req2, context=CTX) as r2:
+                    results["code_replay_rejected"] = f"ACCEPTED AGAIN ({r2.status}) - SINGLE USE VIOLATED"
+            except urllib.error.HTTPError as e2:
+                results["code_replay_rejected"] = f"rejected {e2.code}"
             results["got_refresh_token"] = "refresh_token" in tok
             idt = tok.get("id_token", "")
             if idt:

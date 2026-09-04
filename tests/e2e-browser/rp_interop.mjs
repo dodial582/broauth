@@ -63,7 +63,7 @@ try {
   const password = 'an-external-rp-password-9!';
   const finalUrl = execFileSync(
     'python3',
-    ['../browser_complete.py', authUrl.href, email, password, redirectUri],
+    [new URL('browser_complete.py', import.meta.url).pathname, authUrl.href, email, password, redirectUri],
     { encoding: 'utf8', timeout: 240000 },
   ).trim();
   record('browser_returned_redirect', finalUrl.startsWith(redirectUri));

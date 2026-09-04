@@ -1,6 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/broauth-cli","crates/broauth-frost","crates/broauth-opaque", "crates/broauth-server", "crates/broauth-signer","crates/broauth-signing-input", "crates/broauth-token", "crates/broauth-web"]
+# Guest policies compile to wasm32-unknown-unknown only; building them for the
+# host target is meaningless and would break `cargo test --workspace`.
+exclude = ["crates/policies/default-policy"]
+members = ["crates/broauth-cli","crates/broauth-frost","crates/broauth-opaque", "crates/broauth-server", "crates/broauth-signer","crates/broauth-signing-input", "crates/broauth-token", "crates/broauth-web", "crates/broauth-policy-host"]
 
 [workspace.package]
 edition = "2024"

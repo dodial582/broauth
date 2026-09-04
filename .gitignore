@@ -42,3 +42,4 @@
 /docker/nginx/certs/key.pem
 tests/e2e-browser/node_modules/
 tests/e2e-browser/package-lock.json
+crates/policies/*/target/

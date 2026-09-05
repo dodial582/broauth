@@ -92,4 +92,10 @@ pub struct AppState {
     /// here: those bound one caller's attack cost, which does not change
     /// because the deployment grew.
     pub rate_limits: crate::rate_limit::RateLimitConfig,
+    /// Sandboxed Wasm authorization policy. Compiled once at startup and
+    /// shared; `PolicyEngine::default()` is "no policy configured", which
+    /// permits everything at this layer (pre-existing behaviour) - see
+    /// `crate::policy` for why that is a deployment choice and not a
+    /// fail-open.
+    pub policy: crate::policy::PolicyEngine,
 }

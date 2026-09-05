@@ -5,8 +5,11 @@
 //! boundary that changes: a policy is untrusted guest code, given a serialized
 //! context and asked for a decision, with no ability to touch anything else.
 //!
-//! **This crate is deliberately not wired into `broauth-server` yet.** It is
-//! the sandbox only; integration is a separate, later step.
+//! **Integrated as of phase 2** (`broauth_server::policy`): the gate runs on
+//! `/v1/me` (GET, DELETE) and `/v1/token/revoke`. It is layered ON TOP of
+//! authentication, never in place of it - `AuthenticatedSession` still proves
+//! who is calling (DPoP proof, replay rejection, session lookup, jkt/ath
+//! binding) before any policy is consulted.
 //!
 //! # What the sandbox actually denies the guest
 //!

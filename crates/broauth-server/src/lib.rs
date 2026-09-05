@@ -8,6 +8,7 @@ pub mod error;
 pub mod frost_config;
 pub mod id_token;
 pub mod metrics;
+pub mod policy;
 pub mod prune;
 pub mod rate_limit;
 pub mod repository;

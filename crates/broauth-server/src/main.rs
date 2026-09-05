@@ -108,8 +108,43 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let at_rest_identity = broauth_server::age_identity::load_identity()?;
     let issuer = config::load(&PathBuf::from(secrets_dir), &at_rest_identity)?;
 
+    // Sandboxed authorization policy (crates/broauth-policy-host).
+    //
+    // Compiled ONCE here, never per request. Fail-closed on configuration: if
+    // POLICY_WASM_PATH names a file that cannot be read or compiled, the
+    // process refuses to start rather than coming up without the authorization
+    // layer a deployment asked for. Unset means no policy layer at all, which
+    // is the behaviour of every release before this existed - warned about
+    // loudly so it cannot be the case by accident and go unnoticed.
+    let policy = match env::var("POLICY_WASM_PATH") {
+        Ok(path) if !path.is_empty() => {
+            let bytes = std::fs::read(&path).map_err(|e| {
+                ServerError::Internal(format!("POLICY_WASM_PATH {path} is unreadable: {e}"))
+            })?;
+            let host = broauth_policy_host::PolicyHost::from_bytes(&bytes).map_err(|e| {
+                ServerError::Internal(format!(
+                    "POLICY_WASM_PATH {path} is not a loadable policy: {e}"
+                ))
+            })?;
+            tracing::info!(
+                path = %path,
+                bytes = bytes.len(),
+                "authorization policy loaded into the Wasm sandbox"
+            );
+            broauth_server::policy::PolicyEngine::new(host)
+        }
+        _ => {
+            tracing::warn!(
+                "POLICY_WASM_PATH is not set - running with NO Wasm authorization \
+                 policy; authenticated callers are authorized by the core alone"
+            );
+            broauth_server::policy::PolicyEngine::disabled()
+        }
+    };
+
     let state = AppState {
         pool,
+        policy,
         issuer: Arc::new(issuer),
         issuer_url,
         http_client: reqwest::Client::new(),

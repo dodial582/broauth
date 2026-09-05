@@ -78,6 +78,7 @@ async fn test_state(pool: PgPool) -> (AppState, common::SignerGuard) {
     let (issuer, http_client, signers) = common::spawn_test_issuer().await;
     (
         AppState {
+            policy: Default::default(),
             pool,
             issuer: Arc::new(issuer),
             issuer_url: "https://broauth.test".to_string(),

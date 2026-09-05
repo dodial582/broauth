@@ -50,6 +50,7 @@ async fn test_state(
     issuer.rsa_signing_key = rsa_signing_key;
     (
         AppState {
+            policy: Default::default(),
             pool,
             issuer: Arc::new(issuer),
             issuer_url: "https://broauth.test".to_string(),

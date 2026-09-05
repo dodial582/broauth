@@ -1,0 +1,24 @@
+# Enables the sandboxed Wasm authorization policy (crates/broauth-policy-host).
+#
+#   cargo build --release --target wasm32-unknown-unknown \
+#     --manifest-path crates/policies/default-policy/Cargo.toml
+#   cp crates/policies/default-policy/target/wasm32-unknown-unknown/release/default_policy.wasm \
+#     .policy-live/policy.wasm
+#   docker compose -f docker-compose.yml -f docker-compose.proxy.yml \
+#     -f docker-compose.policy.yml up -d --wait
+#
+# Kept as an override rather than folded into docker-compose.yml on purpose:
+# POLICY_WASM_PATH is FAIL-CLOSED at startup, so a base stack that pointed at a
+# build artifact would refuse to boot for anyone who had not built the guest
+# policy first. The base stack therefore still runs with no policy layer, and
+# says so loudly in its startup logs.
+#
+# The directory is mounted read-only: the running container must not be able to
+# rewrite its own authorization policy.
+services:
+  broauth-server:
+    environment:
+      POLICY_WASM_PATH: /policy/policy.wasm
+    volumes:
+      - coordinator-secrets:/secrets
+      - ./.policy-live:/policy:ro

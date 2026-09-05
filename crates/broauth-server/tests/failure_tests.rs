@@ -72,6 +72,7 @@ async fn test_state(pool: PgPool) -> (AppState, common::SignerGuard) {
     let (issuer, http_client, signers) = common::spawn_test_issuer().await;
     (
         AppState {
+            policy: Default::default(),
             pool,
             issuer: Arc::new(issuer),
             issuer_url: "https://broauth.test".to_string(),
@@ -581,6 +582,7 @@ async fn register_finish_leaves_no_orphaned_user_on_quorum_loss(pool: PgPool) ->
     issuer.signers[1].base_url = "http://127.0.0.1:1".to_string();
 
     let state = AppState {
+        policy: Default::default(),
         pool: pool.clone(),
         issuer: Arc::new(issuer),
         issuer_url: "https://broauth.test".to_string(),

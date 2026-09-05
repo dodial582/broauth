@@ -23,6 +23,7 @@ mod common;
 async fn test_app(pool: PgPool, cors_allowed_origins: Vec<String>) -> Router {
     let (issuer, http_client, _signers) = common::spawn_test_issuer().await;
     router(AppState {
+        policy: Default::default(),
         pool,
         issuer: Arc::new(issuer),
         issuer_url: "https://broauth.test".to_string(),

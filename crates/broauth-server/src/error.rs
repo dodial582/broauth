@@ -112,6 +112,17 @@ pub enum ServerError {
     #[error("admin authentication failed")]
     AdminInvalid,
 
+    /// The Wasm authorization policy denied the request, or failed in any way
+    /// (trap, timeout, resource limit, malformed decision) - `PolicyHost`
+    /// collapses every failure to a denial, so reaching here always means
+    /// "not allowed", never "we could not tell".
+    ///
+    /// The payload is the policy's own reason. It is GUEST-AUTHORED and is
+    /// therefore sanitized and truncated before it ever reaches a client
+    /// (see `into_response`).
+    #[error("authorization policy denied this request")]
+    PolicyDenied(String),
+
     /// This account has TOTP enrolled and `login_finish` was called
     /// without a `totp_code` - a real, distinguishable nudge for the
     /// client to prompt for one and retry, not a security-relevant leak
@@ -206,6 +217,11 @@ impl ServerError {
                 "recovery_locked",
                 "recovery is permanently unavailable for this account",
             ),
+            ServerError::PolicyDenied(_) => (
+                StatusCode::FORBIDDEN,
+                "policy_denied",
+                "authorization policy denied this request",
+            ),
             ServerError::AdminInvalid => (
                 StatusCode::UNAUTHORIZED,
                 "admin_invalid",
@@ -258,6 +274,28 @@ impl ServerError {
 
 impl IntoResponse for ServerError {
     fn into_response(self) -> Response {
+        // A policy denial carries a guest-authored reason, which cannot flow
+        // through `parts()` (it returns `&'static str`) and must not be echoed
+        // to a client verbatim: the string comes from untrusted Wasm. It is
+        // truncated and stripped to printable ASCII first. The full, unmodified
+        // reason is logged server-side for operators.
+        if let ServerError::PolicyDenied(reason) = &self {
+            tracing::warn!(policy_reason = %reason, "authorization policy denied a request");
+            let safe: String = reason
+                .chars()
+                .filter(|c| c.is_ascii_graphic() || *c == ' ')
+                .take(200)
+                .collect();
+            return (
+                StatusCode::FORBIDDEN,
+                axum::Json(serde_json::json!({
+                    "error_code": "policy_denied",
+                    "message": "authorization policy denied this request",
+                    "reason": safe,
+                })),
+            )
+                .into_response();
+        }
         let (status, error_code, message) = self.parts();
         (
             status,

@@ -24,6 +24,11 @@ pub async fn revoke_token(
     State(state): State<AppState>,
     session: AuthenticatedSession,
 ) -> Result<StatusCode, ServerError> {
+    state
+        .policy
+        .authorize(&session, "/v1/token/revoke", "POST")
+        .await?;
+
     let sessions = SessionRepository::new(&state.pool);
     sessions.revoke(session.session_id).await?;
 
@@ -49,6 +54,12 @@ pub async fn get_me(
     State(state): State<AppState>,
     session: AuthenticatedSession,
 ) -> Result<Json<MeResponse>, ServerError> {
+    // Authorization gate. `AuthenticatedSession` above already proved WHO is
+    // calling (DPoP proof, replay check, session lookup, jkt/ath binding);
+    // the sandboxed policy decides whether they may do THIS. Denial - or any
+    // policy failure, which the host collapses into a denial - is a 403.
+    state.policy.authorize(&session, "/v1/me", "GET").await?;
+
     let users = UserRepository::new(&state.pool);
     let user = users
         .find_by_id(session.user_id)
@@ -74,6 +85,8 @@ pub async fn delete_me(
     State(state): State<AppState>,
     session: AuthenticatedSession,
 ) -> Result<StatusCode, ServerError> {
+    state.policy.authorize(&session, "/v1/me", "DELETE").await?;
+
     let users = UserRepository::new(&state.pool);
     users
         .set_account_status(session.user_id, "disabled")

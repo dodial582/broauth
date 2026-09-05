@@ -67,6 +67,7 @@ async fn test_state(pool: PgPool) -> (AppState, common::SignerGuard) {
     let (issuer, http_client, signers) = common::spawn_test_issuer().await;
     (
         AppState {
+            policy: Default::default(),
             pool,
             issuer: Arc::new(issuer),
             issuer_url: "https://broauth.test".to_string(),
@@ -948,6 +949,7 @@ async fn trusted_proxy_forwarded_clients_get_independent_buckets_through_the_rea
     let proxy_peer = IpAddr::V4(Ipv4Addr::new(10, 10, 10, 1));
     let (issuer, http_client, _signers) = common::spawn_test_issuer().await;
     let state = AppState {
+        policy: Default::default(),
         pool,
         issuer: Arc::new(issuer),
         issuer_url: "https://broauth.test".to_string(),

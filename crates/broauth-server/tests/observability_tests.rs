@@ -50,6 +50,7 @@ fn test_app_state(
     http_client: reqwest::Client,
 ) -> AppState {
     AppState {
+        policy: Default::default(),
         pool,
         issuer: Arc::new(issuer),
         issuer_url: "https://broauth.test".to_string(),

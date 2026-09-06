@@ -1,0 +1,8 @@
+{
+  "name": "broauth-example-rp",
+  "private": true,
+  "type": "module",
+  "description": "A real relying party for BroAuth, built on the openid-client library.",
+  "scripts": { "start": "node server.mjs" },
+  "dependencies": { "openid-client": "^6" }
+}

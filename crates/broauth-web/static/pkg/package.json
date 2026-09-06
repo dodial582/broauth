@@ -1,0 +1,20 @@
+{
+  "name": "broauth-web",
+  "type": "module",
+  "version": "0.1.0",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/REPLACE_ME/broauth"
+  },
+  "files": [
+    "broauth_web_bg.wasm",
+    "broauth_web.js",
+    "broauth_web.d.ts"
+  ],
+  "main": "broauth_web.js",
+  "types": "broauth_web.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}

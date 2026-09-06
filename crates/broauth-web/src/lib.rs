@@ -65,6 +65,26 @@ impl DpopKey {
         DpopKey(random_signing_key())
     }
 
+    /// Loads an EXISTING key from a base64url 32-byte seed.
+    ///
+    /// Only the admin console needs this: an admin credential is bound to one
+    /// specific `jkt`, so proofs must be signed by that exact key rather than
+    /// a freshly generated one. The login page never calls it.
+    ///
+    /// This is an import, not an export. There is still no way to get a
+    /// private key back out of this module, so the property that matters — a
+    /// page cannot leak the key it is using — is unchanged.
+    #[wasm_bindgen(js_name = fromSeed)]
+    pub fn from_seed(seed_b64: &str) -> Result<DpopKey, JsError> {
+        let bytes = URL_SAFE_NO_PAD
+            .decode(seed_b64.trim())
+            .map_err(|e| JsError::new(&format!("seed is not base64url: {e}")))?;
+        let seed: [u8; 32] = bytes
+            .try_into()
+            .map_err(|_| JsError::new("seed must be exactly 32 bytes"))?;
+        Ok(DpopKey(SigningKey::from_bytes(&seed)))
+    }
+
     /// Builds a real RFC 9449 DPoP proof via `broauth_token::create_dpop_proof`
     /// - the same construction the server's `verify_dpop_proof` checks
     /// against, not a separate reimplementation.

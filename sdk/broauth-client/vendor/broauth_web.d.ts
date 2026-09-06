@@ -29,6 +29,18 @@ export class DpopKey {
      * a real browser run, `docs/DESIGN_DELTA.md` item 117).
      */
     create_proof_with_ath(htm: string, htu: string, token: string): string;
+    /**
+     * Loads an EXISTING key from a base64url 32-byte seed.
+     *
+     * Only the admin console needs this: an admin credential is bound to one
+     * specific `jkt`, so proofs must be signed by that exact key rather than
+     * a freshly generated one. The login page never calls it.
+     *
+     * This is an import, not an export. There is still no way to get a
+     * private key back out of this module, so the property that matters — a
+     * page cannot leak the key it is using — is unchanged.
+     */
+    static fromSeed(seed_b64: string): DpopKey;
     constructor();
 }
 
@@ -106,6 +118,7 @@ export interface InitOutput {
     readonly __wbg_registrationstart_free: (a: number, b: number) => void;
     readonly dpopkey_create_proof: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly dpopkey_create_proof_with_ath: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
+    readonly dpopkey_fromSeed: (a: number, b: number) => [number, number, number];
     readonly dpopkey_generate: () => number;
     readonly generate_device_public_key: () => [number, number];
     readonly login_start: (a: number, b: number) => [number, number, number];

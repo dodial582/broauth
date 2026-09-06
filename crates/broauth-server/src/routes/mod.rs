@@ -12,7 +12,7 @@ use axum::http::{HeaderName, Method, header};
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::routing::{delete, get, post};
 use tower_http::cors::{AllowOrigin, CorsLayer};
-use tower_http::services::ServeDir;
+use tower_http::services::{ServeDir, ServeFile};
 
 use crate::rate_limit;
 use crate::state::AppState;
@@ -73,6 +73,9 @@ fn admin_routes() -> Router<AppState> {
             "/v1/admin/users/{user_id}/disable",
             post(admin::disable_user),
         )
+        // Same AdminSession auth as every other admin route - re-enabling is
+        // not a new privilege surface, it is the inverse of disable.
+        .route("/v1/admin/users/{user_id}/enable", post(admin::enable_user))
         .route("/v1/admin/audit-log", get(admin::list_audit_log))
         .route(
             "/v1/admin/credentials/{admin_id}/revoke",
@@ -199,6 +202,15 @@ pub fn router(state: AppState) -> Router {
         .nest_service(
             "/v1/oidc/login",
             ServeDir::new(login_page_dir()).append_index_html_on_directories(true),
+        )
+        // The admin console. Served unauthenticated exactly like the login
+        // page: it holds no secrets, and every action it offers is refused by
+        // `AdminSession` without a valid FROST-signed admin credential. It
+        // loads its wasm from the login page's own ServeDir rather than
+        // duplicating the bundle.
+        .route_service(
+            "/v1/admin/console",
+            ServeFile::new(login_page_dir() + "/admin.html"),
         )
         // Outermost: every request, including static assets and anything
         // rejected by an inner layer, gets a correlation id and one completion

@@ -7,6 +7,12 @@
  * header claim.
  */
 export class DpopKey {
+    static __wrap(ptr) {
+        const obj = Object.create(DpopKey.prototype);
+        obj.__wbg_ptr = ptr;
+        DpopKeyFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
     __destroy_into_raw() {
         const ptr = this.__wbg_ptr;
         this.__wbg_ptr = 0;
@@ -74,6 +80,28 @@ export class DpopKey {
         } finally {
             wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
         }
+    }
+    /**
+     * Loads an EXISTING key from a base64url 32-byte seed.
+     *
+     * Only the admin console needs this: an admin credential is bound to one
+     * specific `jkt`, so proofs must be signed by that exact key rather than
+     * a freshly generated one. The login page never calls it.
+     *
+     * This is an import, not an export. There is still no way to get a
+     * private key back out of this module, so the property that matters — a
+     * page cannot leak the key it is using — is unchanged.
+     * @param {string} seed_b64
+     * @returns {DpopKey}
+     */
+    static fromSeed(seed_b64) {
+        const ptr0 = passStringToWasm0(seed_b64, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.dpopkey_fromSeed(ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return DpopKey.__wrap(ret[0]);
     }
     constructor() {
         const ret = wasm.dpopkey_generate();

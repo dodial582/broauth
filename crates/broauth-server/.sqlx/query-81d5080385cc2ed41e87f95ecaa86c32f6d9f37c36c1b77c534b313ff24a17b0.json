@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO dpop_jti_replay (jti, seen_at) VALUES ($1, $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "81d5080385cc2ed41e87f95ecaa86c32f6d9f37c36c1b77c534b313ff24a17b0"
+}

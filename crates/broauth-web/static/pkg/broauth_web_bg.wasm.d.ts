@@ -8,6 +8,7 @@ export const __wbg_registrationfinish_free: (a: number, b: number) => void;
 export const __wbg_registrationstart_free: (a: number, b: number) => void;
 export const dpopkey_create_proof: (a: number, b: number, c: number, d: number, e: number) => [number, number];
 export const dpopkey_create_proof_with_ath: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
+export const dpopkey_fromSeed: (a: number, b: number) => [number, number, number];
 export const dpopkey_generate: () => number;
 export const generate_device_public_key: () => [number, number];
 export const login_start: (a: number, b: number) => [number, number, number];

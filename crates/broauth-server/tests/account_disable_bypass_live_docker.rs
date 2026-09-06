@@ -1,15 +1,28 @@
-//! Phase 1 unknown-unknowns finding, live-reproduced: does disabling a
-//! user's account actually stop them from obtaining new tokens?
-//! `routes::admin::disable_user` and `routes::session::delete_me` both
-//! set `account_status = 'disabled'` and revoke every row in the
-//! DPoP-bound `sessions` table - but `BrowserSessionRepository` (the
-//! separate `browser_sessions` table backing the `broauth_session`
-//! cookie `/v1/oidc/authorize` trusts) has no revoke method at all, and
-//! neither `/v1/oidc/authorize`'s cookie fast-path nor `/v1/oidc/token`
-//! ever reads `account_status`. Source-level finding, confirmed here
-//! live: a disabled user can still complete a full OIDC round trip and
-//! receive a working access/id token, for as long as their
-//! `browser_sessions` cookie (10-minute TTL) remains unexpired.
+//! Regression test for a Phase 1 unknown-unknowns finding: does disabling
+//! a user's account actually stop them from obtaining new tokens?
+//!
+//! **The original defect.** `routes::admin::disable_user` and
+//! `routes::session::delete_me` both set `account_status = 'disabled'`
+//! and revoke every row in the DPoP-bound `sessions` table - but
+//! `BrowserSessionRepository` (the separate `browser_sessions` table
+//! backing the `broauth_session` cookie `/v1/oidc/authorize` trusts) has
+//! no revoke method, and at the time neither `/v1/oidc/authorize`'s
+//! cookie fast-path nor `/v1/oidc/token` read `account_status`. A
+//! disabled user could still complete a full OIDC round trip and receive
+//! a working access/id token for as long as their `browser_sessions`
+//! cookie (10-minute TTL) stayed unexpired.
+//!
+//! **Fixed, in two independent layers.** `disable_user` now revokes all
+//! three session stores - `SessionRepository`, `BrowserSessionRepository`
+//! and `RefreshTokenRepository` each got a `revoke_all_for_user`
+//! (`routes/admin.rs`) - AND every point of use re-checks
+//! `account_status`: `routes/oidc/authorize.rs` gates the cookie
+//! fast-path (`Some(u) if u.account_status != "disabled"`) and
+//! `routes/oidc/token.rs` re-checks on both the authorization-code and
+//! the refresh-token path. Either layer alone would close the bypass;
+//! the second exists because revocation cannot help against a credential
+//! already in flight. This test asserts the fix holds and fails if the
+//! bypass ever returns.
 //!
 //! **Causality note.** Every rejection this test's target user can hit at
 //! `/v1/oidc/token` (bad code, wrong client/redirect_uri, bad PKCE
@@ -35,9 +48,14 @@
 //! uid 10001, same as every other image sharing this volume) - this test
 //! process itself never reads, holds, or prints that material.
 //!
-//! Run explicitly:
-//! `ADMIN_ID=<uuid> cargo test --test account_disable_bypass_live_docker \
-//!   -- --ignored --nocapture`
+//! Run explicitly (the helper image must exist first - it is not built by
+//! `docker compose up`):
+//! ```text
+//! docker build -f docker/admin-disable-user.Dockerfile \
+//!   -t broauth-admin-disable-user-minimal .
+//! ADMIN_ID=<uuid> cargo test --test account_disable_bypass_live_docker \
+//!   -- --ignored --nocapture
+//! ```
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use base64::Engine;
@@ -364,7 +382,7 @@ async fn redeem_code_at_token(
 
 #[tokio::test]
 #[ignore]
-async fn disabled_account_can_still_mint_a_fresh_token_via_stale_browser_cookie() {
+async fn disabled_account_cannot_mint_a_fresh_token_via_stale_browser_cookie() {
     let admin_id = std::env::var("ADMIN_ID")
         .expect("set ADMIN_ID (UUID of an already-minted admin credential - not secret)");
 

@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BroAuth admin console</title>
+<!--
+  Minimal, framework-free admin console — the same pattern as the login page.
+
+  It adds NO new authentication path. Every request it makes carries the two
+  headers `AdminSession` already requires:
+
+    DPoP                 a fresh RFC 9449 proof, signed by the admin key
+    X-Admin-Credential   the FROST-signed admin credential, base64url
+
+  The credential is bound to one specific `jkt`, so the proof must be signed by
+  that exact key — hence `DpopKey.fromSeed`. Both values are held in memory for
+  the tab's lifetime only: never written to localStorage, never sent anywhere
+  except as the headers above.
+
+  This page is served unauthenticated on purpose, exactly like the login page.
+  It contains no secrets; every action it offers is refused by the server
+  without a valid admin credential.
+-->
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 60rem; margin: 2rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.4rem; } h2 { font-size: 1.1rem; margin-top: 2rem; }
+  input, button { font: inherit; padding: .4rem .6rem; }
+  input[type=password] { width: 100%; box-sizing: border-box; font-family: ui-monospace, monospace; }
+  table { border-collapse: collapse; width: 100%; margin-top: .5rem; }
+  th, td { text-align: left; padding: .4rem .6rem; border-bottom: 1px solid #e5e7eb; font-size: .9rem; }
+  th { background: #f9fafb; }
+  code, .mono { font-family: ui-monospace, monospace; font-size: .85rem; }
+  .disabled { color: #b91c1c; font-weight: 600; }
+  .active { color: #15803d; font-weight: 600; }
+  #error { color: #b91c1c; white-space: pre-wrap; }
+  #status { color: #374151; }
+  .hint { color: #6b7280; font-size: .85rem; }
+  fieldset { border: 1px solid #e5e7eb; border-radius: 6px; margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<h1>BroAuth admin console</h1>
+
+<fieldset id="connect-box">
+  <legend>Admin credential</legend>
+  <p class="hint">
+    Produced by <code>admin-setup</code>. Paste the contents of
+    <code>admin-credential-&lt;id&gt;.header</code> and
+    <code>admin-private-key-&lt;id&gt;</code>. Held in memory only.
+  </p>
+  <form id="connect-form">
+    <p><label>Credential (base64url)<br><input type="password" id="credential" autocomplete="off" required></label></p>
+    <p><label>Private key seed (base64url)<br><input type="password" id="seed" autocomplete="off" required></label></p>
+    <p><button type="submit" id="connect-btn">Connect</button></p>
+  </form>
+</fieldset>
+
+<p id="status"></p>
+<p id="error"></p>
+
+<div id="console" hidden>
+  <h2>Accounts <button type="button" id="refresh-users">Refresh</button></h2>
+  <table id="users"><thead><tr><th>Email</th><th>Status</th><th>User ID</th><th></th></tr></thead><tbody></tbody></table>
+
+  <h2>Audit log <button type="button" id="refresh-audit">Refresh</button></h2>
+  <table id="audit"><thead><tr><th>When</th><th>Action</th><th>Subject</th><th>Actor</th></tr></thead><tbody></tbody></table>
+</div>
+
+<script type="module">
+  // Absolute path: the wasm bundle is served by the login page's own
+  // ServeDir, and is not duplicated for this console.
+  import init, { DpopKey } from "/v1/oidc/login/pkg/broauth_web.js";
+
+  const $ = (id) => document.getElementById(id);
+  const setError = (m) => { $("error").textContent = m ? `Error: ${m}` : ""; };
+  const setStatus = (m) => { $("status").textContent = m; };
+
+  let key = null;        // DpopKey, in memory only
+  let credential = null; // base64url string, in memory only
+
+  await init();
+
+  // Every admin call goes through here, so there is exactly one place where
+  // the two required headers are attached and none where they can be omitted.
+  async function adminFetch(path, options = {}) {
+    if (!key || !credential) throw new Error("not connected");
+    const method = (options.method ?? "GET").toUpperCase();
+    const res = await fetch(path, {
+      ...options,
+      method,
+      headers: {
+        ...(options.headers ?? {}),
+        // A fresh proof per request: proofs are single-use server-side.
+        "DPoP": key.create_proof(method, path),
+        "X-Admin-Credential": credential,
+      },
+    });
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`;
+      try {
+        const body = await res.json();
+        if (body?.message) detail = `${body.message} (HTTP ${res.status})`;
+      } catch { /* non-JSON body */ }
+      throw new Error(detail);
+    }
+    return res.status === 202 || res.status === 204 ? null : res.json();
+  }
+
+  async function loadUsers() {
+    const users = await adminFetch("/v1/admin/users");
+    const tbody = $("users").querySelector("tbody");
+    tbody.textContent = "";
+    for (const u of users) {
+      const tr = document.createElement("tr");
+      const disabled = u.account_status !== "active";
+
+      const email = document.createElement("td"); email.textContent = u.email;
+      const status = document.createElement("td");
+      status.textContent = u.account_status;
+      status.className = disabled ? "disabled" : "active";
+      const id = document.createElement("td"); id.className = "mono"; id.textContent = u.user_id;
+
+      const actions = document.createElement("td");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = disabled ? "Enable" : "Disable";
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        setError("");
+        try {
+          const verb = disabled ? "enable" : "disable";
+          await adminFetch(`/v1/admin/users/${u.user_id}/${verb}`, { method: "POST" });
+          setStatus(`${verb}d ${u.email}`);
+          await loadUsers();
+          await loadAudit();
+        } catch (e) {
+          setError(e.message);
+          btn.disabled = false;
+        }
+      });
+      actions.appendChild(btn);
+
+      tr.append(email, status, id, actions);
+      tbody.appendChild(tr);
+    }
+    setStatus(`${users.length} account(s)`);
+  }
+
+  async function loadAudit() {
+    const entries = await adminFetch("/v1/admin/audit-log");
+    const tbody = $("audit").querySelector("tbody");
+    tbody.textContent = "";
+    for (const e of entries) {
+      const tr = document.createElement("tr");
+      for (const v of [e.occurred_at, e.event_type, e.subject_id ?? "", e.actor_id ?? ""]) {
+        const td = document.createElement("td");
+        td.textContent = v ?? "";
+        if (v && String(v).includes("-")) td.className = "mono";
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+  }
+
+  $("connect-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    setError(""); setStatus("Connecting...");
+    try {
+      key = DpopKey.fromSeed($("seed").value.trim());
+      credential = $("credential").value.trim();
+      await loadUsers();
+      await loadAudit();
+      $("console").hidden = false;
+      $("connect-box").hidden = true;
+    } catch (err) {
+      key = null; credential = null;
+      setStatus("");
+      setError(err.message ?? String(err));
+    }
+  });
+
+  $("refresh-users").addEventListener("click", () => loadUsers().catch((e) => setError(e.message)));
+  $("refresh-audit").addEventListener("click", () => loadAudit().catch((e) => setError(e.message)));
+</script>
+</body>
+</html>

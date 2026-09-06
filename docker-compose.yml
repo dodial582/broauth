@@ -206,6 +206,31 @@ services:
       dkg-setup:
         condition: service_completed_successfully
 
+  # Mints an admin credential for the admin console. Profile-gated: it never
+  # runs as part of a normal `docker compose up`.
+  #
+  #   docker compose --profile admin run --rm admin-setup
+  #
+  # Runs non-root (uid 10001) against the shared secrets volume - no ad-hoc
+  # root container ever touches that key material.
+  admin-setup:
+    profiles: ["admin"]
+    build:
+      context: .
+      dockerfile: docker/admin-setup.Dockerfile
+    environment:
+      SECRETS_DIR: /secrets
+      BROAUTH_AGE_IDENTITY: "AGE-SECRET-KEY-1NFD6GGL2ZREE3VE8AZUDT7PHS2726QL3S3R7ZMTNW6SPD3U0GG4QUMS0LE"
+    volumes:
+      - coordinator-secrets:/secrets
+    depends_on:
+      signer1:
+        condition: service_healthy
+      signer2:
+        condition: service_healthy
+      signer3:
+        condition: service_healthy
+
 volumes:
   pgdata:
   signer1-data:

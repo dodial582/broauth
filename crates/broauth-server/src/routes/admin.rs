@@ -111,6 +111,46 @@ pub async fn disable_user(
     Ok(StatusCode::ACCEPTED)
 }
 
+/// Re-enables a previously disabled account.
+///
+/// The inverse of `disable_user`, behind the SAME `AdminSession` extractor —
+/// no new authentication path and no new privilege surface. It deliberately
+/// does NOT resurrect anything `disable_user` revoked: sessions, browser
+/// sessions and refresh tokens stay revoked, so a re-enabled user must log in
+/// again rather than silently regaining credentials that were cancelled while
+/// the account was disabled.
+pub async fn enable_user(
+    State(state): State<AppState>,
+    admin: AdminSession,
+    Path(user_id): Path<Uuid>,
+) -> Result<StatusCode, ServerError> {
+    let users = UserRepository::new(&state.pool);
+    users
+        .find_by_id(user_id)
+        .await?
+        .ok_or(ServerError::NotFound)?;
+
+    users.set_account_status(user_id, "active").await?;
+    tracing::warn!(
+        event = "admin_action",
+        action = "enable_user",
+        admin_id = %admin.admin_id,
+        target_user_id = %user_id,
+        "administrator re-enabled an account"
+    );
+
+    AuditLogRepository::new(&state.pool)
+        .record(
+            "admin_enabled_account",
+            Some(user_id),
+            Some(admin.admin_id),
+            &json!({}),
+        )
+        .await?;
+
+    Ok(StatusCode::ACCEPTED)
+}
+
 #[derive(Serialize)]
 pub struct AuditLogEntry {
     id: i64,

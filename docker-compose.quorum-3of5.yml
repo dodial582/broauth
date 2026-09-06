@@ -76,6 +76,14 @@ services:
       - "8090:8080"
     environment:
       ISSUER_URL: http://localhost:8090
+      # TEST-ONLY. Lets the SDK's live test present each simulated user from
+      # its own source address, so the per-IP LOGIN/EXPENSIVE limiters (which
+      # are deliberately compile-time constants sized for ONE actor) are not
+      # the thing being measured. NEVER set this on a real deployment: it lets
+      # any client forge its own rate-limit bucket.
+      TRUSTED_PROXY_IPS: "172.19.0.1"
+      SERVICE_EXPENSIVE_CAPACITY: "100000"
+      SERVICE_EXPENSIVE_REFILL_PER_SECOND: "10000"
 
   dkg-setup:
     environment:

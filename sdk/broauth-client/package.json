@@ -1,0 +1,27 @@
+{
+  "name": "@broauth/client",
+  "version": "0.1.0",
+  "description": "Drop-in BroAuth client: OPAQUE login and DPoP-signed fetch, with no cryptography for the caller to hand-roll.",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "vendor"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test test/"
+  },
+  "license": "MIT OR Apache-2.0",
+  "devDependencies": {
+    "@types/node": "^26.4.1",
+    "typescript": "^5"
+  }
+}

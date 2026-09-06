@@ -56,6 +56,67 @@ directly on every scrape, so it always appears.
 | `rate_limit_rejected_total{tier="login"\|"admin"\|"default"}` | Counter, labeled | Incremented in `rate_limit::enforce`, the single choke point all three tiers' middleware share, whenever a request is rejected as over budget. | A sustained nonzero rate on `login` may mean real credential-stuffing traffic (correlate with `auth_attempts_total{result="failure"}`) or a legitimate client retrying too aggressively - check source IP/account distribution before assuming attack. A spike on `admin` warrants immediate attention - this tier should see near-zero legitimate traffic. |
 | `active_sessions_total` | Gauge | Set directly from a live `SELECT count(*) FROM sessions WHERE revoked_at IS NULL AND expires_at > now()` on every `/metrics` scrape - always present, always current as of scrape time. | Not an alerting signal by itself - a capacity/trend metric. A sudden drop to near-zero across a fleet is worth investigating (mass session revocation, an incident, or a bug in the revocation path over-firing) more than any single absolute value. |
 
+## Structured log events
+
+Every request carries a **correlation id**. It is generated per request, or
+taken from an inbound `x-request-id` when that value is well-formed (≤64 chars,
+`[A-Za-z0-9_-]` only — it ends up in log output, so an attacker-supplied value
+must not be able to inject newlines or unbounded length). It is returned to the
+caller in the `x-request-id` response header, so a user reporting a problem can
+quote an id that appears verbatim in the logs.
+
+Every line below is emitted inside a span carrying `request_id`, `method` and
+the matched route `path`, so `grep <request_id>` reconstructs one request.
+
+| `event` | Level | Meaning | What an operator does |
+|---|---|---|---|
+| `http_request` | INFO / ERROR | One line per request: `status`, `latency_ms`. ERROR when 5xx. | Baseline traffic and latency. A burst of ERROR is the first signal. |
+| `login_success` | INFO | An OPAQUE login completed. Carries `user_id`. | Normal. Useful for "when did this account last sign in". |
+| `login_failure` | WARN | A login attempt failed. Carries a reason class only. | A few are normal. A spike against many accounts is credential stuffing; check `rate_limit_trip` alongside. |
+| `token_issued` | INFO | `authorization_code` grant succeeded. `user_id`, `client_id`, `scope`. | Normal. Confirms which RP obtained tokens for whom. |
+| `token_refreshed` | INFO | `refresh_token` grant succeeded. Same fields. | Normal. Absence during steady traffic means clients are re-authenticating instead of refreshing. |
+| `session_revoked` | INFO | A user revoked their own session (logout). `user_id`. | Normal. |
+| `account_disabled` | WARN | An account was disabled and all its sessions revoked. `user_id`, `actor`. | Expected on user-initiated deletion. Unexpected ones warrant checking `admin_action`. |
+| `admin_action` | WARN | An administrator mutated state: `action`, `admin_id`, target. | **Always review.** Every privileged mutation appears here. Cross-check against the audit log. |
+| `rate_limit_trip` | WARN | A limiter rejected a request (`retry_after_seconds`). | Isolated trips are the system working. Sustained trips mean either an attack or a limit sized below real demand — see `docs/DESIGN_DELTA.md` item 139b for how the ceilings were derived. |
+| `signer_failure` | ERROR | A FROST ceremony could not complete. Reason names how many signers were reachable. | **Page.** No credential can be issued while below quorum. Check signer health and connectivity; the threshold is `min_signers` in `signers.json`. |
+| `server_error` | ERROR | Any 5xx, with `kind` (`database`/`frost`/`opaque`/`token`/`json`/`internal`) and the real `cause`. | The client only ever sees "an internal error occurred"; this line is where the actual fault is. |
+
+### What is never logged
+
+Verified by driving real traffic through a live stack and grepping the output
+for the exact values produced by that run — not asserted:
+
+| Value from the run | Present in log? |
+|---|---|
+| password | **no** |
+| `session_id` (which *is* the access token) | **no** |
+| access token | **no** |
+| refresh token | **no** |
+| id_token, and its signature segment alone | **no** |
+| email address | **no** |
+
+`user_id` and `client_id` *are* logged: they identify an account or an RP for
+an operator without being usable to authenticate as either. In BroAuth the
+access token is the session id, so logging a session id would put a live bearer
+credential in the log file — hence `user_id` everywhere instead.
+
+### Diagnosing a 5xx
+
+The three lines share one `request_id`:
+
+```
+ERROR ...credential: FROST signing ceremony failed event="signer_failure"
+      reason=internal error: only 1 of 2 required signers reachable for round1 (2 unreachable)
+ERROR ...error: request failed event="server_error" error_code="internal_error"
+      cause=internal error: only 1 of 2 required signers reachable ... kind="internal"
+ERROR ...request_context: request failed with a server error
+      event="http_request" status=500 latency_ms=82.77
+```
+
+Ask the reporter for the `x-request-id` they received, then
+`docker compose logs broauth-server | grep <id>`.
+
 ## Manual (`#[ignore]`d) test suites
 
 These are excluded from routine `cargo test --workspace` because they spawn

@@ -9,7 +9,7 @@ mod totp;
 
 use axum::Router;
 use axum::http::{HeaderName, Method, header};
-use axum::middleware::from_fn_with_state;
+use axum::middleware::{from_fn, from_fn_with_state};
 use axum::routing::{delete, get, post};
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::services::ServeDir;
@@ -200,6 +200,12 @@ pub fn router(state: AppState) -> Router {
             "/v1/oidc/login",
             ServeDir::new(login_page_dir()).append_index_html_on_directories(true),
         )
+        // Outermost: every request, including static assets and anything
+        // rejected by an inner layer, gets a correlation id and one completion
+        // line. Applied last so `MatchedPath` is already populated and the
+        // logged `path` is the route template rather than a concrete URL with
+        // identifiers in it.
+        .layer(from_fn(crate::request_context::request_context))
 }
 
 /// The exact same routes as `router`, **without** any rate limiting -

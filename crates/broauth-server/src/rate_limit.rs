@@ -343,6 +343,14 @@ pub fn ip_bucket_key(ip: IpAddr) -> String {
 }
 
 fn rate_limited_response(retry_after_seconds: u64) -> Response {
+    // The tripped bucket's identity (IP, client_id) is NOT logged: it is
+    // attacker-controlled input and, for the per-IP tier, personal data. The
+    // matched path is already on the surrounding request span.
+    tracing::warn!(
+        event = "rate_limit_trip",
+        retry_after_seconds,
+        "request rejected by a rate limiter"
+    );
     let mut response = (
         StatusCode::TOO_MANY_REQUESTS,
         axum::Json(json!({

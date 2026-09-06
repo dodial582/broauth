@@ -31,6 +31,11 @@ pub async fn revoke_token(
 
     let sessions = SessionRepository::new(&state.pool);
     sessions.revoke(session.session_id).await?;
+    tracing::info!(
+        event = "session_revoked",
+        user_id = %session.user_id,
+        "session revoked by its owner"
+    );
 
     RevocationEventRepository::new(&state.pool)
         .record(
@@ -94,6 +99,12 @@ pub async fn delete_me(
 
     let sessions = SessionRepository::new(&state.pool);
     sessions.revoke_all_for_user(session.user_id).await?;
+    tracing::warn!(
+        event = "account_disabled",
+        user_id = %session.user_id,
+        actor = "self",
+        "account disabled and all sessions revoked"
+    );
     BrowserSessionRepository::new(&state.pool)
         .revoke_all_for_user(session.user_id)
         .await?;

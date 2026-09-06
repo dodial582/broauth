@@ -69,6 +69,15 @@ pub async fn disable_user(
         .ok_or(ServerError::NotFound)?;
 
     users.set_account_status(user_id, "disabled").await?;
+    // Admin mutations are always logged: who did what to whom. `admin_id` is
+    // an identifier, never the FROST-signed credential itself.
+    tracing::warn!(
+        event = "admin_action",
+        action = "disable_user",
+        admin_id = %admin.admin_id,
+        target_user_id = %user_id,
+        "administrator disabled an account"
+    );
 
     SessionRepository::new(&state.pool)
         .revoke_all_for_user(user_id)
@@ -163,6 +172,13 @@ pub async fn revoke_credential(
     AdminCredentialRevocationRepository::new(&state.pool)
         .revoke(revoked_admin_id)
         .await?;
+    tracing::warn!(
+        event = "admin_action",
+        action = "revoke_credential",
+        admin_id = %admin.admin_id,
+        target_admin_id = %revoked_admin_id,
+        "administrator revoked an admin credential"
+    );
 
     RevocationEventRepository::new(&state.pool)
         .record(

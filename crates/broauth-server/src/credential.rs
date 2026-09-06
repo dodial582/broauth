@@ -194,7 +194,11 @@ pub(crate) async fn frost_sign(
     // standing rule is to log only what's needed, not everything
     // available.
     if let Err(ref e) = result {
-        tracing::error!("FROST signing ceremony failed: {e}");
+        tracing::error!(
+            event = "signer_failure",
+            reason = %e,
+            "FROST signing ceremony failed"
+        );
     }
     result
 }

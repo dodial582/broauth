@@ -154,6 +154,15 @@ pub async fn login_finish(
     crate::metrics::AUTH_ATTEMPTS_TOTAL
         .with_label_values(&[outcome])
         .inc();
+
+    // Neither branch logs the email, the password, any OPAQUE message or the
+    // resulting session id (which IS the access token). A successful login
+    // logs the account's user_id; a failure logs only the reason class,
+    // because an attacker probing for valid accounts must not be able to read
+    // account existence out of the log either.
+    if let Err(e) = &result {
+        tracing::warn!(event = "login_failure", reason = %e, "login failed");
+    }
     result
 }
 
@@ -289,5 +298,11 @@ async fn login_finish_attempt(
         .create(user_id, &verified_dpop.jkt, expires_at)
         .await?;
 
+    tracing::info!(
+        event = "login_success",
+        %user_id,
+        // session_id is deliberately absent: it is the access token.
+        "login succeeded"
+    );
     Ok(Json(LoginFinishResponse { session_id }))
 }

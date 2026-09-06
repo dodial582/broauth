@@ -12,6 +12,7 @@ pub mod policy;
 pub mod prune;
 pub mod rate_limit;
 pub mod repository;
+pub mod request_context;
 pub mod routes;
 pub mod rsa_signing;
 pub mod state;

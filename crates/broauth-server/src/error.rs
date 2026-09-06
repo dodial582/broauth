@@ -297,6 +297,36 @@ impl IntoResponse for ServerError {
                 .into_response();
         }
         let (status, error_code, message) = self.parts();
+
+        // Every 5xx is logged with its REAL cause before the generic body goes
+        // out. The client is deliberately told only "an internal error
+        // occurred" — the underlying sqlx/FROST/OPAQUE detail must not leak to
+        // a caller — but discarding it entirely is what made a unique-index
+        // violation on `sessions.dpop_jkt` invisible during the quickstart
+        // work: a 500 with zero log lines anywhere. The `request_id` from
+        // `request_context` is on the surrounding span, so this line ties to
+        // the id the caller was handed.
+        if status.is_server_error() {
+            tracing::error!(
+                event = "server_error",
+                error_code,
+                // `self` is the enum's own Display: "database error: ...",
+                // "FROST layer failed: ...", etc. It never contains a token or
+                // key, only the failing operation.
+                cause = %self,
+                kind = match &self {
+                    ServerError::Database(_) => "database",
+                    ServerError::Token(_) => "token",
+                    ServerError::Opaque(_) => "opaque",
+                    ServerError::Frost(_) => "frost",
+                    ServerError::Json(_) => "json",
+                    ServerError::Internal(_) => "internal",
+                    _ => "other",
+                },
+                "request failed"
+            );
+        }
+
         (
             status,
             axum::Json(ErrorBody {

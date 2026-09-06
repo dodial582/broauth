@@ -221,6 +221,16 @@ async fn authorization_code_grant(
     )
     .await?;
 
+    // Neither the access token (== session_id), the refresh token, nor the
+    // id_token is logged: all three are live credentials.
+    tracing::info!(
+        event = "token_issued",
+        grant = "authorization_code",
+        user_id = %code_row.user_id,
+        client_id = %code_row.client_id,
+        scope = %code_row.scope,
+        "tokens issued"
+    );
     let body = TokenResponse {
         access_token: session_id.to_string(),
         token_type: "DPoP",
@@ -338,6 +348,14 @@ async fn refresh_token_grant(
     )
     .await?;
 
+    tracing::info!(
+        event = "token_refreshed",
+        grant = "refresh_token",
+        user_id = %refresh_row.user_id,
+        client_id = %refresh_row.client_id,
+        scope = %refresh_row.scope,
+        "access token refreshed"
+    );
     let body = TokenResponse {
         access_token: session_id.to_string(),
         token_type: "DPoP",

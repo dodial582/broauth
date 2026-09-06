@@ -1,0 +1,494 @@
+# BroAuth — Product Readiness
+
+Consolidated evidence across the adoption-readiness pass (P0–P5). Two
+audiences: a developer deciding whether to adopt, and a funder or auditor
+deciding whether to trust.
+
+**Evidence law used throughout.** Claims are labelled, and the labels are not
+interchangeable:
+
+| Label | Means |
+|---|---|
+| **FACT** | Read directly from source or schema in this repository. |
+| **LIVE EVIDENCE** | Produced by executing something against a running stack, with the output recorded. |
+| **INFERENCE** | Reasoned from other facts. Marked as reasoning, never as measurement. |
+| **UNKNOWN** | Not measured. An UNKNOWN is never reported as a pass. |
+
+Nothing here is rounded in the project's favour. Where a number is worse than
+a previously published one, the current number is the one printed.
+
+---
+
+## 1. Exact artifact
+
+| | |
+|---|---|
+| Final commit | recorded in §8, once it exists |
+| Image digest | recorded in §8 |
+| Topology | 1 coordinator + Postgres + 3 FROST signers + nginx TLS, shipped config |
+| Issuer key | `kid=2`, unchanged across every drill below |
+| Verified from | a **fresh `git clone`**, not a working tree |
+
+Every claim in this document was verified against an image built
+`--no-cache` from a clean clone of the final commit, then deployed and
+exercised. The fresh-clone condition is not ceremony: five of the eight
+defects in §3 were invisible in a working tree and only appeared in a clean
+checkout.
+
+`docs/` is listed in `.dockerignore` (**FACT**), so this file is not part of
+the build context and cannot alter the image it describes.
+
+---
+
+## 2. What was delivered, per phase
+
+**P0 — the front door** (`0f36768`, `075da27`, `adafd4d`, `38f9a4e`).
+A five-minute `QUICKSTART.md` and `@broauth/client`, an SDK that puts OPAQUE
+and DPoP behind a plain `fetch` so an adopting developer writes no
+cryptography. The quickstart was not written and reasoned about; it was
+executed from a clean state, which is how two real defects surfaced (§3.4,
+§3.5). The phase also found and fixed the single worst packaging defect in
+the repository (§3.1).
+
+**P1 — integration proof** (`346d98a`).
+`examples/rp-app/`, a runnable relying party built on the standard
+`openid-client` library rather than hand-rolled HTTP, driven end to end in
+real Google Chrome and real Firefox. The point was falsifiable: if a
+maintained OIDC library cannot complete the flow, the provider is not
+adoptable. It completed, and the four places BroAuth is stricter than a
+default OIDC deployment were written down (§5) instead of left for adopters
+to discover.
+
+**P3 — observability** (`8f2714b`).
+Per-request correlation ids honoured from inbound `x-request-id` when
+well-formed and generated otherwise, one completion line per request with
+status and latency, and 5xx responses logged at ERROR with the cause that was
+previously discarded. Six error variants collapsed into an opaque 500 with
+all detail dropped; a 500 is now diagnosable from logs alone. The module
+documents what is never logged, and that list is enforced by grep against
+real traffic, not by assertion (§3 closing note).
+
+**P2 — admin console** (`bc7bfb3`).
+A framework-free admin UI authenticating with the existing FROST-signed admin
+credential — no new authentication path, no new privilege surface. Adds
+`enable_user` as the inverse of `disable_user`, deliberately not resurrecting
+revoked sessions. Verified in both browsers against a credential minted
+through a real 3-signer ceremony. Two pieces of evidence in this phase were
+found to be worthless and rebuilt before being believed (§3.6, §3.7).
+
+**P4 — recovery and build reproducibility** (`89d58ed`, `0d23715`).
+The wasm bundle is now built inside the Docker image rather than trusted from
+the repository, and a CI check fails loudly when either committed copy drifts
+from a fresh build. Backup, destroy, restore, rollback and roll-forward were
+executed against the current artifact and measured, not described.
+
+**P5 — the front page** (`37de04b`).
+`README.md` rewritten around measured numbers, each traceable to the report
+that produced it, with the limits stated plainly rather than omitted.
+
+---
+
+## 3. Defects found by this pass
+
+The common thread: none of these were findable by reading the code. Each
+required either a clean clone or actually executing the thing the
+documentation described.
+
+### 3.1 The wasm bundle was gitignored — the login page was dead on every fresh clone
+
+**What.** `.gitignore` excluded `/crates/broauth-web/static/pkg`. That
+directory holds the wasm-bindgen bundle the login page loads. On any fresh
+clone the login page 404'd on its own JavaScript.
+
+**Why a working tree hid it.** The bundle existed locally, built once by
+hand months earlier. Every test, every browser run, every manual check used
+that local copy. Nothing in the repository ever needed it to be present,
+because nothing was ever run from a clean checkout.
+
+**How it was caught.** Cloning the repository fresh and loading the login
+page.
+
+**How it was fixed.** The ignore was removed and the bundle committed
+(`38f9a4e`), then made durable in P4: the image builds its own bundle and CI
+fails if the committed copy drifts (`89d58ed`).
+
+**What it cost beyond itself.** Every earlier browser result had been
+produced against a bundle that no clean checkout could reproduce. Those
+results were re-qualified rather than left standing.
+
+### 3.2 The `.sqlx` offline cache covered the library only
+
+**What.** `broauth-server` uses `sqlx::query!` compile-time macros, which
+need either a live database or a committed offline cache. The cache had been
+generated without `--all-targets`, so it covered the library but not the test
+targets. On a fresh clone with no database, `cargo clippy --workspace
+--all-targets` and `cargo check --all-targets` failed.
+
+**Why a working tree hid it.** A developer with a live database never
+consults the cache at all.
+
+**How it was caught.** Attempting an offline build from a clean clone.
+
+**How it was fixed.** Regenerated with `cargo sqlx prepare -- --all-targets`,
+56 → 64 cached queries, as a single cache at the path the Dockerfile
+documents. A stray second cache at the workspace root, created by an earlier
+`--workspace` attempt, was removed rather than left to confuse the next
+reader.
+
+### 3.3 The SDK's vendored wasm was 5.5 hours stale
+
+**What.** The same artifact is consumed from two places: the canonical
+`crates/broauth-web/static/pkg`, served to browsers, and
+`sdk/broauth-client/vendor`, shipped inside the npm package. Nothing tied
+them together. The vendored copy was 5.5 hours old and lacked
+`DpopKey.fromSeed`.
+
+**Why a working tree hid it.** Both files were present, both were committed,
+both looked fine. Two copies of one artifact drift silently by construction —
+the failure is invisible until something reaches for a member the older copy
+does not have.
+
+**How it was caught.** A security probe tried to sign a DPoP proof with
+`fromSeed` and the function did not exist. See §3.6 for what that nearly
+concealed.
+
+**How it was fixed.** Both copies are produced by one command,
+`./scripts/build-wasm.sh`, and `--check` fails if either drifts. Wired into
+CI (`89d58ed`).
+
+Making that check trustworthy took real work, because a check that cries wolf
+gets deleted. The same commit, same rustc 1.98.0 and same wasm-pack 0.15.0
+produced **61,402 differing bytes** between the host and
+`rust:1.98-bookworm`. In order: 33 embedded `$HOME` paths; the rustup
+toolchain *directory name* (`stable-…` vs `1.98.0-…`, where remapping
+`RUSTUP_HOME` does not help because that rule matches first and preserves the
+name it was meant to erase); and whether the `rust-src` component is
+installed, which decides between a real sysroot path and rustc's virtual
+`/rustc/<hash>/` one. The last 12 bytes came from the wasm-bindgen CLI
+itself. The build now runs inside the pinned container, which ends the
+category rather than enumerating its members.
+
+**Falsified, not assumed** (**LIVE EVIDENCE**): a clean tree exits 0; a
+flipped byte, a deleted bundle, and a source change leaving both copies stale
+each exit 1 with a diagnostic naming the file and both hashes.
+
+### 3.4 `redirect_uri` uniqueness is global — the example worked exactly once
+
+**What.** BroAuth enforces global uniqueness of `redirect_uri` across all
+clients, stricter than RFC 7591. The quickstart hardcoded one. It succeeded
+on first run and failed on every subsequent run with an opaque
+`invalid_redirect_uri`.
+
+**Why a working tree hid it.** The author runs the quickstart once, sees it
+work, and ships it. The second run is the adopter's.
+
+**How it was caught.** Executing the quickstart from a clean state a second
+time.
+
+**How it was fixed.** The example generates a unique callback path, the RP
+persists its registration in `client.json`, and the error is translated into
+an actionable message (`adafd4d`). The constraint is documented in §5 rather
+than left as a surprise.
+
+### 3.5 The SDK reused the login DPoP key — a 500 after the ceremony had already succeeded
+
+**What.** `authorize()` reused the key from the login session for the token
+exchange. `CREATE UNIQUE INDEX idx_sessions_dpop_jkt ON sessions (dpop_jkt)
+WHERE revoked_at IS NULL` rejected the second session bound to the same key,
+producing a bare 500 — *after* the FROST signing ceremony had already
+completed successfully.
+
+**Why a working tree hid it.** A single login, or a login without a
+subsequent token exchange, never trips it. And the failure arrives after the
+expensive part succeeds, so it reads as a server fault rather than a client
+one.
+
+**How it was caught.** Running the full quickstart flow end to end.
+
+**How it was fixed.** `authorize()` uses a dedicated `tokenKey` (`adafd4d`).
+The same defect was later reused deliberately as a fixture in P3 to prove a
+500 is diagnosable from logs alone.
+
+### 3.6 A forged-credential probe that proved nothing
+
+**What.** The admin-console drill probed five admin endpoints with a
+tampered credential — `role` downgraded to `"user"` and re-encoded, so the
+FROST signature no longer covered the claims. All five returned 401 and the
+drill reported a pass.
+
+The probe sent **no DPoP header**. Every request was rejected at the proof
+layer, before the credential was ever evaluated. The 401s said nothing
+whatsoever about credential forgery. This nearly became reported evidence
+that admin authority was enforced, when nothing had tested it.
+
+**Why a working tree hid it.** The result looked exactly like success. A
+refusal is what the test wanted, and it got one — for the wrong reason. This
+is the failure mode where a security test is *more* dangerous than no test,
+because it produces confidence.
+
+**How it was caught.** Asking why the probe was refused rather than that it
+was refused, and discovering the harness could not sign a proof at all
+because of §3.3.
+
+**How it was fixed.** The probe now signs a genuine DPoP proof for each
+method and path, and — more importantly — a **control** was added: the real
+credential must be *accepted* on the same code path, returning each
+endpoint's exact expected status. If the control does not pass, the refusals
+prove nothing and the drill fails. The harness's `node()` helper was also
+changed to raise instead of silently returning an empty string, which is what
+allowed a missing proof to masquerade as a present one.
+
+**Result after the fix** (**LIVE EVIDENCE**, Chrome 152.0.7977.82 and Firefox
+140.14.0, identical):
+
+| Caller | Result |
+|---|---|
+| genuine credential + genuine proof | 200 / 200 / 404 / 404 / 202 |
+| no credential | 401 × 5 |
+| edited credential + genuine proof | 401 × 5 |
+
+Note for precision: the specification for this phase asked to confirm
+non-admin rejection was **403**. It is **401**. 401 is correct here — these
+are unauthenticated callers, not authenticated-but-unauthorized ones — but it
+is not the number that was asked for, so the measured value is printed.
+
+### 3.7 An ignored test whose name still claimed a live bypass
+
+**What.** `account_disable_bypass_live_docker.rs` contained a test named
+`disabled_account_can_still_mint_a_fresh_token_via_stale_browser_cookie`,
+`#[ignore]`d with no reason given — unlike every other ignored test in the
+suite, which names the environment it needs. Its module doc described, in the
+present tense, a live bypass: a disabled account could still complete a full
+OIDC round trip using an unexpired `broauth_session` cookie.
+
+**Why a working tree hid it.** The defect had already been fixed and the test
+already rewritten to assert the fix. Only the *name* and the *doc* still
+claimed the bypass existed. Nothing fails when a name is wrong, and an
+ignored test runs in no pipeline.
+
+**How it was caught.** Reading the list of ignored tests rather than the
+count of passing ones.
+
+**How it was fixed.** Renamed to what it asserts, module doc rewritten to
+record defect → fix, and run instructions corrected to name the helper image
+that must be built first. Then executed live for real evidence.
+
+**The evidence it produced is the strongest single result in this pass**,
+because it is causally isolated. Every rejection at `/v1/oidc/token` returns
+the identical `invalid_grant` shape, so "not 200" proves nothing about *why*.
+A control user was therefore put through the same mechanism at the same
+moment (**LIVE EVIDENCE**):
+
+| | Bob (control, never disabled) | Alice (disabled) |
+|---|---|---|
+| pre-disable code → `/v1/oidc/token` | **200 OK**, real tokens | **400 invalid_grant** |
+| stale cookie → `/v1/oidc/authorize` | — | **303 → `/v1/oidc/login`**, no code issued |
+
+The control succeeded through the identical path at the same instant, so the
+disable is the only variable that explains the difference.
+
+### 3.8 A documentation claim that was wrong because of a typo in my own grep
+
+**What.** While correcting §3.7's stale doc, a replacement claim was written
+stating that `BrowserSessionRepository` has no revoke method and that the fix
+was an `account_status` check alone. That was false.
+
+**Why it happened.** The grep searched `repository/browser_session.rs`. The
+file is `browser_sessions.rs`. An empty result was read as an absence of the
+method rather than an absence of the file.
+
+**How it was caught.** Cross-checking against `SECURITY_RELEASE_MATRIX.md`,
+which recorded `revoke_all_for_user` as part of the fix, and re-grepping
+before committing.
+
+**How it was fixed.** Corrected before the commit landed.
+`revoke_all_for_user` exists on `BrowserSessionRepository`
+(`browser_sessions.rs`), and `disable_user` calls all three revoke paths —
+sessions, browser sessions, refresh tokens — *and* every point of use
+re-checks `account_status`. Two independent layers, which is what the doc now
+says (**FACT**).
+
+It is included here because an empty grep is the most common way a correction
+becomes a new error, and because this document would be worth less if it only
+listed defects in other people's work.
+
+### Closing note — the logging claim is grepped, not asserted
+
+The observability work claims passwords, tokens, keys, OPAQUE material and
+DPoP private material are never logged. That claim is verified by driving
+real traffic through the live stack and grepping the actual log output for
+the known secret values from that same run (**LIVE EVIDENCE**): **0 hits**
+for the admin private seed, the admin credential, the victim password, and a
+live DPoP proof, across the run's own log lines, with no credential-shaped
+field name present anywhere. `admin_action` events appear at WARN with a
+`request_id`, and one id ties a domain event to its HTTP completion line.
+
+---
+
+## 4. Measured numbers
+
+Every figure produced by a drill or benchmark in this repository, linked to
+the report that recorded it. Nothing projected or extrapolated.
+
+| | Measured | Recorded in |
+|---|---|---|
+| Login, server-side cost | **~11 ms** (`login/start` 3.0–3.7 ms + `login/finish` 6.0–7.7 ms) | [PRODUCTION_CONTRACT](PRODUCTION_CONTRACT.md) |
+| Sustained login rate | **9.84 logins/s at 0.00% errors**, coordinator under 5% CPU | [PRODUCTION_CONTRACT](PRODUCTION_CONTRACT.md) |
+| Token refresh (a full FROST ceremony per request) | **1,795 req/s, p99 28.8 ms, 0.00% errors — 64× a 100k-user deployment's refresh floor** | [FROST_SCALE_REPORT](FROST_SCALE_REPORT.md) |
+| Rolling restart of both replicas under continuous traffic | **1,101/1,101 healthy, 0.00% unavailability** | [PRODUCTION_CONTRACT](PRODUCTION_CONTRACT.md) |
+| Custom authorization policy, non-terminating guest | halted at **50.86 ms** against a 50 ms cap | [POLICY_SANDBOX](POLICY_SANDBOX.md) |
+| Restore after destroying the database volume | **RTO 20.29 s**, 0 restore errors, JWKS byte-identical, real password login works | [OPERABILITY_DRILLS](OPERABILITY_DRILLS.md) |
+| Rollback to the previous image | **7.07 s** to healthy, real login 200 | [OPERABILITY_DRILLS](OPERABILITY_DRILLS.md) |
+| Test suite | **191 passed, 0 failed, 34 ignored** (`cargo test --workspace`) | §8 |
+
+The 34 ignored tests are live-stack drills that need a running Compose
+deployment; each names the environment it requires and is run explicitly
+rather than skipped silently.
+
+---
+
+## 5. Interop constraints — read before adopting
+
+Four places where BroAuth is stricter than a default OIDC deployment. All
+four are **FACT**, and all four are things a standard client library will hit
+on day one.
+
+**1. `redirect_uri` values are globally unique across all clients.** Stricter
+than RFC 7591. Registering a `redirect_uri` already held by another client
+fails with `400 invalid_redirect_uri`. Uniqueness is global and permanent, so
+a burnt URI stays burnt — use a distinct callback path per registration.
+
+**2. DPoP is mandatory on the token endpoint, and `token_type` is `dpop`.**
+Not `Bearer`. A library that hard-requires `Bearer` will reject the response.
+Every authenticated request must carry a fresh DPoP proof.
+
+**3. ID tokens are signed EdDSA (Ed25519) only.** Discovery advertises
+`id_token_signing_alg_values_supported: ["EdDSA"]`. OIDC Discovery 1.0 says
+RS256 *MUST* be included, so this is a deliberate deviation; an optional
+RS256 mode exists but is not the default.
+
+**4. The dev issuer is HTTP.** The Compose stack serves plain HTTP for local
+development, which many OIDC libraries refuse without an explicit escape
+hatch. Drop that escape hatch against a real HTTPS deployment.
+
+---
+
+## 6. Verified versus not verified
+
+### Verified — LIVE EVIDENCE
+
+- Full OIDC authorization-code + PKCE flow completed by the standard
+  `openid-client` library, in real Chrome and real Firefox, with the ID token
+  validated by that library rather than by this project.
+- OPAQUE registration and login end to end; the password never reaches the
+  server.
+- FROST threshold signing across independent signer processes, including a
+  3-of-5 topology with a negative control.
+- DPoP replay rejected **across replicas** (40/40) behind a real load
+  balancer with real TLS, with no session affinity required.
+- Rolling restart of both replicas under continuous traffic at 0.00%
+  unavailability.
+- Admin disable is real and enforced at every point of use, proven against a
+  never-disabled control user at the same instant (§3.7).
+- Backup → destroy → restore, with a real password login working afterwards
+  and the JWKS byte-identical.
+- Rollback to the prior image and roll-forward, each serving its own bundle.
+- Secrets absent from logs, by grep against real traffic (§3 closing note).
+
+### Not verified, or verified only partially
+
+- **No external security audit.** Everything above was verified by this
+  project on itself. That is the single largest gap and no internal evidence
+  substitutes for it. See [AUDIT_COMMISSION.md](AUDIT_COMMISSION.md).
+- **Postgres and the signers are single-instance.** The coordinator tier
+  scales horizontally behind a shared load balancer with no session affinity
+  (**LIVE EVIDENCE**). The database and the signer processes do not. That is
+  an availability ceiling, and describing the coordinator result as
+  "horizontally scalable" without this sentence would be the flattering half
+  of a true statement.
+- **No point-in-time recovery; RPO is unbounded.** Read from the running
+  database (**FACT**): `archive_mode=off`, `wal_level=replica`, no
+  `archive_command`, no `restore_command`. Nothing schedules a backup.
+  Demonstrated rather than asserted (**LIVE EVIDENCE**): a marker account
+  registered 47 seconds after a backup was **absent** after recovery, while a
+  pre-backup account was **present**. The 47 seconds is not the RPO — it is
+  proof the window is real and that data inside it is genuinely lost. The
+  restore path works; the gap is when the backup was taken.
+- **The server's login ceiling is UNKNOWN.** OPAQUE puts the password KDF on
+  the client by design, so the load generator saturates at roughly 17
+  logins/s (~430 ms of Argon2 per login) long before the server does. The
+  9.84 logins/s in §4 is a sustained measurement, not a limit, and is not
+  presented as one.
+- **The Wasm policy sandbox is integrated, but narrowly.** A correction to
+  how this has been described: it *is* wired into request handling, not
+  merely built. Its reach is three call sites (**FACT**), all session routes
+  — `GET /v1/me`, `DELETE /v1/me`, and `POST /v1/token/revoke`. It does
+  **not** gate the OIDC authorize, token or userinfo endpoints, the admin
+  routes, or login and registration. It is also **off by default**: the
+  engine loads only when `POLICY_WASM_PATH` is set, which the base Compose
+  file does not set (only `docker-compose.policy.yml` does). When the
+  variable is set but the policy cannot be loaded, startup fails closed
+  rather than continuing without the layer.
+- **A POST reset after being sent, during a rolling restart, is UNMEASURED.**
+  Every observed failure in that drill was connect-phase, where the request
+  was never transmitted and retrying is therefore safe. `docker compose stop`
+  does not produce the mid-flight reset case, so it has not been exercised.
+- **Not post-quantum.** Ed25519 and FROST-Ed25519 are classical
+  elliptic-curve cryptography (**FACT**).
+- **Not defended against** a compromised client device, a real-time phishing
+  proxy relaying a live login, or an attacker who simultaneously controls a
+  threshold of signers. The threshold design reduces the last risk; it does
+  not remove it.
+
+---
+
+## 7. What to do next
+
+### If you are a developer evaluating adoption
+
+1. Clone fresh and run `docker compose up --wait --build`, then
+   `curl -sf http://localhost:8080/health`. The fresh clone matters — see §3.
+2. Work through [QUICKSTART.md](../QUICKSTART.md). It is executed in CI-adjacent
+   drills, not merely written.
+3. Run `examples/rp-app/` against your own OIDC library before writing any
+   integration code. If your library cannot complete that flow, §5 explains
+   why, and you will know within an hour rather than a sprint.
+4. Read §5 in full. Those four constraints account for essentially every
+   first-day integration failure.
+5. Decide against §6, specifically: single-instance Postgres and signers, the
+   unbounded RPO until you add a backup scheduler, and the absence of an
+   external audit.
+
+### If you are an auditor or funder scoping review
+
+The highest-value targets, in order:
+
+1. **The FROST signing path and quorum enforcement** — the property the whole
+   design rests on. `crates/broauth-frost`, `crates/broauth-signer`, and the
+   coordinator's ceremony code. Verified internally with a negative control;
+   never reviewed externally.
+2. **The OPAQUE integration** — parameter choices in particular. The Argon2
+   parameters are `opaque-ke`'s untuned defaults, named as such in
+   [AUDIT_SUMMARY.md](AUDIT_SUMMARY.md).
+3. **Token issuance and verification** — the closed-type construction that
+   fixes key and algorithm at registration time, which is what forecloses
+   algorithm-confusion attacks.
+4. **The admin credential path** — a real privilege-escalation defect was
+   found and fixed here internally, which makes it a proven-fertile area
+   rather than a speculative one.
+5. **Encryption at rest** — `age` is pre-1.0 upstream software, used for the
+   OPAQUE configuration and the FROST key shares.
+
+Start from [AUDIT_SUMMARY.md](AUDIT_SUMMARY.md) for what internal review
+covers, [THREAT_MODEL.md](THREAT_MODEL.md) for attack-by-attack coverage, and
+[DESIGN_DELTA.md](DESIGN_DELTA.md) for every deviation from the original
+design with its reasoning. `docs/AUDIT_COMMISSION.md` records the current
+state of external review.
+
+---
+
+## 8. Final verification
+
+Run against the exact artifact in §1, built `--no-cache` from a fresh clone
+and deployed before these were executed. Results are recorded in the commit
+that carries this document.

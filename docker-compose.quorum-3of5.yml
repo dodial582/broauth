@@ -1,0 +1,101 @@
+# 3-of-5 FROST quorum topology.
+#
+#   docker compose -p broauth-quorum -f docker-compose.yml \
+#     -f docker-compose.quorum-3of5.yml up -d --wait
+#
+# Purpose: prove the threshold is genuinely t-of-n, not a hardcoded shape,
+# by running 5 signers, hard-killing 2, and still issuing a signed ID token.
+#
+# NOTE ON THE PREMISE: the base stack is already 2-of-3, not 3-of-3, and
+# `credential::frost_sign_ceremony` already collects commitments until
+# `min_signers` respond and skips failures. No Rust change is required for
+# t-of-n; only `min_signers`, the signer count, and each signer's
+# SIGNER_MAX_SIGNERS/SIGNER_MIN_SIGNERS differ. This file is therefore a
+# TOPOLOGY + PROOF artifact, not a refactor.
+#
+# Run under its own project name (-p broauth-quorum) so it never touches the
+# base deployment's DKG state, which is unrecoverable if destroyed.
+services:
+  signer1:
+    environment:
+      SIGNER_MAX_SIGNERS: "5"
+      SIGNER_MIN_SIGNERS: "3"
+  signer2:
+    environment:
+      SIGNER_MAX_SIGNERS: "5"
+      SIGNER_MIN_SIGNERS: "3"
+  signer3:
+    environment:
+      SIGNER_MAX_SIGNERS: "5"
+      SIGNER_MIN_SIGNERS: "3"
+
+  signer4:
+    build:
+      context: .
+      dockerfile: docker/broauth-signer.Dockerfile
+    environment:
+      SIGNER_IDENTIFIER: "4"
+      SIGNER_MAX_SIGNERS: "5"
+      SIGNER_MIN_SIGNERS: "3"
+      SIGNER_BEARER_TOKEN: "f0dd015219e39ae0732415a8a490bd17d29f7d1311a296fddb6bb214db5e1fb5"
+      SIGNER_SECRETS_DIR: /data
+      SIGNER_BIND_ADDR: 0.0.0.0:9100
+      BROAUTH_AGE_IDENTITY: "AGE-SECRET-KEY-1KHMR507VVHR34T9F2QU5RYMML52LAKZL542TXDAXLEHAVQED3CXSL3TUK9"
+    volumes:
+      - signer4-data:/data
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "9100"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  signer5:
+    build:
+      context: .
+      dockerfile: docker/broauth-signer.Dockerfile
+    environment:
+      SIGNER_IDENTIFIER: "5"
+      SIGNER_MAX_SIGNERS: "5"
+      SIGNER_MIN_SIGNERS: "3"
+      SIGNER_BEARER_TOKEN: "62689ec2c8f1d1c99581f2eb0082a712e931ac8e9dc3fc6db09fd4397ec2e9a2"
+      SIGNER_SECRETS_DIR: /data
+      SIGNER_BIND_ADDR: 0.0.0.0:9100
+      BROAUTH_AGE_IDENTITY: "AGE-SECRET-KEY-1R7YK96ZZNNZ83UXCZEPSFLWRKS66KRQY6GKACMLJ9RTX7RVYFEASL35V09"
+    volumes:
+      - signer5-data:/data
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "9100"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  broauth-server:
+    # Remapped so this proof stack can run alongside another deployment
+    # without fighting over the host port.
+    ports: !override
+      - "8090:8080"
+    environment:
+      ISSUER_URL: http://localhost:8090
+
+  dkg-setup:
+    environment:
+      SIGNERS_CONFIG_JSON: |
+        {
+          "min_signers": 3,
+          "signers": [
+            {"identifier": "0100000000000000000000000000000000000000000000000000000000000000", "base_url": "http://signer1:9100", "bearer_token": "4a543c6920fe438d35fe28540dafac8d8424ea75a40f89bfd882ac1273d7a700"},
+            {"identifier": "0200000000000000000000000000000000000000000000000000000000000000", "base_url": "http://signer2:9100", "bearer_token": "115c4beac74ce54138e0a8998fda12c7d84f4d42c12457c4e3f2333ed0193370"},
+            {"identifier": "0300000000000000000000000000000000000000000000000000000000000000", "base_url": "http://signer3:9100", "bearer_token": "7d15e7334bc9cf912c828f46b787c10bafa45b858e7953c628a0bc790605f859"},
+            {"identifier": "0400000000000000000000000000000000000000000000000000000000000000", "base_url": "http://signer4:9100", "bearer_token": "f0dd015219e39ae0732415a8a490bd17d29f7d1311a296fddb6bb214db5e1fb5"},
+            {"identifier": "0500000000000000000000000000000000000000000000000000000000000000", "base_url": "http://signer5:9100", "bearer_token": "62689ec2c8f1d1c99581f2eb0082a712e931ac8e9dc3fc6db09fd4397ec2e9a2"}
+          ]
+        }
+    depends_on:
+      signer4:
+        condition: service_healthy
+      signer5:
+        condition: service_healthy
+
+volumes:
+  signer4-data:
+  signer5-data:

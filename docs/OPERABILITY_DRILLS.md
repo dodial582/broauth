@@ -181,3 +181,52 @@ under the new key on their next refresh. Environment was restored to
 | Multi-host signer failure | signers on separate hosts/AZs; all three run on one docker bridge |
 | Real secrets manager (KMS/Vault) | key material here is a docker volume plus an env var; a KMS-backed key flow is untested |
 | Offsite/scheduled backup retention | a scheduler and offsite target |
+
+---
+
+## Drill 5 — t-of-n FROST quorum (3-of-5) — **PASS**
+
+**Premise correction first.** This drill was requested on the basis that BroAuth
+does "3-of-3 threshold signing, too brittle for Kubernetes". That is not what
+the code does. The shipped stack is already **2-of-3**
+(`signers.json: min_signers = 2`), `SIGNER_MIN_SIGNERS` is an environment
+variable, and `credential::frost_sign_ceremony` already collects commitments
+until `min_signers` respond, **skipping unreachable signers**, failing only
+below threshold. **No Rust change was required for t-of-n.** What was missing
+was not the capability but the evidence that it generalises beyond 3 nodes.
+
+`docker-compose.quorum-3of5.yml` (new) supplies that topology: 5 signers, each
+with its own age identity, bearer token and DKG key share, `min_signers = 3`.
+Run under its own project name so it cannot touch the base deployment's DKG
+state.
+
+| Step | Signers alive | Result |
+|---|---|---|
+| Baseline | 5 / 5 | **token issued**, id_token verified against live JWKS |
+| **Hard-kill signer4 + signer5** (`docker kill`, SIGKILL) | 3 / 5 | **token issued**, verified — quorum holds at exactly the threshold |
+| **Hard-kill signer3** (negative control) | 2 / 5 | **fails closed**, HTTP 500, no token |
+| Restore all | 5 / 5 | **token issued**, verified — full recovery |
+
+Every row is a **complete, fresh ceremony**: real OPAQUE registration, real
+login, authorize + PKCE, `authorization_code` exchange, and Ed25519
+verification of the resulting `id_token` against the live JWKS. Not a health
+probe.
+
+The negative control is what makes the third row meaningful. Without it,
+"signing worked with 3 of 5" would be equally consistent with a threshold that
+is not enforced at all. Below quorum the coordinator logs, precisely:
+
+```
+FROST signing ceremony failed: internal error:
+only 2 of 3 required signers reachable for round1 (3 unreachable)
+```
+
+The client receives a generic `internal_error` — deliberately, since the
+number and identity of reachable signers is not a client's business — while the
+operator gets the actionable detail in the log. That split is correct and was
+verified, not assumed.
+
+**Not claimed**: all five signers ran on one host over the docker bridge.
+This proves the *threshold logic* is t-of-n; it does not prove multi-host or
+multi-AZ signer distribution, which remains an explicit scope decision
+(§3 of `PRODUCTION_CONTRACT.md`).

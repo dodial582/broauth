@@ -23,6 +23,17 @@ curl -sf http://localhost:8080/health
 
 Then open `http://localhost:8080/v1/oidc/login` in a browser, register an account, and log in — this exercises the real OPAQUE protocol end to end, not a mock. See `docs/DEPLOYMENT.md` before running this anywhere real users will reach it; the Docker Compose stack above uses local-dev-only secrets that must be rotated first.
 
+## Integrating an app
+
+There is a runnable relying party in `examples/rp-app/`, built on the standard
+`openid-client` library and verified end to end in real Chrome and Firefox.
+Its README documents the four constraints a standard OIDC client must know
+about BroAuth — global `redirect_uri` uniqueness, mandatory DPoP with
+`token_type: dpop`, EdDSA-only ID tokens, and the dev-issuer HTTP caveat.
+
+For first-party apps, `sdk/broauth-client` wraps OPAQUE and DPoP behind a
+plain `fetch`. Start with `QUICKSTART.md`.
+
 ## What it is NOT
 
 Said plainly, not oversold:

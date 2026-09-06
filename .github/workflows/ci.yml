@@ -135,24 +135,34 @@ jobs:
           cargo +nightly fuzz run frost_wire_formats -- -max_total_time=60
 
   wasm:
-    name: broauth-web (wasm32 clippy + real build + headless-Chrome tests)
+    name: broauth-web (wasm32 clippy + committed-bundle drift check + headless-Chrome tests)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      # Pinned to match docker/broauth-server.Dockerfile's rust:1.98-bookworm.
+      # This runner's toolchain does NOT decide the bundle's bytes - the drift
+      # check builds inside that container - but keeping clippy on the same
+      # compiler the image ships avoids lint drift between the two.
+      - uses: dtolnay/rust-toolchain@1.98.0
         with:
           components: clippy
           targets: wasm32-unknown-unknown
       - name: cargo clippy (wasm32, warnings as errors)
         run: cargo clippy -p broauth-web -p broauth-token --target wasm32-unknown-unknown --all-targets -- -D warnings
-      - name: build the real wasm-bindgen artifact (docs/DESIGN_DELTA.md item 46)
-        run: ./scripts/build-wasm.sh
-      - name: verify the expected bindgen output actually exists
-        run: |
-          test -f crates/broauth-web/static/pkg/broauth_web.js
-          test -f crates/broauth-web/static/pkg/broauth_web_bg.wasm
-      - name: install wasm-pack
-        run: cargo install wasm-pack --locked
+      # The committed bundle is loaded at runtime by the login page AND the
+      # admin console, and a copy of it ships inside the @broauth/client npm
+      # package. Both have silently drifted from source before: once the
+      # canonical copy was gitignored (a fresh clone's login page 404'd on
+      # its own JavaScript), once the vendored copy went stale and lacked
+      # `DpopKey.fromSeed`, which turned an admin-console security probe into
+      # a false pass. Neither was caught by a test - only by someone reaching
+      # for a missing export. This step is what makes that drift loud.
+      # Builds inside rust:1.98-bookworm and compares byte-for-byte, so the
+      # result does not depend on this runner. Verified by falsification, not
+      # assumed: a flipped byte, a deleted bundle and a source change that
+      # leaves both copies stale each exit 1; a clean tree exits 0.
+      - name: wasm bundle matches a fresh build (both committed copies)
+        run: ./scripts/build-wasm.sh --check
       - name: broauth-web wasm-bindgen-test (real headless Chrome, docs/AUDIT_NOTES.md's closed "zero automated tests" gap)
         working-directory: crates/broauth-web
         # ubuntu-latest ships Chrome preinstalled (actions/runner-images); wasm-pack

@@ -128,12 +128,21 @@ def db_status(email):
     return out.stdout.strip()
 
 
+# The status a GENUINE admin must get from each endpoint, using a UUID that
+# names nothing. Pinned exactly, not as "anything but a refusal", so the
+# control cannot be satisfied by an unrelated error.
+#
+# revoke_credential is 202 where the user endpoints are 404, and that is
+# deliberate: there is no registry of issued admin credentials to 404
+# against (the only admin table is the `admin_credential_revocations`
+# denylist), and recording a revocation must never fail. See the rationale
+# on `routes::admin::revoke_credential`.
 ADMIN_ENDPOINTS = [
-    ("GET", "/v1/admin/users", "list_users"),
-    ("GET", "/v1/admin/audit-log", "audit_log"),
-    ("POST", "/v1/admin/users/{id}/disable", "disable"),
-    ("POST", "/v1/admin/users/{id}/enable", "enable"),
-    ("POST", "/v1/admin/credentials/{id}/revoke", "revoke_credential"),
+    ("GET", "/v1/admin/users", "list_users", 200),
+    ("GET", "/v1/admin/audit-log", "audit_log", 200),
+    ("POST", "/v1/admin/users/{id}/disable", "disable", 404),
+    ("POST", "/v1/admin/users/{id}/enable", "enable", 404),
+    ("POST", "/v1/admin/credentials/{id}/revoke", "revoke_credential", 202),
 ]
 
 
@@ -161,7 +170,7 @@ def probe_admin_endpoints(headers, label, seed=None):
     that exact method+path, so the request reaches the credential check.
     """
     out = {}
-    for method, tmpl, name in ADMIN_ENDPOINTS:
+    for method, tmpl, name, _expected in ADMIN_ENDPOINTS:
         path = tmpl.replace("{id}", "00000000-0000-4000-8000-000000000000")
         h = dict(headers)
         # ADMIN_RATE_LIMIT is 20/60s per IP and this drill spends most of that
@@ -282,11 +291,13 @@ def main():
         and results["victim_login_after_disable"] != "ok"
         and results["db_status_after_enable"] == "active"
         and results["victim_login_after_enable"] == "ok"
-        # control: the genuine credential is ACCEPTED and reaches the handler
-        # (200/202 = done, 404 = handler ran and the target UUID is absent).
-        # Anything else - 401, 403, 429 - means the probe path never tested
-        # authority, so the refusals below would prove nothing.
-        and all(v in (200, 202, 404) for v in results["real_credential_control"].values())
+        # control: the genuine credential is accepted and each endpoint
+        # returns its exact documented status. Anything else - 401, 403, 429 -
+        # means the probe path never tested authority, so the refusals below
+        # would prove nothing.
+        and results["real_credential_control"] == {
+            name: expected for _m, _t, name, expected in ADMIN_ENDPOINTS
+        }
         and all(v in (401, 403) for v in results["no_credential"].values())
         and all(v in (401, 403) for v in results["forged_credential_with_valid_proof"].values())
         and len(results["no_credential"]) == 5

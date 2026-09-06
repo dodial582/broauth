@@ -5,6 +5,12 @@
 target/
 docs/
 scripts/
+# ...except the wasm build, which broauth-server.Dockerfile runs to produce
+# the login page's bundle in-image. Sharing the one script keeps the image,
+# CI and a developer's machine on a single build path - a second, inlined
+# copy of these commands would be exactly the drift this script exists to
+# prevent.
+!scripts/build-wasm.sh
 secrets/
 .signer1/
 .signer2/

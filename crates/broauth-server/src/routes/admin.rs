@@ -204,6 +204,27 @@ pub async fn list_audit_log(
 /// needed extending for) records who revoked whom, matching the exact
 /// audit-trail pattern every other revocation in this codebase already
 /// writes.
+///
+/// # Why this returns 202 for an unknown `admin_id` where `disable_user`
+/// # returns 404
+///
+/// Not an inconsistency to fix - a 404 here is unimplementable. There is
+/// no registry of issued admin credentials to look one up in: the only
+/// admin table in the schema is `admin_credential_revocations`, a
+/// denylist. An admin credential is a self-contained FROST-signed object
+/// held by whoever it was issued to, and `AdminSession` establishes
+/// validity by verifying that signature, not by a database lookup. The
+/// server therefore cannot distinguish "no such admin_id" from "an
+/// admin_id whose credential exists in someone's hands but has never
+/// been seen here" - and those are the same case that matters.
+///
+/// `disable_user` can 404 because `users` is a real registry of real
+/// rows. This endpoint writes a denylist entry, and doing so must never
+/// fail: an operator revoking a leaked credential needs the deny entry
+/// recorded even for an id this server has never observed, including one
+/// whose first use is still ahead of it. Refusing that write to satisfy
+/// a symmetry with `disable_user` would trade a real safety property for
+/// a cosmetic one.
 pub async fn revoke_credential(
     State(state): State<AppState>,
     admin: AdminSession,

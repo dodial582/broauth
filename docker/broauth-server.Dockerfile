@@ -13,6 +13,24 @@
 # was actually verified against locally - substitute the closest available
 # `rust:1.9x-bookworm` >=1.94 if this exact tag isn't mirrored in your
 # registry.
+# The browser login page and the admin console both load a wasm-bindgen
+# bundle. This stage BUILDS it rather than trusting the copy committed to
+# the repo: an image whose front end comes from a checked-in binary is an
+# image that ships whatever that binary last happened to be. The committed
+# copy still exists for native `cargo run` and is kept honest separately by
+# `./scripts/build-wasm.sh --check` in CI.
+FROM rust:1.98-bookworm AS wasm-builder
+WORKDIR /build
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY scripts/build-wasm.sh ./scripts/build-wasm.sh
+RUN rustup target add wasm32-unknown-unknown \
+ && cargo install wasm-pack --version 0.15.0 --locked
+# Tells the script it is already in the pinned environment, so it builds
+# natively here instead of recursing into another docker build.
+ENV BROAUTH_WASM_IN_CONTAINER=1
+RUN ./scripts/build-wasm.sh
+
 FROM rust:1.98-bookworm AS builder
 WORKDIR /build
 
@@ -80,6 +98,10 @@ COPY --from=builder /build/target/release/broauth-server /usr/local/bin/broauth-
 # `cargo test` leave it unset and keep using the default, since the
 # sibling crate directory genuinely exists there.
 COPY crates/broauth-web/static /build/crates/broauth-web/static
+# Overwrite the committed bundle with the one just built from source. This
+# COPY is what makes the image independent of the checked-in artifact.
+COPY --from=wasm-builder /build/crates/broauth-web/static/pkg \
+     /build/crates/broauth-web/static/pkg
 ENV LOGIN_PAGE_DIR=/build/crates/broauth-web/static
 RUN chown -R broauth:broauth /build
 

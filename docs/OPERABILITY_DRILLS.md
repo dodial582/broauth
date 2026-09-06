@@ -38,6 +38,67 @@ verify old ones has silently invalidated every token already in the field.
 
 ---
 
+## Re-run 2026-09-07 — current artifact — **PASS**
+
+The drills below were measured on 2026-09-04 against `870eecc`. Historical
+evidence is not current-artifact evidence, so drills 1 and 3 were executed
+again, from scratch, against the artifact built from `89d58ed`
+(`broauth-broauth-server`, `sha256:9a9d7806b58079f8…`). These are the
+numbers that describe what is deployed now.
+
+### Backup and restore (data)
+
+| Step | Measurement |
+|---|---|
+| `pg_dump --format=custom` of the live DB | **105,156,649 bytes**, 20 tables, **5.15 s**, 0 stderr |
+| Backup proved restorable **before** anything was destroyed | restored into a scratch DB: 7,356 users, **0 errors** |
+| Destroy | `broauth_pgdata` removed outright (key volumes deliberately untouched — this is a database disaster, not a key disaster) |
+| Restore → whole stack healthy | **RTO 20.29 s** — postgres up 3.74 s, `pg_restore` 3.80 s, stack healthy 12.75 s |
+| Restore errors | **0** |
+| Rows back | users **7,356 / 7,356**, sessions **1,087,998**, 20 tables |
+| Real OPAQUE login, account created before the backup | **200**, `/v1/me` **200**, email matches |
+| Negative control, same account, wrong password | refused |
+| JWKS | **byte-identical**, `e31592bfab53f87b9c80ab4bef544618…`, `kid=2` |
+
+The restore is verified before the destroy on purpose. A drill that destroys
+first and discovers the dump is unusable second is not a drill, it is an
+outage.
+
+### RPO — measured, and it is a real gap
+
+Read from the running database, not from documentation: `archive_mode=off`,
+`archive_command` disabled, `restore_command` empty, `wal_level=replica`.
+**Point-in-time recovery is impossible**, and no scheduled backup exists in
+this repository.
+
+This was measured rather than asserted. A marker account was registered
+**47 seconds after** the backup completed (backup 01:48:15, marker 01:49:02),
+then the volume was destroyed and restored. After recovery:
+
+* the survivor account, created **before** the backup — **present**
+* the marker account, created **after** the backup — **absent**
+
+So the RPO is exactly "everything since the last dump someone happened to
+run by hand", and with no scheduler that is unbounded in practice. The 47
+seconds is not the RPO; it is a demonstration that the window is real and
+that data inside it is genuinely gone.
+
+### Rollback and roll-forward
+
+| Step | Measurement |
+|---|---|
+| Roll back to the prior release image (`bc7bfb3`, `sha256:250fbe9180e666cc…`) | **7.07 s** to healthy |
+| Prior image serves | health **200**, admin console **200**, and its **own** bundle `9747aa27efd76a6b` — not the newer committed one |
+| Real OPAQUE login on the rolled-back image | **200** |
+| Roll forward to `89d58ed` | **7.09 s** to healthy; serves `11aef6f2967f962d`, byte-identical to the committed bundle |
+| Real OPAQUE login after roll-forward | **200** |
+
+Each image serving its own bundle is the point: the wasm is built into the
+image, so a rollback rolls the front end back with it rather than leaving a
+newer bundle in front of older server code.
+
+---
+
 ## Drill 1 — Backup and restore (data) — **PASS**
 
 Destroyed the Postgres volume outright and restored from a dump.

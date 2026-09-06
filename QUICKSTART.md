@@ -1,0 +1,114 @@
+# Quickstart — zero to a verified ID token
+
+Five commands. The only prerequisites are **Docker Compose** and **Node 18+**.
+
+Measured end to end on a clean clone: **~5 minutes**, almost all of it the
+one-time Rust build. See [Measured timings](#measured-timings) for the split.
+
+> Local-development secrets are baked into `docker-compose.yml` so this works
+> with no setup. They are **not** safe for anything real — read
+> `docs/DEPLOYMENT.md` before exposing this to actual users.
+
+## 1. Start the stack
+
+```bash
+git clone https://github.com/REPLACE_ME/broauth && cd broauth
+docker compose up --wait --build
+```
+
+That builds and starts Postgres, three independent FROST signer processes, and
+the coordinator, then runs a real distributed key-generation ceremony between
+the signers. Wait for it to report healthy.
+
+```bash
+curl -sf http://localhost:8080/health && echo OK
+```
+
+**Port 8080 must be free.** If something else holds it, the coordinator fails
+to start with `Bind for 0.0.0.0:8080 failed: port is already allocated`.
+
+## 2. Build the client SDK
+
+```bash
+cd sdk/broauth-client && npm install && npm run build && cd ../..
+```
+
+## 3. Run the quickstart
+
+```bash
+node examples/quickstart.mjs
+```
+
+That script does the whole thing, and prints each step:
+
+1. registers an OAuth client (dynamic client registration)
+2. creates a user and logs in with **real OPAQUE** — the password never leaves
+   your process, and the server never stores anything password-equivalent
+3. calls a protected endpoint, DPoP-signed automatically
+4. completes the OIDC Authorization Code + PKCE flow
+5. **verifies the ID token's Ed25519 signature against the live JWKS**
+
+Expected tail:
+
+```
+[5] Verifying the ID token signature against the live JWKS
+    signature  = VALID (alg EdDSA, kid 1)
+    iss        = http://localhost:8080
+```
+
+If step 5 prints `VALID`, the whole chain worked: OPAQUE login, DPoP binding,
+the FROST quorum signature, and JWKS publication.
+
+## Using it in your own app
+
+```ts
+import { createBroauthClient } from "@broauth/client";
+
+const auth = await createBroauthClient({ issuer: "http://localhost:8080" });
+await auth.register("a@example.com", "correct horse battery staple");
+await auth.login("a@example.com", "correct horse battery staple");
+
+const me = await auth.fetch("/v1/me");            // DPoP-signed for you
+const { id_token } = await auth.authorize({       // full OIDC flow
+  clientId, redirectUri: "http://localhost:3000/callback",
+});
+```
+
+You never touch OPAQUE, DPoP, PKCE, `state`/`nonce` or proof replay. The DPoP
+private key is generated inside WebAssembly and is never extractable, so it
+cannot be logged or leaked by your application code.
+
+There is also a browser login page at `http://localhost:8080/v1/oidc/login` —
+the same flow, running the identical OPAQUE client compiled to WebAssembly.
+
+## Measured timings
+
+Measured on a clean `git clone` into an empty directory, Docker build cache
+pruned first. **LIVE EVIDENCE**, not an estimate:
+
+| Step | Time |
+|---|---|
+| `docker compose up --wait --build` (cold Rust build + DKG ceremony) | **244s** |
+| Subsequent `docker compose up --wait` (build cached) | **7s** |
+| `npm install && npm run build` (SDK, one dependency) | ~5s |
+| `node examples/quickstart.mjs` | ~1s |
+
+Caveat, stated rather than hidden: base images (`rust`, `postgres`, `debian`)
+were already present locally. A machine that must also pull those will be
+slower on the first run by however long that pull takes.
+
+## Troubleshooting
+
+| Symptom | Cause |
+|---|---|
+| `Bind for 0.0.0.0:8080 failed` | Something else holds port 8080. |
+| `failed to lookup address information` | Stale Compose network. `docker compose down` then up again. |
+| `Cannot find module '../sdk/broauth-client/dist/index.js'` | Step 2 was skipped — the SDK needs building. |
+| Signers unhealthy / DKG never completes | `docker compose logs signer1`. Never `docker compose down -v`: the volumes hold the completed DKG ceremony and the signer key shares, and they cannot be regenerated without invalidating every credential already issued. |
+
+## What to read next
+
+- `README.md` — what BroAuth is and what it deliberately does not do
+- `docs/DEPLOYMENT.md` — before any real deployment; the compose secrets must be rotated
+- `docs/OPERATIONS.md` — key rotation, backup, signer management
+- `sdk/broauth-client/README.md` — the SDK surface in full

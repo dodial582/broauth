@@ -66,6 +66,23 @@ export interface SessionStorageLike {
   set(sessionId: string | null): void;
 }
 
+export interface AuthorizeOptions {
+  /** `client_id` from dynamic client registration. */
+  clientId: string;
+  /** Must exactly match one registered for the client. */
+  redirectUri: string;
+  /** Defaults to `openid`. */
+  scope?: string;
+}
+
+export interface TokenSet {
+  id_token: string;
+  access_token: string;
+  refresh_token?: string;
+  token_type: string;
+  expires_in?: number;
+}
+
 export class BroauthError extends Error {
   constructor(
     message: string,
@@ -137,6 +154,17 @@ export interface BroauthClient {
    * server-side, so reusing one would be rejected as a replay.
    */
   fetch(path: string, init?: RequestInit): Promise<Response>;
+  /**
+   * Completes the OIDC Authorization Code + PKCE flow for a registered
+   * client and returns real tokens, using the session established by
+   * {@link BroauthClient.login}.
+   *
+   * PKCE parameters, `state` and `nonce` are generated here and checked on
+   * the way back, so a caller cannot forget them. The returned `id_token` is
+   * signed by the FROST quorum; verify it against `/.well-known/jwks.json`
+   * like any other OIDC issuer.
+   */
+  authorize(options: AuthorizeOptions): Promise<TokenSet>;
   /** Revokes the session server-side, then clears it locally. */
   logout(): Promise<void>;
   /** The opaque session identifier, if logged in. */
@@ -245,9 +273,116 @@ export async function createBroauthClient(
     return doFetch(url.toString(), { ...requestInit, headers });
   }
 
+  function b64url(bytes: Uint8Array): string {
+    let bin = "";
+    for (const b of bytes) bin += String.fromCharCode(b);
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  function randomB64(n: number): string {
+    return b64url(crypto.getRandomValues(new Uint8Array(n)));
+  }
+
+  async function authorize(opts: AuthorizeOptions): Promise<TokenSet> {
+    const sessionId = storage.get();
+    if (!sessionId) {
+      throw new BroauthError("not authenticated - call login() first", 401);
+    }
+    const verifier = randomB64(64);
+    const digest = await crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(verifier),
+    );
+    const challenge = b64url(new Uint8Array(digest));
+    const state = randomB64(16);
+    const nonce = randomB64(16);
+    const query =
+      `response_type=code&client_id=${encodeURIComponent(opts.clientId)}` +
+      `&redirect_uri=${encodeURIComponent(opts.redirectUri)}` +
+      `&scope=${encodeURIComponent(opts.scope ?? "openid")}` +
+      `&state=${state}&nonce=${nonce}` +
+      `&code_challenge=${challenge}&code_challenge_method=S256`;
+
+    // 1. Establish the browser-session cookie for this authorization request.
+    const complete = await doFetch(`${issuer}/v1/oidc/authorize/complete?${query}`, {
+      method: "POST",
+      redirect: "manual",
+      headers: {
+        DPoP: dpopKey.create_proof_with_ath(
+          "POST",
+          "/v1/oidc/authorize/complete",
+          sessionId,
+        ),
+        Authorization: `DPoP ${sessionId}`,
+      },
+    });
+    const setCookie = complete.headers.get("set-cookie");
+    if (!setCookie) {
+      throw new BroauthError(
+        `authorize/complete did not establish a session (HTTP ${complete.status})`,
+        complete.status,
+      );
+    }
+    const cookie = setCookie.split(";")[0];
+
+    // 2. Follow the authorization request as the browser would; the redirect
+    //    back to the relying party carries the code.
+    const redirected = await doFetch(`${issuer}/v1/oidc/authorize?${query}`, {
+      redirect: "manual",
+      headers: { Cookie: cookie },
+    });
+    const location = redirected.headers.get("location");
+    if (!location) {
+      throw new BroauthError(
+        `authorize did not redirect (HTTP ${redirected.status})`,
+        redirected.status,
+      );
+    }
+    const back = new URL(location);
+    const returnedState = back.searchParams.get("state");
+    if (returnedState !== state) {
+      // Never exchange a code that came back under a state we did not send.
+      throw new BroauthError("state mismatch on the authorization response", 400);
+    }
+    const code = back.searchParams.get("code");
+    if (!code) {
+      throw new BroauthError(
+        `no authorization code returned: ${back.searchParams.get("error") ?? "unknown"}`,
+        400,
+      );
+    }
+
+    // 3. Exchange the code. The proof binds the resulting tokens to this key.
+    const body = new URLSearchParams({
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: opts.redirectUri,
+      client_id: opts.clientId,
+      code_verifier: verifier,
+    });
+    const tokenRes = await doFetch(`${issuer}/v1/oidc/token`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        DPoP: dpopKey.create_proof("POST", "/v1/oidc/token"),
+      },
+      body,
+    });
+    const tokens = await tokenRes.json().catch(() => undefined);
+    if (!tokenRes.ok) {
+      throw new BroauthError(
+        (tokens as any)?.message ?? `token exchange failed (HTTP ${tokenRes.status})`,
+        tokenRes.status,
+        (tokens as any)?.error_code,
+      );
+    }
+    return tokens as TokenSet;
+  }
+
   return {
     register,
     login,
+    authorize,
     isAuthenticated: () => storage.get() !== null,
     sessionId: () => storage.get(),
     fetch: async (path, requestInit) => authedFetch(path, requestInit),

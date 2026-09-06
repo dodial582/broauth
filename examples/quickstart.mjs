@@ -17,7 +17,10 @@ const step = (n, msg) => console.log(`\n[${n}] ${msg}`);
 
 const email = `dev-${randomBytes(4).toString("hex")}@example.com`;
 const password = "correct horse battery staple";
-const redirectUri = "http://localhost:3000/callback";
+// Unique per run: BroAuth requires a redirect_uri to be globally unique
+// across clients, so a hardcoded one works exactly once and then fails with
+// `invalid_redirect_uri` on every later run of this script.
+const redirectUri = `http://localhost:3000/callback-${randomBytes(4).toString("hex")}`;
 
 step(1, `Registering an OAuth client at ${ISSUER}`);
 const reg = await fetch(`${ISSUER}/v1/oidc/register`, {

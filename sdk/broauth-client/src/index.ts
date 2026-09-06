@@ -185,6 +185,9 @@ export async function createBroauthClient(
 
   // One key per client instance, generated inside wasm and never extractable.
   let dpopKey: DpopKey = new DpopKey();
+  // Separate key for OIDC-issued tokens - see `authorize()` for why sharing
+  // one key with the login session is not merely untidy but fails outright.
+  let tokenKey: DpopKey = new DpopKey();
 
   async function postJson(
     path: string,
@@ -352,7 +355,17 @@ export async function createBroauthClient(
       );
     }
 
-    // 3. Exchange the code. The proof binds the resulting tokens to this key.
+    // 3. Exchange the code.
+    //
+    // A DEDICATED key, not the login session's. `sessions` carries
+    //   CREATE UNIQUE INDEX idx_sessions_dpop_jkt ON sessions (dpop_jkt)
+    //     WHERE revoked_at IS NULL
+    // so the OIDC access token — which is its own session row — cannot share
+    // a `jkt` with the still-live interactive login session. Reusing the key
+    // makes the exchange fail with a bare 500 after the FROST ceremony has
+    // already succeeded. The key is retained on the client so the returned
+    // tokens remain usable for refresh.
+    tokenKey = new DpopKey();
     const body = new URLSearchParams({
       grant_type: "authorization_code",
       code,
@@ -364,7 +377,7 @@ export async function createBroauthClient(
       method: "POST",
       headers: {
         "content-type": "application/x-www-form-urlencoded",
-        DPoP: dpopKey.create_proof("POST", "/v1/oidc/token"),
+        DPoP: tokenKey.create_proof("POST", "/v1/oidc/token"),
       },
       body,
     });

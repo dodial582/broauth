@@ -106,6 +106,21 @@ slower on the first run by however long that pull takes.
 | `Cannot find module '../sdk/broauth-client/dist/index.js'` | Step 2 was skipped — the SDK needs building. |
 | Signers unhealthy / DKG never completes | `docker compose logs signer1`. Never `docker compose down -v`: the volumes hold the completed DKG ceremony and the signer key shares, and they cannot be regenerated without invalidating every credential already issued. |
 
+## Running the test suite
+
+```bash
+# REQUIRED FIRST: the policy sandbox tests load a guest module that
+# `cargo test` does not build for you, because it targets a different
+# architecture and lives outside the workspace.
+cargo build --release --target wasm32-unknown-unknown \
+  --manifest-path crates/policies/default-policy/Cargo.toml
+
+cargo test --workspace     # 191 tests
+```
+
+Skip that first command and four `sandbox_tests` fail with
+`default policy not built`. This is a known rough edge, not a broken checkout.
+
 ## What to read next
 
 - `README.md` — what BroAuth is and what it deliberately does not do

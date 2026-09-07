@@ -484,9 +484,26 @@ hatch. Drop that escape hatch against a real HTTPS deployment.
   recorded results. The default is defensible because the three routes are
   authorized without it (**LIVE EVIDENCE**: with the policy off, each returns
   401 to an unauthenticated caller), making the layer additive rather than
-  load-bearing. **Named caveat:** a future call site added on the assumption
-  the policy layer is enforcing something would silently permit everything in
-  the default deployment, with nothing failing to signal it.
+  load-bearing.
+
+  **The constraint that follows, and it is binding.** Because `authorize()`
+  returns `Ok(())` when nothing is configured, the layer cannot be the sole
+  enforcement for any route. A future call site added on the assumption the
+  policy is deciding something would silently permit every request in the
+  default deployment, with nothing failing to signal it. Any new call site
+  must be additive to an authorization check that already stands on its own,
+  exactly as the current three are — or the policy must be made mandatory for
+  that route. Recorded in `docs/RUNBOOK.md` as an operational rule rather than
+  left as a note here.
+
+  **The evidence is kept honest by CI.** `scripts/check-policy-sandbox.sh`
+  asserts the *shape* of the sandbox test run — at least eleven passed, zero
+  ignored, zero filtered out — not merely that nothing failed. A plain
+  `cargo test` catches a test that fails; it does not catch one that stops
+  running, which is the failure that actually occurred (§3.9). Falsified three
+  ways: a clean tree exits 0, `#[ignore]`ing one test exits 1 naming both the
+  ignore and the short count, and deleting one exits 1 naming the short
+  count.
 - **A POST reset after being sent, during a rolling restart, is UNMEASURED.**
   Every observed failure in that drill was connect-phase, where the request
   was never transmitted and retrying is therefore safe. `docker compose stop`

@@ -44,6 +44,13 @@ Then open `http://localhost:8080/v1/oidc/login`, register, and log in — that i
 the real OPAQUE protocol end to end, not a mock. **[QUICKSTART.md](QUICKSTART.md)**
 walks the whole path, including wiring up your first app.
 
+**Do not stop at login.** BroAuth issues `token_type: "DPoP"`, not `Bearer`, so
+every call to your own API needs a fresh proof signed by the key the token is
+bound to — a change to every service that validates a token and every client
+that sends one. Quickstart step 4 makes you do it, and
+[examples/protected-api/](examples/protected-api/) ships a working verifier in
+Node and Python to copy. Meet that cost at minute five, not at hour two.
+
 The Compose stack ships local-dev-only secrets. Read
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) and rotate them before real users reach it.
 
@@ -83,6 +90,11 @@ EdDSA-only ID tokens, and the dev-issuer HTTP caveat.
 
 For first-party apps, [`sdk/broauth-client`](sdk/broauth-client) wraps OPAQUE and
 DPoP behind a plain `fetch`.
+
+For **your own APIs**, [`examples/protected-api/`](examples/protected-api/) is a
+runnable resource server plus a lift-and-copy DPoP verifier in Node and Python,
+and the recipe for porting it. Rust services can depend on the `broauth-token`
+crate directly. This is the half no standard library covers.
 
 ## What it does not do
 

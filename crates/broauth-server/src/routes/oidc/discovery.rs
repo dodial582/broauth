@@ -46,6 +46,10 @@ pub async fn discovery(State(state): State<AppState>) -> Json<Value> {
         "authorization_endpoint": format!("{issuer}/v1/oidc/authorize"),
         "token_endpoint": format!("{issuer}/v1/oidc/token"),
         "userinfo_endpoint": format!("{issuer}/v1/oidc/userinfo"),
+        // RFC 7662. A resource server needs this to resolve an opaque
+        // access token to the `cnf.jkt` it must check the DPoP proof
+        // against; without it that check cannot be performed at all.
+        "introspection_endpoint": format!("{issuer}/v1/oidc/introspect"),
         "jwks_uri": format!("{issuer}/.well-known/jwks.json"),
         "registration_endpoint": format!("{issuer}/v1/oidc/register"),
         "response_types_supported": ["code"],

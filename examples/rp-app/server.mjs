@@ -47,9 +47,41 @@ const execute = ISSUER.protocol === "http:" ? [client.allowInsecureRequests] : [
 // pattern you want in production.
 const CLIENT_FILE = new URL("./client.json", import.meta.url);
 console.log(`[rp] discovering ${ISSUER}`);
+// A saved client_id is only useful if the SERVER still knows it. It will not
+// after a restore from a backup taken before the registration, or against a
+// fresh deployment pointed at by the same client.json. Without this check the
+// first symptom is the browser landing on a bare
+// `401 {"error":"invalid_client"}` at the authorize endpoint, with the RP
+// logs showing nothing wrong at all - the RP never sees that request. Cheap
+// probe, done once at startup, so the failure is named here instead.
+async function serverStillKnows(clientId) {
+  const u = new URL(`${ISSUER.origin}/v1/oidc/authorize`);
+  for (const [k, v] of Object.entries({
+    client_id: clientId,
+    redirect_uri: REDIRECT_URI,
+    response_type: "code",
+    scope: "openid",
+    code_challenge: "0".repeat(43),
+    code_challenge_method: "S256",
+    state: "startup-probe",
+  })) u.searchParams.set(k, v);
+  try {
+    const r = await fetch(u, { redirect: "manual" });
+    return r.status !== 401;
+  } catch {
+    return true; // a network problem is not evidence the client is gone
+  }
+}
+
 let registered;
 try {
   const saved = JSON.parse(await readFile(CLIENT_FILE, "utf8"));
+  if (!(await serverStillKnows(saved.client_id))) {
+    console.log(
+      `[rp] saved client_id is no longer known to ${ISSUER.origin} - re-registering`,
+    );
+    throw new Error("stale client.json");
+  }
   registered = await client.discovery(
     ISSUER,
     saved.client_id,
@@ -105,8 +137,11 @@ console.log(`[rp] dpop algs         : ${meta.dpop_signing_alg_values_supported}`
 console.log(`[rp] id_token algs     : ${meta.id_token_signing_alg_values_supported}`);
 
 // One in-memory login attempt + session. A real RP uses a session store.
+const API_BASE = process.env.API_BASE_URL ?? "http://localhost:4000";
 const pending = new Map();
 let session = null;
+let apiCredentials = null;   // { accessToken, dpop } - see the callback handler
+let apiResult = null;
 
 const page = (body) =>
   `<!doctype html><meta charset=utf-8><title>BroAuth example RP</title>` +
@@ -126,6 +161,11 @@ const server = createServer(async (req, res) => {
         session
           ? `<h1>Signed in</h1><p>as <b>${session.claims.sub}</b></p>
              <pre>${JSON.stringify(session, null, 2)}</pre>
+             <h2>Your own API</h2>
+             <p>Signing in was the easy half. This calls a separate service
+             that verifies the DPoP-bound token itself.</p>
+             <p><a id="call-api" href="/call-api">Call the protected API</a></p>
+             ${apiResult ? `<pre id="api-result">${JSON.stringify(apiResult, null, 2)}</pre>` : ""}
              <p><a href="/logout">Log out</a></p>`
           : `<h1>BroAuth example RP</h1>
              <p>A real relying party using <code>openid-client</code>.</p>
@@ -185,12 +225,39 @@ const server = createServer(async (req, res) => {
         claims,
         userinfo,
       };
+      // Keep the access token AND the DPoP handle. This is the part a
+      // developer coming from Bearer auth does not expect: the token alone is
+      // useless downstream. Every call to your own API needs a fresh proof
+      // signed by this same key, so the key has to live as long as the token.
+      apiCredentials = { accessToken: tokens.access_token, dpop };
       console.log(`[rp] signed in sub=${claims.sub} token_type=${tokens.token_type}`);
+      return res.writeHead(302, { location: "/" }).end();
+    }
+
+    // The half that is usually missing from an OIDC example: calling the
+    // developer's OWN api with the token, which is where DPoP stops being
+    // the library's problem and becomes theirs.
+    if (url.pathname === "/call-api") {
+      if (!apiCredentials) return send(401, "<h1>Sign in first</h1>");
+      const target = `${API_BASE}/notes`;
+      const r = await client.fetchProtectedResource(
+        registered,
+        apiCredentials.accessToken,
+        new URL(target),
+        "GET",
+        undefined,
+        undefined,
+        { DPoP: apiCredentials.dpop },
+      );
+      apiResult = { status: r.status, body: await r.json().catch(() => null) };
+      console.log(`[rp] called ${target} -> ${r.status}`);
       return res.writeHead(302, { location: "/" }).end();
     }
 
     if (url.pathname === "/logout") {
       session = null;
+      apiCredentials = null;
+      apiResult = null;
       return res.writeHead(302, { location: "/" }).end();
     }
 

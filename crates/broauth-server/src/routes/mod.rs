@@ -130,6 +130,12 @@ fn api_routes() -> Router<AppState> {
         .route("/.well-known/jwks.json", get(oidc::jwks))
         .route("/v1/oidc/token", post(oidc::token))
         .route("/v1/oidc/userinfo", get(oidc::userinfo))
+        // RFC 7662. Unauthenticated by necessity - every client this
+        // server registers is public - but you must already hold the
+        // token to ask about it, and every negative answer is identical.
+        // See the module docs for the disclosure this does and does not
+        // represent.
+        .route("/v1/oidc/introspect", post(oidc::introspect))
         .route("/v1/oidc/register", post(oidc::register_client))
 }
 

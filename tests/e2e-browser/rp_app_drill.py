@@ -114,7 +114,21 @@ def main():
         results["userinfo_sub_matches"] = (
             session["userinfo"]["sub"] == session["claims"]["sub"])
 
-        # 5. Logout clears the RP session.
+        # 5. THE HALF THAT IS USUALLY MISSING: call the developer's own API
+        #    with the DPoP-bound token. The RP holds the key it minted for the
+        #    token exchange and signs a fresh proof for this request; the
+        #    resource server verifies that proof and introspects the token to
+        #    confirm it is bound to that same key.
+        d.find_element(By.ID, "call-api").click()
+        wait_for(lambda: d.find_elements(By.ID, "api-result") or None,
+                 what="the protected API response to come back")
+        api = json.loads(d.find_element(By.ID, "api-result").text)
+        results["api_status"] = api["status"]
+        results["api_sub_matches_id_token"] = (
+            api.get("body", {}).get("sub") == session["claims"]["sub"])
+        results["api_reported_jkt"] = bool(api.get("body", {}).get("jkt"))
+
+        # 6. Logout clears the RP session.
         d.find_element(By.LINK_TEXT, "Log out").click()
         wait_for(lambda: d.find_element(By.LINK_TEXT, "Sign in with BroAuth"),
                  what="RP to return to signed-out state")
@@ -125,7 +139,11 @@ def main():
     print(json.dumps(results, indent=2))
     required = ["rp_shows_signin", "redirected_to_broauth", "returned_to_rp",
                 "id_token_validated_by_library", "userinfo_sub_matches",
+                "api_sub_matches_id_token", "api_reported_jkt",
                 "logout_clears_session"]
+    if results.get("api_status") != 200:
+        missing_api = f"protected API returned {results.get('api_status')}, expected 200"
+        raise SystemExit(f"FAILED: {missing_api}")
     missing = [k for k in required if not results.get(k)]
     if missing:
         raise SystemExit(f"FAILED: {missing}")

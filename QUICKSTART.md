@@ -59,6 +59,39 @@ Expected tail:
 If step 5 prints `VALID`, the whole chain worked: OPAQUE login, DPoP binding,
 the FROST quorum signature, and JWKS publication.
 
+## 4. Protect your own API — do this before you commit to BroAuth
+
+Signing in is the easy half, and stopping here is the single most common way
+to be surprised later. BroAuth issues `token_type: "DPoP"`, not `Bearer`:
+**every** call to your own services needs a fresh proof signed by the key the
+token is bound to. That is a change to every service that validates a token
+and every client that sends one, and it is worth meeting now rather than after
+you have written the integration.
+
+```bash
+node examples/protected-api/server.mjs          # a resource server, :4000
+cd examples/rp-app && RP_CALLBACK_PATH=/cb-api node server.mjs
+```
+
+Sign in at <http://localhost:3000>, then click **Call the protected API**. You
+should see a `200` carrying your `sub` and the `jkt` your token is bound to.
+
+What just happened, and what it costs you:
+
+* The RP kept the DPoP key it minted for the token exchange, because the
+  access token alone is not usable downstream.
+* The resource server verified the proof itself — signature, `htm`, `htu`,
+  `iat`, `jti` replay, `ath` — then called `POST /v1/oidc/introspect` to learn
+  which key the token is bound to, and compared it against the proof's key.
+* No standard library does that for you in any language.
+  `examples/protected-api/` therefore ships a working verifier in Node and in
+  Python (~150 lines each) for you to copy, plus the recipe for a third
+  language. Rust services can lean on the `broauth-token` crate instead.
+
+Read [examples/protected-api/README.md](examples/protected-api/README.md)
+before deciding. If the DPoP client model is not something you want to adopt,
+you want to know that at minute five, not at hour two.
+
 ## Using it in your own app
 
 ```ts

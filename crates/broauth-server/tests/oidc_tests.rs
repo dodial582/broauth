@@ -1263,3 +1263,105 @@ async fn register_confidential_client_issues_a_secret_usable_at_the_token_endpoi
 
     Ok(())
 }
+
+/// RFC 7662 introspection exists for exactly one reason: a resource server
+/// holding an opaque BroAuth access token has no other way to learn which key
+/// the token is bound to, and therefore cannot perform RFC 9449 §7.1's
+/// `cnf`/`jkt` check at all. These assert the shape that check depends on.
+#[sqlx::test]
+async fn introspection_reports_the_key_an_access_token_is_bound_to(pool: PgPool) {
+    let (state, _guard) = test_state(pool).await;
+    let app = router(state);
+    let email = "introspect-positive@example.com";
+    let password = b"a perfectly good password";
+    register_user(&app, email, password).await;
+    let (session_id, dpop_key) = login_user(&app, email, password).await;
+
+    // The thumbprint of the key that session is bound to, derived the same
+    // way a resource server would derive it from a proof it received.
+    let expected_jkt =
+        broauth_token::verify_dpop_proof(&create_dpop_proof(&dpop_key, "GET", "/v1/me"))
+            .unwrap()
+            .jkt;
+
+    let (status, body) =
+        send_form(&app, "/v1/oidc/introspect", &[("token", &session_id)], &[]).await;
+
+    assert_eq!(status, StatusCode::OK, "introspection: {body:?}");
+    assert_eq!(body["active"], json!(true), "a live session must be active");
+    assert_eq!(body["token_type"], json!("DPoP"));
+    assert_eq!(
+        body["cnf"]["jkt"],
+        json!(expected_jkt),
+        "cnf.jkt must be the thumbprint of the key the session is bound to - \
+         without this a resource server cannot tell a rightful holder from \
+         anyone who stole the token and generated their own key"
+    );
+}
+
+/// Every negative answer must be byte-identical, or this endpoint becomes an
+/// oracle for whether a token ever existed.
+#[sqlx::test]
+async fn introspection_is_indistinguishable_for_unknown_and_malformed_tokens(pool: PgPool) {
+    let (state, _guard) = test_state(pool).await;
+    let app = router(state);
+
+    let (s1, unknown) = send_form(
+        &app,
+        "/v1/oidc/introspect",
+        &[("token", "00000000-0000-4000-8000-000000000000")],
+        &[],
+    )
+    .await;
+    let (s2, malformed) =
+        send_form(&app, "/v1/oidc/introspect", &[("token", "not-a-uuid")], &[]).await;
+
+    assert_eq!(s1, StatusCode::OK);
+    assert_eq!(s2, StatusCode::OK);
+    assert_eq!(
+        unknown,
+        json!({"active": false}),
+        "unknown token leaked shape"
+    );
+    assert_eq!(
+        malformed,
+        json!({"active": false}),
+        "malformed token leaked shape"
+    );
+    assert_eq!(
+        unknown, malformed,
+        "the two negative answers must be identical"
+    );
+}
+
+#[sqlx::test]
+async fn introspection_reports_a_revoked_session_as_inactive(pool: PgPool) {
+    let (state, _guard) = test_state(pool).await;
+    let app = router(state.clone());
+    let email = "introspect-revoked@example.com";
+    let password = b"a perfectly good password";
+    register_user(&app, email, password).await;
+    let (session_id, _key) = login_user(&app, email, password).await;
+
+    let (status, body) =
+        send_form(&app, "/v1/oidc/introspect", &[("token", &session_id)], &[]).await;
+    assert_eq!(
+        body["active"],
+        json!(true),
+        "sanity: live before revoke {body:?}"
+    );
+    assert_eq!(status, StatusCode::OK);
+
+    SessionRepository::new(&state.pool)
+        .revoke(session_id.parse().unwrap())
+        .await
+        .unwrap();
+
+    let (_status, after) =
+        send_form(&app, "/v1/oidc/introspect", &[("token", &session_id)], &[]).await;
+    assert_eq!(
+        after,
+        json!({"active": false}),
+        "a revoked session must introspect inactive, and reveal nothing else"
+    );
+}

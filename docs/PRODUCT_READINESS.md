@@ -432,7 +432,9 @@ the report that recorded it. Nothing projected or extrapolated.
 | Restore after destroying the database volume | **RTO 20.29 s**, 0 restore errors, JWKS byte-identical, real password login works | [OPERABILITY_DRILLS](OPERABILITY_DRILLS.md) |
 | Rollback to the previous image | **7.07 s** to healthy, real login 200 | [OPERABILITY_DRILLS](OPERABILITY_DRILLS.md) |
 | Token introspection, the per-request cost a resource server pays | **p50 1.695 ms, p95 2.556 ms, p99 4.703 ms** (300 samples, loopback — a remote resource server adds a network hop) | [ACCESS_TOKEN_FORMAT](ACCESS_TOKEN_FORMAT.md) |
-| Introspection throughput ceiling per resource server | **1.67 req/s** — the default rate-limit tier (100/60s per client IP), not an architectural limit | [ACCESS_TOKEN_FORMAT](ACCESS_TOKEN_FORMAT.md) |
+| Protected-request throughput, full chain through a real resource server | **117 req/s sustained, 2,401 requests, 0× 429**, end to end p50 7.5 ms, p99 12.8 ms — after the machine-tier fix; the same traffic was capped at 1.67 req/s before it | [ACCESS_TOKEN_FORMAT](ACCESS_TOKEN_FORMAT.md) |
+| Revocation lag, uncached (the default) | **11.8 ms, 0 requests accepted after revocation** | [protected-api README](../examples/protected-api/README.md) |
+| Revocation lag, cached with the revocation feed | **892/402/901 ms at a 1 s poll; 2,896 ms at 5 s** — never exceeding the interval | [protected-api README](../examples/protected-api/README.md) |
 | Test suite | **194 passed, 0 failed, 34 ignored** (`cargo test --workspace`) | §9 |
 
 The 34 ignored tests are live-stack drills that need a running Compose
@@ -532,6 +534,23 @@ hatch. Drop that escape hatch against a real HTTPS deployment.
   pre-backup account was **present**. The 47 seconds is not the RPO — it is
   proof the window is real and that data inside it is genuinely lost. The
   restore path works; the gap is when the backup was taken.
+- **Access tokens are not audience-restricted.** RFC 9700 §2.3 says access
+  tokens SHOULD be scoped to a specific resource server; BroAuth's are not, in
+  either token mode. A token minted for one resource server is accepted by any
+  other that trusts the same issuer, so several resource servers behind one
+  BroAuth are one trust domain whether or not their operator intends that. It
+  is called out in `examples/protected-api/`'s "what this does not check", but
+  calling it out in a verifier is not the same as fixing it.
+  **Who closes it:** whoever owns the token-issuance path — it is a server
+  change, not an integration workaround, because a resource server cannot
+  enforce an audience the issuer never asserts. **Rough cost:** small, and
+  larger than it looks. Emitting `aud` is an afternoon: accept `resource`
+  (RFC 8707) at the authorize and token endpoints, persist it on the session,
+  return it from introspection. Making it *mean* something is the rest —
+  every shipped verifier must compare it and refuse on mismatch, which is a
+  breaking change for any deployment that already relies on one token working
+  everywhere, so it needs a migration path and a release note. Call it two to
+  three days including tests and the docs, most of it not the code.
 - **The server's login ceiling is UNKNOWN.** OPAQUE puts the password KDF on
   the client by design, so the load generator saturates at roughly 17
   logins/s (~430 ms of Argon2 per login) long before the server does. The
@@ -585,65 +604,73 @@ hatch. Drop that escape hatch against a real HTTPS deployment.
 
 ## 7. The most likely reason you will not adopt this
 
-Written down because it is more useful to you than another list of what works,
-and revised once it was measured rather than asserted.
+Rewritten twice now, because measuring it kept killing the previous answer.
+Both dead answers are left visible here, because a document that only ever
+shows its current position is not showing its work.
 
-**It used to be that validating a token on your own API had no library support
-in any language.** That is no longer true: `examples/protected-api/` ships
-working verifiers in Node and Python, Rust services can depend on
-`broauth-token`, and quickstart step 4 makes you exercise it in the first ten
-minutes.
+**Dead answer 1: "validating a token on your own API has no library support in
+any language."** Closed. `examples/protected-api/` ships working verifiers in
+Node and Python, Rust services can depend on `broauth-token`, and quickstart
+step 4 exercises the whole chain in the first ten minutes.
 
-**The replacement answer was going to be "the introspection call costs you
-latency on every request". Measured, that claim does not survive.**
-Introspection is **p50 1.695 ms, p95 2.556 ms, p99 4.703 ms** over 300 samples
-against the bound image (loopback, same host - a remote resource server adds a
-network hop that dominates this). Local crypto verification is another 0.31 ms
-at p50. Two milliseconds is not why anyone walks away.
+**Dead answer 2: "the introspection call costs you latency on every
+request."** Measured, and false. Introspection is **p50 1.695 ms, p95 2.556 ms,
+p99 4.703 ms** (300 samples, loopback). Two milliseconds is not why anyone
+walks away. What the measurement *did* find, by dying with HTTP 429 before it
+could collect a sample, was a real barrier: `/v1/oidc/introspect` sat on the
+default rate-limit tier, capping a resource server at **1.67 req/s**. That is
+now fixed — a machine-to-machine tier, with the reasoning written on
+`rate_limit::MACHINE_RATE_LIMIT` rather than a number quietly raised. Measured
+after the fix, full chain, real resource server: **117 req/s sustained over
+2,401 requests, zero 429s, end-to-end p50 7.5 ms, p99 12.8 ms.**
 
-**What is actually true, and worse:**
+**And the per-request call is now optional.** `GET /v1/oidc/revocations?since=`
+exposes the `revocation_events` log that had existed since migration 0005 and
+that nothing read. A resource server can cache introspection and poll that feed
+instead. What it costs, measured rather than asserted:
 
-* **A resource server is capped at 1.67 requests per second.**
-  `/v1/oidc/introspect` sits on the default rate-limit tier - 100 requests per
-  60 seconds, bucketed per client IP - so a resource server calling once per
-  protected request is throttled below two requests a second. The documented
-  integration path does not survive real traffic. This is a tier assignment on
-  one route, not an architectural limit, and it is the single most important
-  thing to fix. It was found by the measurement failing with HTTP 429.
-* **A hard availability dependency.** BroAuth being down does not merely stop
-  new logins - it stops every authenticated request to every service you own.
-  A JWT-issuing provider degrades login while existing tokens keep working.
-  This one is structural and caching only softens it.
-* **No offline validation, at any latency.** If you need an air-gapped or
-  network-isolated resource server, opaque tokens cannot serve you. This is a
-  genuine disqualifier for a real class of adopter.
-* **No audience restriction** (RFC 9700 §2.3), in a system where a token
-  minted for one resource server is accepted by another trusting the same
-  issuer.
+| Mode | Observed revocation lag | Requests accepted after revocation |
+|---|---|---|
+| **Uncached (default)** | **11.8 ms** | **0** |
+| Cached, 1 s poll | 892 / 402 / 901 ms | 2 / 1 / 2 |
+| Cached, 5 s poll | 2,896 ms | 6 |
 
-**This is a deliberate product position, not a gap.** RFC 9449 §6 presents
-both mechanisms as alternatives - embedding `cnf.jkt` in a JWT (§6.1) *or*
-token introspection (§6.2) - and BroAuth implements §6.2 as written. The
-opaque handle is what makes revocation immediate: `find_active_by_id` filters
-`revoked_at IS NULL` on every request, so a logout or an admin disable takes
-effect on the very next call. A JWT cannot offer that. Microsoft, whose
-Continuous Access Evaluation is the state of the art for JWT revocation,
-publishes a lag of **up to 15 minutes** and records that they tried short token
-lifetimes first and found they "degrade user experiences and reliability
-without eliminating risks".
+So: revocation latency is now a number you choose, from zero upward. That is
+something a JWT-issuing provider structurally cannot offer.
 
-The full analysis, with primary sources, the measured numbers, the
-enumeration of what a JWT would break in this codebase, and the recommendation
-against building JWT mode, is in
-[docs/ACCESS_TOKEN_FORMAT.md](ACCESS_TOKEN_FORMAT.md). Its conclusion: keep
-opaque-only, fix the rate-limit tier, and expose the `revocation_events` table
-that already exists and is already populated as a `?since=` feed, so resource
-servers can cache with a bounded revocation lag instead of paying per request.
+### What is actually left, and it is three things
 
-Two runners-up, either of which is disqualifying for some readers on its own:
-**no external audit** (§6), and **single-instance Postgres and signers with an
-unbounded RPO** (§6) in a component whose outage takes down authentication
-everywhere.
+**1. The availability coupling is structural, and caching does not remove it.**
+BroAuth being down does not merely stop new logins — it stops every
+authenticated request to every service you own. Caching softens a *brief*
+outage and deliberately refuses to soften a long one: cached entries stop being
+served once the feed has been unreachable for longer than one poll interval,
+because a cache that cannot be invalidated is worse than no cache. So a long
+outage still halts authenticated traffic, by design. A JWT deployment survives
+an issuer outage entirely. **This is the honest headline reason to choose a
+different provider**, and no amount of work short of building JWT mode changes
+it.
+
+**2. Offline and air-gapped resource servers are impossible at any latency.**
+If a service cannot reach BroAuth at all, it cannot validate a token, full
+stop. Caching does not help — a cold cache has nothing in it. This is a
+disqualifier for a real class of adopter and the strongest argument for
+eventually building JWT mode (`docs/ACCESS_TOKEN_FORMAT.md` §6 has the
+changeset if that day comes).
+
+**3. Audience restriction is missing** (RFC 9700 §2.3), in this mode and in
+any future JWT mode alike. A token minted for one resource server is accepted
+by another that trusts the same issuer. See §6.
+
+Beyond the token story, the two gating items for the product as a whole are
+unchanged and either is disqualifying on its own: **no external audit**, and
+**single-instance Postgres and signers with an unbounded RPO** in a component
+whose outage takes down authentication everywhere. For a security-conscious
+buyer the audit gate is realistically the first thing that stops the
+conversation, and this document's own verdict is `NO-GO — audit`.
+
+The full analysis, primary sources, and the decision not to build JWT mode are
+in [docs/ACCESS_TOKEN_FORMAT.md](ACCESS_TOKEN_FORMAT.md).
 
 ---
 

@@ -1,12 +1,13 @@
 # Access token format: opaque handle or signed JWT
 
-**Status: a decision, not an implementation.** Nothing in this document has
-been built. It exists so the choice is made on evidence rather than on the
-first thing that seemed reasonable.
+**Status: decided, and the recommendation has since been implemented.** The
+analysis below is what the decision was made on; §8 records what was built and
+what it measured. JWT mode was **not** built and is not planned.
 
 **Recommendation in one line: keep opaque-only, and fix the two things that
-actually hurt** - the rate-limit tier that caps a resource server at 1.67
-requests per second, and the absence of a revocation feed. Reasoning below.
+actually hurt** - the rate-limit tier that capped a resource server at 1.67
+requests per second, and the absence of a revocation feed. Both are now done.
+Reasoning below.
 
 ---
 
@@ -358,3 +359,51 @@ resource servers, or because the availability coupling is judged
 unacceptable - then §6's five-step changeset is the shape of it, and step 5
 (the revocation feed) is not optional. A JWT mode without a revocation channel
 would be a downgrade shipped as a feature.
+
+
+---
+
+## 8. What was built, and what it measured
+
+The recommendation in §7 was accepted and implemented. JWT mode was not built.
+
+**Step 1 - the rate-limit tier.** A fifth tier, `rate_limit::machine_tier`,
+covers the routes a resource server calls on its own behalf.
+`MACHINE_RATE_LIMIT` is 9,000/60s = 150 req/s per resource server, chosen to
+sit just under the default `service_cheap_refill_per_second` (160/s) so one
+resource server reaches real sustained capacity while the global token bucket
+resolves contention between several. The reasoning - why not raise
+`DEFAULT_RATE_LIMIT`, why a loose per-IP budget is defensible on this route
+and nowhere else, and why this does not contradict the per-IP fairness hazard
+documented on `RateLimitConfig` - is written on the constant.
+
+**Step 2 - the revocation feed.** `GET /v1/oidc/revocations?since=<cursor>`,
+exposing the `revocation_events` log. Gated on `BROAUTH_REVOCATION_FEED_TOKEN`
+and **404 when unset**: it is a bulk disclosure of which subjects were revoked
+and when, so a deployment that never asked for it should not advertise it.
+Cursor semantics for gaps, falling behind retention, and a feed that moved
+backwards are specified on the module, because each of those fails unsafely if
+a consumer guesses.
+
+**Step 3 - optional caching.** Node and Python verifiers cache introspection
+and poll the feed. Off by default; the immediate-revocation guarantee belongs
+to the uncached path. Rust deliberately gets a written recipe instead of a
+switch: `broauth-token` has no HTTP client and should not gain one.
+
+**Step 4 - the measurements.** Full chain, real resource server, live stack:
+
+| | Measured |
+|---|---|
+| Sustained protected-request throughput | **117 req/s, 2,401 requests, 0× 429**, p50 7.5 ms, p99 12.8 ms |
+| Revocation lag, uncached | **11.8 ms**, 0 requests accepted after revocation |
+| Revocation lag, 1 s poll | 892 / 402 / 901 ms; 2 / 1 / 2 requests accepted |
+| Revocation lag, 5 s poll | 2,896 ms; 6 requests accepted |
+
+Reproduce with `examples/protected-api/revocation-lag-drill.mjs`.
+
+**What did not change.** Every item in §7's "what this recommendation does not
+solve" still stands: the availability coupling is structural, offline and
+air-gapped resource servers remain impossible at any latency, audience
+restriction is still missing, and caching still reintroduces a bounded window
+by construction. Those are now the whole of the remaining case for JWT mode,
+and §6's changeset is what building it would take.

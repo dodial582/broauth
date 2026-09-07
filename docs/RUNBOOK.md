@@ -117,6 +117,34 @@ ERROR ...request_context: request failed with a server error
 Ask the reporter for the `x-request-id` they received, then
 `docker compose logs broauth-server | grep <id>`.
 
+## Wasm authorization policy — what it gates, and what it does not
+
+**It is off in the shipped stack.** The layer gates exactly three call sites:
+`GET /v1/me`, `DELETE /v1/me`, and `POST /v1/token/revoke`. It does **not**
+gate the OIDC authorize, token or userinfo endpoints, the admin routes, or
+login and registration — those are authorized by the core alone. When
+`POLICY_WASM_PATH` is unset, the layer still executes at those three call
+sites but returns allow immediately (`PolicyEngine::disabled()`), so the
+behaviour is "the policy layer runs and defaults to allow", not "no policy
+layer runs"; the process logs a WARN at startup saying so. This is defensible
+only because the three routes are already authorized without it, which is
+verified rather than assumed: with the policy off, all three return **401** to
+an unauthenticated caller and to a garbage DPoP token. The layer is additive
+authorization on top of authentication, never the only thing standing in front
+of a route. To turn it on, build a policy to the guest ABI, place it where the
+container can read it, and set `POLICY_WASM_PATH` — `docker-compose.policy.yml`
+does this with `.policy-live/policy.wasm` mounted read-only. Once set, it is
+fail-closed at both ends: a policy that cannot be loaded stops the process from
+starting, and a policy that denies, traps, times out or exhausts memory
+produces `403 policy_denied`.
+
+**A caveat worth naming.** Because `authorize()` returns `Ok(())` when no
+policy is configured, a *future* call site added on the assumption that the
+policy layer is enforcing something would silently permit every request in the
+default deployment, with nothing failing to indicate it. Any new call site must
+therefore be additive to an existing authorization check, exactly as the
+current three are — or the layer must be made mandatory for that route.
+
 ## Manual (`#[ignore]`d) test suites
 
 These are excluded from routine `cargo test --workspace` because they spawn

@@ -103,6 +103,66 @@ docker compose ... up -d --force-recreate broauth-server --wait
 python3 tests/e2e-browser/policy_drill.py /tmp/p.json "PHASE B" 10
 ```
 
+## Deployed-default drill — both directions, all three call sites
+
+Run 2026-09-07 against the deployed release image
+`sha256:8e8db6e962cf3e72a372d60905dd4cd9a3413028fd0e7ad966a87584bd6ddc4c`,
+with the policy swapped and the coordinator restarted between each
+configuration. Fifteen results, each an HTTP status from a real
+DPoP-authenticated request; every denial carries a `policy_reason` log line
+under the same `request_id` the caller was handed.
+
+**OFF — `POLICY_WASM_PATH` unset (the shipped default)**
+
+| Call site | Status |
+|---|---|
+| `GET /v1/me` | 200 |
+| `POST /v1/token/revoke` | 204 |
+| `DELETE /v1/me` | 202 |
+
+The layer executes and returns allow immediately. Startup logs
+`POLICY_WASM_PATH is not set - running with NO Wasm authorization policy`.
+
+**ON, policy allows** (the default guest policy, 89,150 bytes)
+
+| Call site | Status |
+|---|---|
+| `GET /v1/me` | 200 |
+| `POST /v1/token/revoke` | 204 |
+| `DELETE /v1/me` | 202 |
+
+**ON, policy denies** — `403`, not `500`, with the policy's own reason
+surfaced to the caller as `error_code: policy_denied`:
+
+| Call site | Status | `policy_reason` |
+|---|---|---|
+| `GET /v1/me` | **403** | denied by the drill policy |
+| `POST /v1/token/revoke` | **403** | denied by the drill policy |
+| `DELETE /v1/me` | **403** | denied by the drill policy |
+
+**ON, hostile guests** — the three from the falsification suite, loaded as the
+live policy rather than exercised only in-process. Every one denies on every
+call site, the reason distinguishes *why*, and the host survives: `/health`
+200, container restart count 0, process still running after each.
+
+| Guest | Call sites | `policy_reason` |
+|---|---|---|
+| infinite loop | **403 × 3** | policy exceeded the 50ms execution limit |
+| memory hog (1000 pages) | **403 × 3** | policy trapped or exceeded a resource limit: memory minimum size of 1000 pages exceeds memory limits |
+| WASI import (`fd_write`) | **403 × 3** | policy trapped or exceeded a resource limit: unknown import: `wasi_snapshot_preview1::fd_write` has not been defined |
+
+Nothing here required the denial path to distinguish "denied" from "broke":
+the host collapses every guest failure into a denial, which is why a
+non-terminating guest and a policy that simply says no produce the same HTTP
+outcome and differ only in the log line.
+
+**Why the off-by-default is defensible.** Because the three gated routes are
+authorized without this layer — verified, not assumed. With the policy off,
+each returns **401** to an unauthenticated caller and to a garbage DPoP token.
+The layer is additive. A future call site that relied on it alone would
+silently permit everything in the default deployment; see the caveat in
+`docs/RUNBOOK.md`.
+
 ## Guest-authored output is treated as untrusted
 
 A denial reason comes from untrusted Wasm. It is logged in full server-side for

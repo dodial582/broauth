@@ -23,16 +23,16 @@ jobs:
         run: cargo fmt --all -- --check
       - name: cargo clippy (all targets, warnings as errors)
         run: cargo clippy --workspace --all-targets -- -D warnings
-      # broauth-policy-host's sandbox tests load a REAL guest policy compiled
-      # to wasm32, and `cargo test` does not build it - it is a separate
-      # target triple. Without this step those four tests fail on a clean
-      # checkout, which means the policy sandbox's own falsification
-      # evidence - the 50 ms epoch-interruption cap among it - was never
-      # actually exercised by CI. Found by running the suite from a fresh
-      # clone during final verification.
-      - name: build the default guest policy (wasm32) that sandbox_tests loads
-        working-directory: crates/policies/default-policy
-        run: cargo build --release --target wasm32-unknown-unknown
+      # Builds the wasm32 guest these tests load (`cargo test` does not - it is
+      # a separate target triple) AND asserts the suite actually ran: at least
+      # the expected number of tests passed, with none ignored and none
+      # filtered out. A plain `cargo test` catches a test that fails; it does
+      # not catch one that silently stops running, which is exactly what
+      # happened here - the sandbox suite failed on every clean checkout and
+      # nobody noticed, because the pipeline had never been green on it.
+      # Falsified: #[ignore]ing a test, or deleting one, turns this red.
+      - name: policy sandbox falsification suite ran, and none were skipped
+        run: ./scripts/check-policy-sandbox.sh
       - name: cargo test
         run: cargo test --workspace
 

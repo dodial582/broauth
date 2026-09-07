@@ -471,16 +471,22 @@ hatch. Drop that escape hatch against a real HTTPS deployment.
   logins/s (~430 ms of Argon2 per login) long before the server does. The
   9.84 logins/s in §4 is a sustained measurement, not a limit, and is not
   presented as one.
-- **The Wasm policy sandbox is integrated, but narrowly.** A correction to
-  how this has been described: it *is* wired into request handling, not
-  merely built. Its reach is three call sites (**FACT**), all session routes
-  — `GET /v1/me`, `DELETE /v1/me`, and `POST /v1/token/revoke`. It does
-  **not** gate the OIDC authorize, token or userinfo endpoints, the admin
-  routes, or login and registration. It is also **off by default**: the
-  engine loads only when `POLICY_WASM_PATH` is set, which the base Compose
-  file does not set (only `docker-compose.policy.yml` does). When the
-  variable is set but the policy cannot be loaded, startup fails closed
-  rather than continuing without the layer.
+- **The Wasm policy sandbox is integrated, but narrowly, and is off in the
+  shipped stack.** It *is* wired into request handling, not merely built. Its
+  reach is three call sites (**FACT**), all session routes — `GET /v1/me`,
+  `DELETE /v1/me`, `POST /v1/token/revoke`. It does **not** gate the OIDC
+  authorize, token or userinfo endpoints, the admin routes, or login and
+  registration. With `POLICY_WASM_PATH` unset — the base Compose default —
+  the layer still executes at those three sites and returns allow
+  immediately, so the accurate description is "runs and defaults to allow",
+  not "does not run". Both directions are now exercised live rather than
+  reasoned about; see [POLICY_SANDBOX](POLICY_SANDBOX.md) for the fifteen
+  recorded results. The default is defensible because the three routes are
+  authorized without it (**LIVE EVIDENCE**: with the policy off, each returns
+  401 to an unauthenticated caller), making the layer additive rather than
+  load-bearing. **Named caveat:** a future call site added on the assumption
+  the policy layer is enforcing something would silently permit everything in
+  the default deployment, with nothing failing to signal it.
 - **A POST reset after being sent, during a rolling restart, is UNMEASURED.**
   Every observed failure in that drill was connect-phase, where the request
   was never transmitted and retrying is therefore safe. `docker compose stop`

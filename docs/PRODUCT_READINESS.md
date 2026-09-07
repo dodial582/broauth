@@ -431,6 +431,8 @@ the report that recorded it. Nothing projected or extrapolated.
 | Custom authorization policy, non-terminating guest | halted at **50.86 ms** against a 50 ms cap | [POLICY_SANDBOX](POLICY_SANDBOX.md) |
 | Restore after destroying the database volume | **RTO 20.29 s**, 0 restore errors, JWKS byte-identical, real password login works | [OPERABILITY_DRILLS](OPERABILITY_DRILLS.md) |
 | Rollback to the previous image | **7.07 s** to healthy, real login 200 | [OPERABILITY_DRILLS](OPERABILITY_DRILLS.md) |
+| Token introspection, the per-request cost a resource server pays | **p50 1.695 ms, p95 2.556 ms, p99 4.703 ms** (300 samples, loopback — a remote resource server adds a network hop) | [ACCESS_TOKEN_FORMAT](ACCESS_TOKEN_FORMAT.md) |
+| Introspection throughput ceiling per resource server | **1.67 req/s** — the default rate-limit tier (100/60s per client IP), not an architectural limit | [ACCESS_TOKEN_FORMAT](ACCESS_TOKEN_FORMAT.md) |
 | Test suite | **194 passed, 0 failed, 34 ignored** (`cargo test --workspace`) | §9 |
 
 The 34 ignored tests are live-stack drills that need a running Compose
@@ -584,7 +586,7 @@ hatch. Drop that escape hatch against a real HTTPS deployment.
 ## 7. The most likely reason you will not adopt this
 
 Written down because it is more useful to you than another list of what works,
-and because the honest answer changed once the resource-server gap was closed.
+and revised once it was measured rather than asserted.
 
 **It used to be that validating a token on your own API had no library support
 in any language.** That is no longer true: `examples/protected-api/` ships
@@ -592,26 +594,51 @@ working verifiers in Node and Python, Rust services can depend on
 `broauth-token`, and quickstart step 4 makes you exercise it in the first ten
 minutes.
 
-**What replaces it is the consequence of how those verifiers have to work.**
-BroAuth's access token is opaque, so every protected request to *your* API
-requires a synchronous introspection call to BroAuth to learn the key binding.
-That means:
+**The replacement answer was going to be "the introspection call costs you
+latency on every request". Measured, that claim does not survive.**
+Introspection is **p50 1.695 ms, p95 2.556 ms, p99 4.703 ms** over 300 samples
+against the bound image (loopback, same host - a remote resource server adds a
+network hop that dominates this). Local crypto verification is another 0.31 ms
+at p50. Two milliseconds is not why anyone walks away.
 
-* **A latency add on every single API request**, not just at login.
+**What is actually true, and worse:**
+
+* **A resource server is capped at 1.67 requests per second.**
+  `/v1/oidc/introspect` sits on the default rate-limit tier - 100 requests per
+  60 seconds, bucketed per client IP - so a resource server calling once per
+  protected request is throttled below two requests a second. The documented
+  integration path does not survive real traffic. This is a tier assignment on
+  one route, not an architectural limit, and it is the single most important
+  thing to fix. It was found by the measurement failing with HTTP 429.
 * **A hard availability dependency.** BroAuth being down does not merely stop
-  new logins — it stops every authenticated request to every service you own.
-  With a JWT-based provider, an outage degrades login while existing tokens
-  keep working. Here it does not.
-* **Traffic coupling.** Your API request rate becomes BroAuth's request rate,
-  one-to-one.
+  new logins - it stops every authenticated request to every service you own.
+  A JWT-issuing provider degrades login while existing tokens keep working.
+  This one is structural and caching only softens it.
+* **No offline validation, at any latency.** If you need an air-gapped or
+  network-isolated resource server, opaque tokens cannot serve you. This is a
+  genuine disqualifier for a real class of adopter.
+* **No audience restriction** (RFC 9700 §2.3), in a system where a token
+  minted for one resource server is accepted by another trusting the same
+  issuer.
 
-The verifiers in this repository do **not** cache introspection results, and no
-caching guidance is offered, because caching an opaque token's status trades
-away the exact property the opaque design exists to provide: immediate,
-real revocation. That is a coherent trade — but it is a trade, and a team that
-runs many services behind one identity provider is likely to look at it and
-choose a JWT-issuing provider instead. That is a reasonable decision and this
-document is not going to argue you out of it.
+**This is a deliberate product position, not a gap.** RFC 9449 §6 presents
+both mechanisms as alternatives - embedding `cnf.jkt` in a JWT (§6.1) *or*
+token introspection (§6.2) - and BroAuth implements §6.2 as written. The
+opaque handle is what makes revocation immediate: `find_active_by_id` filters
+`revoked_at IS NULL` on every request, so a logout or an admin disable takes
+effect on the very next call. A JWT cannot offer that. Microsoft, whose
+Continuous Access Evaluation is the state of the art for JWT revocation,
+publishes a lag of **up to 15 minutes** and records that they tried short token
+lifetimes first and found they "degrade user experiences and reliability
+without eliminating risks".
+
+The full analysis, with primary sources, the measured numbers, the
+enumeration of what a JWT would break in this codebase, and the recommendation
+against building JWT mode, is in
+[docs/ACCESS_TOKEN_FORMAT.md](ACCESS_TOKEN_FORMAT.md). Its conclusion: keep
+opaque-only, fix the rate-limit tier, and expose the `revocation_events` table
+that already exists and is already populated as a `?since=` feed, so resource
+servers can cache with a bounded revocation lag instead of paying per request.
 
 Two runners-up, either of which is disqualifying for some readers on its own:
 **no external audit** (§6), and **single-instance Postgres and signers with an

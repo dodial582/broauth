@@ -88,6 +88,27 @@ What just happened, and what it costs you:
   Python (~150 lines each) for you to copy, plus the recipe for a third
   language. Rust services can lean on the `broauth-token` crate instead.
 
+### Sizing it, before you commit
+
+The per-request introspection above is what makes this work and also what
+limits it. The one-line version, measured rather than modelled:
+
+* **Uncached** (the default, immediate revocation): one introspection per
+  protected request. The deployment ceiling is **160 req/s** — measured clean
+  at 160, failing at 200.
+* **Cached** (opt in with `BROAUTH_REVOCATION_FEED_TOKEN`): load on BroAuth
+  stops depending on your request rate entirely. Measured **1,655 req/s of
+  protected traffic served against 0.199 req/s of load on BroAuth**, p99
+  7.8 ms. What it costs you is revocation lag, and there are two of them —
+  `≤ poll interval` for revocations the feed carries, `≤ cache cap` for
+  everything else, **including every token refresh**.
+
+The formula is `X ≈ T/A + R/P` (live tokens ÷ cache cap, plus resource servers
+÷ poll interval). At 100,000 live tokens a 60-second cache cap costs 1,667
+introspections/s — exactly what not caching costs. The full derivation, the
+measured constants, and the corner where you cannot have all three are in
+[examples/protected-api/README.md](examples/protected-api/README.md#sizing-the-cached-mode-the-formula-and-where-it-breaks).
+
 Read [examples/protected-api/README.md](examples/protected-api/README.md)
 before deciding. If the DPoP client model is not something you want to adopt,
 you want to know that at minute five, not at hour two.

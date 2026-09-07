@@ -401,6 +401,31 @@ switch: `broauth-token` has no HTTP client and should not gain one.
 
 Reproduce with `examples/protected-api/revocation-lag-drill.mjs`.
 
+**Step 4b - the cached path under 100k-scale load.** The machine-tier work
+established that per-request introspection cannot reach the ~1,667 req/s a
+100k-session deployment implies, because the global "cheap" bucket refills at
+160/s. Caching is what closes that, and it has now been measured rather than
+assumed:
+
+| | Measured |
+|---|---|
+| Protected traffic served, cached | **1,655.7 req/s for 60 s, 100,030 requests, all 200** |
+| Load that put on BroAuth | **0.199 req/s** - the feed poll, nothing else |
+| Cache hit ratio | **1.0** (zero introspections in steady state) |
+| Protected-request latency | p50 5.8 ms, p95 7.1 ms, p99 7.8 ms |
+| Uncached ceiling | clean at **160 req/s**, failing at 200 |
+| Uncached at 1,667 req/s | **48,243 of 50,220 requests failed** (96%), 1,668 introspections/s |
+
+Issuer load in the cached mode is `T/A + R/P` and contains no request-rate
+term at all. The full envelope, the measured constants, the three-way corner
+at 100k live tokens, and the two separate revocation lags are in
+[examples/protected-api/README.md](../examples/protected-api/README.md#sizing-the-cached-mode-the-formula-and-where-it-breaks).
+
+Three defects were found by running this and are fixed in the verifiers: an
+O(n)-per-request replay-store sweep that made cost grow with elapsed time, a
+missing single-flight that turned one cache expiry into ~30 introspections,
+and unbounded cache entry age that let a revoked token be accepted forever.
+
 **What did not change.** Every item in §7's "what this recommendation does not
 solve" still stands: the availability coupling is structural, offline and
 air-gapped resource servers remain impossible at any latency, audience

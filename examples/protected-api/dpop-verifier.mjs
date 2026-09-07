@@ -92,21 +92,52 @@ export function createVerifier({
   // and introspection results are cached, with the revocation feed polled to
   // invalidate them.
   //
-  //   cache: { feedToken: "...", pollIntervalMs: 5000, maxEntries: 10000 }
+  //   cache: { feedToken: "...", pollIntervalMs: 5000, maxAgeMs: 30000 }
   //
-  // REVOCATION LAG IS A FUNCTION OF pollIntervalMs. A revoked subject keeps
-  // being accepted for at most one poll interval plus the time to serve the
-  // poll - so pollIntervalMs: 5000 means "revocation takes effect within
-  // ~5 seconds", not "immediately". Choose it deliberately; there is no
-  // setting at which caching gives you what the uncached path gives you.
+  // TWO different lags, and you need both numbers:
+  //
+  //   * For revocations the FEED CARRIES (logout, account disable, credential
+  //     revocation, admin actions): lag <= pollIntervalMs.
+  //
+  //   * For every other way a session stops being valid: lag <= maxAgeMs,
+  //     because that is the only thing that expires the entry. This is not
+  //     hypothetical. BroAuth's refresh grant calls `revoke_and_create` - it
+  //     revokes the old session and mints a new one - and writes NO
+  //     revocation_events row. Measured: with no maxAgeMs, a caching resource
+  //     server kept returning 200 for a token the issuer reported
+  //     `active: false`, indefinitely, while the uncached path returned 401
+  //     immediately. maxAgeMs is what bounds that.
+  //
+  // maxAgeMs is therefore a hard cap on staleness and it costs issuer load:
+  // every cached token is re-introspected once per maxAgeMs, so a deployment
+  // holding T live tokens generates T/maxAgeMs introspections per second on
+  // top of the feed polling. See the sizing section of this directory's
+  // README - at 100,000 live tokens that term dominates everything else.
   cache = null,
 } = {}) {
   if (!issuer) throw new Error("createVerifier requires an issuer");
 
   // Bounded so a long-running process cannot be grown without limit by an
   // attacker who simply keeps sending fresh proofs.
+  //
+  // The sweep stops at the first entry that has NOT expired, which makes it
+  // amortized O(1) rather than O(n) per request. That is sound because a Map
+  // iterates in insertion order and every entry is inserted with the same
+  // fixed `maxAgeSeconds` offset from a non-decreasing clock, so expiry times
+  // are non-decreasing in insertion order: once one entry is live, every
+  // later one is too.
+  //
+  // This is not a micro-optimisation. Sweeping the whole map per request made
+  // per-request cost grow with elapsed time - measured at 1,667 req/s, the
+  // resource server's CPU climbed 82% -> 96% over 60 seconds at a CONSTANT
+  // request rate, and the process eventually stopped keeping up. A DPoP
+  // replay store holds `rate x maxAgeSeconds` entries, which is 100,000 at
+  // this rate, so the naive sweep is 167 million comparisons a second.
   function rememberJti(jti, now) {
-    for (const [k, exp] of seenJti) if (exp <= now) seenJti.delete(k);
+    for (const [k, exp] of seenJti) {
+      if (exp > now) break;
+      seenJti.delete(k);
+    }
     if (seenJti.has(jti)) return false;
     seenJti.set(jti, now + maxAgeSeconds);
     return true;
@@ -116,6 +147,30 @@ export function createVerifier({
   // Optional introspection cache, invalidated by the revocation feed.
   // ---------------------------------------------------------------------
   const entries = new Map(); // accessToken -> { sub, jkt, exp, cachedAt }
+  // Single-flight. Without it, every concurrent request holding a token whose
+  // entry has just expired introspects independently, so one expiry turns
+  // into as many issuer calls as you have in-flight requests for that token.
+  // Measured: 20 tokens on a 6s cap at 1,656 req/s produced 100.3
+  // introspections/s where the arithmetic says 20/6 = 3.3, a 30x
+  // amplification, and the resulting bursts blew through the service
+  // protection bucket and returned 5,000 user-visible failures - even though
+  // the AVERAGE was comfortably under the ceiling. Coalescing concurrent
+  // misses for the same token is not an optimisation here; it is what makes
+  // the sizing arithmetic in the README true.
+  const inflight = new Map(); // accessToken -> Promise<introspection result>
+  // Counters, so an operator can size this rather than guess. The cache hit
+  // ratio is the whole economics of the cached mode: it is what turns N
+  // protected requests per second into far fewer introspections per second
+  // against the issuer.
+  const stats = {
+    verified: 0,
+    introspections: 0,
+    introspectionsCoalesced: 0,
+    cacheHits: 0,
+    feedPolls: 0,
+    feedEvents: 0,
+    feedPollErrors: 0,
+  };
   let revokedSince = 0;
   let pollTimer = null;
   let lastPollError = null;
@@ -125,6 +180,7 @@ export function createVerifier({
   }
 
   async function pollFeed() {
+    stats.feedPolls++;
     try {
       const res = await fetchImpl(
         `${issuer}/v1/oidc/revocations?since=${revokedSince}&limit=1000`,
@@ -152,6 +208,7 @@ export function createVerifier({
         revokedSince = 0;
         return;
       }
+      stats.feedEvents += body.events.length;
       for (const e of body.events) dropSubject(e.subject_id);
       revokedSince = body.next_since;
       lastPollError = null;
@@ -163,6 +220,7 @@ export function createVerifier({
       // server down with it. But see `verify` - entries are refused once the
       // feed has been unreachable for longer than one poll interval, because
       // a cache we cannot invalidate is worse than no cache.
+      stats.feedPollErrors++;
       lastPollError = { at: Date.now(), message: String(e.message ?? e) };
     }
   }
@@ -173,6 +231,9 @@ export function createVerifier({
     }
     cache.pollIntervalMs ??= 5000;
     cache.maxEntries ??= 10_000;
+    // Deliberately finite. `Infinity` is accepted but means "trust the feed
+    // completely", which is wrong for any revocation the feed does not carry.
+    cache.maxAgeMs ??= 30_000;
     pollTimer = setInterval(() => void pollFeed(), cache.pollIntervalMs);
     pollTimer.unref?.();
     void pollFeed();
@@ -181,7 +242,8 @@ export function createVerifier({
   /** Stops the feed poller. Call it when shutting the server down. */
   createVerifier.stop = () => pollTimer && clearInterval(pollTimer);
 
-  return async function verify({ method, url, authorization, dpop }) {
+  const verifyFn = async function verify({ method, url, authorization, dpop }) {
+    stats.verified++;
     // --- 1. the access token -------------------------------------------
     const m = /^DPoP\s+(\S+)$/i.exec(authorization ?? "");
     if (!m) throw new DpopError("missing or malformed Authorization: DPoP header");
@@ -266,25 +328,37 @@ export function createVerifier({
       const feedIsStale =
         lastPollError && Date.now() - lastPollError.at > cache.pollIntervalMs;
       const hit = entries.get(accessToken);
-      if (hit && !feedIsStale) {
+      const tooOld = hit && Date.now() - hit.cachedAt > cache.maxAgeMs;
+      if (hit && !feedIsStale && !tooOld) {
         if (hit.exp && hit.exp <= Math.floor(Date.now() / 1000)) {
           entries.delete(accessToken);
         } else {
           if (hit.jkt !== jktNow) {
             throw new DpopError("token is bound to a different key than signed this proof");
           }
+          stats.cacheHits++;
           return { sub: hit.sub, jkt: hit.jkt, expiresAt: hit.exp, cached: true };
         }
       }
     }
 
-    const res = await fetchImpl(`${issuer}/v1/oidc/introspect`, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ token: accessToken, token_type_hint: "access_token" }),
-    });
-    if (!res.ok) throw new DpopError(`introspection failed: HTTP ${res.status}`, 503);
-    const info = await res.json();
+    let pending = inflight.get(accessToken);
+    if (!pending) {
+      stats.introspections++;
+      pending = (async () => {
+        const res = await fetchImpl(`${issuer}/v1/oidc/introspect`, {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ token: accessToken, token_type_hint: "access_token" }),
+        });
+        if (!res.ok) throw new DpopError(`introspection failed: HTTP ${res.status}`, 503);
+        return res.json();
+      })().finally(() => inflight.delete(accessToken));
+      inflight.set(accessToken, pending);
+    } else {
+      stats.introspectionsCoalesced++;
+    }
+    const info = await pending;
     if (!info.active) throw new DpopError("access token is not active");
 
     const jkt = jktNow;
@@ -300,4 +374,13 @@ export function createVerifier({
     }
     return { sub: info.sub, jkt, expiresAt: info.exp, cached: false };
   };
+
+  /** Live counters. `cacheHitRatio` is what determines issuer load. */
+  verifyFn.stats = () => ({
+    ...stats,
+    cacheSize: entries.size,
+    cacheHitRatio: stats.verified ? +(stats.cacheHits / stats.verified).toFixed(6) : 0,
+    feedCursor: revokedSince,
+  });
+  return verifyFn;
 }

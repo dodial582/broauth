@@ -104,6 +104,130 @@ unsafe direction:
   `oldest_available` past your cursor). The whole cache is dropped and the
   cursor restarts at 0.
 
+## Sizing the cached mode: the formula, and where it breaks
+
+Everything below is measured against a live stack, not modelled. Reproduce
+with `revocation-lag-drill.mjs` and the load harness described at the end.
+
+### The formula
+
+A caching resource server's load on BroAuth **does not depend on how much
+traffic your API serves.** It depends on how many tokens you hold and how
+often you re-check them:
+
+```
+X  ≈   T / A        +        R / P
+       ^^^^^                 ^^^^^
+       revalidation          feed polling
+```
+
+| | |
+|---|---|
+| `X` | requests per second against BroAuth |
+| `T` | live tokens in the cache (≈ your concurrent sessions) |
+| `A` | `maxAgeMs` — the hard cap on cache entry age, in seconds |
+| `R` | number of resource-server instances (each polls independently) |
+| `P` | `pollIntervalMs` — the feed poll interval, in seconds |
+
+**Measured constants**, one resource server, 1,655.7 protected req/s sustained
+for 60 s, 100,030 requests, all `200`:
+
+| Term | Predicted | Measured |
+|---|---|---|
+| `T / A` with T=19, A=6 s | 3.17 /s | **3.46 /s** |
+| `R / P` with R=1, P=5 s | 0.20 /s | **0.199 /s** |
+| **Total against BroAuth** | 3.37 /s | **3.66 /s** — against a 160 /s ceiling |
+
+Protected-request latency at that rate: **p50 5.8 ms, p95 7.1 ms, p99 7.8 ms.**
+With `maxAgeMs` unset the same run gives a cache hit ratio of **1.0**, zero
+introspections, and **0.199 req/s** total — purely the feed poll.
+
+Note what is absent from the formula: the request rate. Serving 1,655 req/s
+and serving 16 req/s put the same load on BroAuth.
+
+### The formula is only true with request coalescing
+
+Both shipped verifiers coalesce concurrent misses for the same token
+(single-flight). Without it, every in-flight request holding a token whose
+entry has just expired introspects independently. Measured, same run, with
+coalescing removed: **100.3 introspections/s where the arithmetic says 3.3, a
+30× amplification**, and the resulting bursts exceeded the service-protection
+bucket and returned **5,000 user-visible failures** — even though the average
+was comfortably under the ceiling. If you port this to another language, port
+the coalescing.
+
+### Where it breaks
+
+The ceiling is BroAuth's global "cheap" service-protection bucket: **160
+req/s**, refilling continuously, shared across every caller. Measured
+uncached: clean at 100, 140 and 160 req/s with zero failures; at 200 req/s
+the bucket drains and failures begin.
+
+Rearranged, `T/A + R/P < 160` is a three-way corner:
+
+| Live tokens `T` | Cache cap `A` needed to fit alone | What that means |
+|---|---|---|
+| 1,000 | ≥ 6.3 s | any setting works |
+| 10,000 | ≥ 63 s | a minute of non-feed staleness |
+| 100,000 | **≥ 625 s (~10.4 min)** | and that leaves nothing for polling |
+
+**At 100,000 live tokens a 60-second cache cap costs 1,667 introspections/s —
+exactly what not caching at all costs at the same scale.** The cache buys you
+nothing at that setting; the arithmetic is the same number by coincidence
+worth noticing, because 100,000/60 and 1,667 req/s of uncached traffic are the
+same load.
+
+So, at 100k scale, pick one of:
+
+* **Sub-minute staleness for *every* revocation** — then you are effectively
+  uncached and need ~1,667 req/s of issuer capacity, 10× what a
+  single-instance deployment has.
+* **Bounded issuer load** — then `A` is minutes, and revocations the feed does
+  not carry take minutes to take effect.
+* **Fewer live tokens per resource server** — shard users across resource
+  servers so each holds a fraction of `T`. This is the only option that
+  escapes the trade rather than choosing a side of it.
+
+Feed polling is the cheap term and rarely binds: at `P` = 5 s you can run
+~800 resource servers before polling alone reaches 160 /s.
+
+### The gap that makes `A` load-bearing
+
+`A` matters far more than it should, because **the feed does not carry every
+revocation.** BroAuth's refresh grant calls `SessionRepository::revoke_and_create`:
+it revokes the old session, mints a new one, and writes **no**
+`revocation_events` row. Only logout, account disable, credential revocation
+and the admin paths write events.
+
+Measured, and this is why `maxAgeMs` defaults to a finite value: with the cap
+disabled, a caching resource server returned **`200` indefinitely** for a
+token the issuer reported `active: false` — while the uncached path returned
+`401` immediately. With `maxAgeMs` set to 6 s the same token was accepted at
++0 s and +2 s and refused from +4 s on.
+
+So there are **two** revocation lags and you need both numbers:
+
+| Revocation kind | Lag |
+|---|---|
+| Logout, account disable, credential revoke, admin action | ≤ `P` (feed) |
+| **Everything else, including every token refresh** | ≤ `A` (cache cap) |
+
+If BroAuth emitted a revocation event on refresh, `A` could safely be raised to
+the access-token lifetime (3,600 s → `T/A` = 27.8 /s at 100k, comfortably
+under the ceiling) and the second row would collapse into the first. That is a
+server-side change, and it is the single highest-value follow-up for anyone
+running the cached mode at scale.
+
+### The resource server saturates before BroAuth does
+
+Measured on a 16-core host with the load generator sharing it: **2,488 req/s
+clean (p99 7.2 ms), 3,485 req/s clean (p99 7.1 ms)**. Asked for 6,000 req/s
+it delivered 3,337 with the resource-server process pinned at ~181% CPU and
+p99 collapsing to 10.5 s. **The true ceiling is UNKNOWN** — the generator and
+the resource server saturate the same 16 cores together and cannot be
+separated on this hardware. What is established is that BroAuth was never the
+constraint: it saw 0.199 req/s throughout.
+
 ## What they do NOT check — your job
 
 * **Scopes and roles.** You get `sub`. What `sub` may do is your application's

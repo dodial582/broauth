@@ -28,14 +28,21 @@ const ISSUER = process.env.BROAUTH_ISSUER ?? "http://localhost:8080";
 // docs/ACCESS_TOKEN_FORMAT.md.
 const FEED_TOKEN = process.env.BROAUTH_REVOCATION_FEED_TOKEN;
 const POLL_MS = Number(process.env.BROAUTH_FEED_POLL_MS ?? 5000);
+// Hard cap on cache staleness, including for revocations the feed does not
+// carry. Costs issuer load - see the sizing section of the README.
+const MAX_AGE_MS = Number(process.env.BROAUTH_CACHE_MAX_AGE_MS ?? 30000);
 const verify = createVerifier({
   issuer: ISSUER,
-  ...(FEED_TOKEN ? { cache: { feedToken: FEED_TOKEN, pollIntervalMs: POLL_MS } } : {}),
+  ...(FEED_TOKEN
+    ? { cache: { feedToken: FEED_TOKEN, pollIntervalMs: POLL_MS, maxAgeMs: MAX_AGE_MS } }
+    : {}),
 });
 if (FEED_TOKEN) {
   console.log(
-    `[protected-api] introspection cache ON, revocation feed polled every ${POLL_MS}ms ` +
-      `- revocation lag is up to ~${POLL_MS}ms, not immediate`,
+    `[protected-api] introspection cache ON: feed polled every ${POLL_MS}ms, entries ` +
+      `capped at ${MAX_AGE_MS}ms - revocation lag is up to ~${POLL_MS}ms for events the ` +
+      `feed carries, and up to ~${MAX_AGE_MS}ms for everything else (a refresh writes ` +
+      `no feed event)`,
   );
 } else {
   console.log("[protected-api] introspection cache OFF - revocation is immediate");
@@ -58,6 +65,11 @@ createServer(async (req, res) => {
   const url = new URL(req.url, BASE);
 
   if (url.pathname === "/health") return send(res, 200, { ok: true });
+
+  // Verifier counters. The cache hit ratio here is what determines how much
+  // load this resource server puts on BroAuth - see the sizing section of
+  // this directory's README.
+  if (url.pathname === "/stats") return send(res, 200, verify.stats?.() ?? { cache: "off" });
 
   if (url.pathname !== "/notes") return send(res, 404, { error: "not_found" });
 

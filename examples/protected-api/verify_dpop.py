@@ -56,9 +56,18 @@ _CACHE: dict[str, dict] = {}          # access token -> {sub, jkt, exp}
 _CACHE_CFG: dict | None = None
 _FEED_STATE = {"since": 0, "last_error_at": None}
 _CACHE_LOCK = threading.Lock()
+# Single-flight. Without it every concurrent request holding a token whose
+# entry just expired introspects independently: measured at 30x amplification
+# in the Node verifier, which blew through the issuer's service-protection
+# bucket and produced user-visible failures while the AVERAGE rate looked
+# fine. Port this if you port the file.
+_INFLIGHT: dict[str, threading.Event] = {}
+_INFLIGHT_LOCK = threading.Lock()
 
 
-def enable_cache(*, issuer, feed_token, poll_interval=5.0, max_entries=10_000):
+def enable_cache(
+    *, issuer, feed_token, poll_interval=5.0, max_entries=10_000, max_age=30.0
+):
     """Start caching introspection results, polling the revocation feed.
 
     Returns the poller thread (daemon). Call at most once per process.
@@ -69,6 +78,10 @@ def enable_cache(*, issuer, feed_token, poll_interval=5.0, max_entries=10_000):
         "feed_token": feed_token,
         "poll_interval": poll_interval,
         "max_entries": max_entries,
+        # Hard cap on staleness for revocations the feed does not carry - the
+        # refresh grant's revoke_and_create writes no event. Costs issuer
+        # load: T live tokens re-introspect at T/max_age per second.
+        "max_age": max_age,
     }
 
     def loop():
@@ -228,9 +241,15 @@ def verify(*, method, url, authorization, dpop, issuer, max_age_seconds=60):
     jti = claims.get("jti")
     if not isinstance(jti, str) or not jti:
         raise DpopError("jti missing")
-    for seen, expiry in list(_SEEN.items()):
-        if expiry <= now:
-            del _SEEN[seen]
+    # Stop at the first live entry: dicts preserve insertion order and every
+    # entry uses the same fixed offset from a non-decreasing clock, so expiry
+    # is non-decreasing in insertion order. Sweeping the whole store per
+    # request makes cost grow with elapsed time - see the note in
+    # dpop-verifier.mjs for the measurement that found it.
+    for seen in list(_SEEN):
+        if _SEEN[seen] > now:
+            break
+        del _SEEN[seen]
     if jti in _SEEN:
         raise DpopError("DPoP proof replayed")
     _SEEN[jti] = now + max_age_seconds
@@ -249,7 +268,8 @@ def verify(*, method, url, authorization, dpop, issuer, max_age_seconds=60):
         )
         with _CACHE_LOCK:
             hit = _CACHE.get(token)
-        if hit and not feed_stale:
+        too_old = hit and (time.time() - hit.get("cached_at", 0)) > _CACHE_CFG["max_age"]
+        if hit and not feed_stale and not too_old:
             if hit.get("exp") and hit["exp"] <= time.time():
                 with _CACHE_LOCK:
                     _CACHE.pop(token, None)
@@ -260,7 +280,30 @@ def verify(*, method, url, authorization, dpop, issuer, max_age_seconds=60):
                     )
                 return {"sub": hit["sub"], "jkt": jkt, "exp": hit.get("exp"), "cached": True}
 
-    info = _introspect(issuer, token, timeout=5.0)
+    if _CACHE_CFG is not None:
+        # Coalesce: if another thread is already introspecting this token,
+        # wait for it and then re-read the cache instead of asking again.
+        with _INFLIGHT_LOCK:
+            waiter = _INFLIGHT.get(token)
+            leader = waiter is None
+            if leader:
+                waiter = threading.Event()
+                _INFLIGHT[token] = waiter
+        if not leader:
+            waiter.wait(timeout=5.0)
+            with _CACHE_LOCK:
+                hit = _CACHE.get(token)
+            if hit and hit["jkt"] == jkt:
+                return {"sub": hit["sub"], "jkt": jkt, "exp": hit.get("exp"), "cached": True}
+        try:
+            info = _introspect(issuer, token, timeout=5.0)
+        finally:
+            if leader:
+                with _INFLIGHT_LOCK:
+                    _INFLIGHT.pop(token, None)
+                waiter.set()
+    else:
+        info = _introspect(issuer, token, timeout=5.0)
     if not info.get("active"):
         raise DpopError("access token is not active")
     if (info.get("cnf") or {}).get("jkt") != jkt:
@@ -270,6 +313,11 @@ def verify(*, method, url, authorization, dpop, issuer, max_age_seconds=60):
         with _CACHE_LOCK:
             if len(_CACHE) >= _CACHE_CFG["max_entries"]:
                 _CACHE.clear()
-            _CACHE[token] = {"sub": info.get("sub"), "jkt": jkt, "exp": info.get("exp")}
+            _CACHE[token] = {
+                "sub": info.get("sub"),
+                "jkt": jkt,
+                "exp": info.get("exp"),
+                "cached_at": time.time(),
+            }
 
     return {"sub": info.get("sub"), "jkt": jkt, "exp": info.get("exp"), "cached": False}

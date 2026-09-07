@@ -23,8 +23,8 @@ a previously published one, the current number is the one printed.
 
 | | |
 |---|---|
-| Final commit | recorded in §8, once it exists |
-| Image digest | recorded in §8 |
+| Final code commit | **`0cb60b5`** |
+| Image digest | **`sha256:8e8db6e962cf3e72a372d60905dd4cd9a3413028fd0e7ad966a87584bd6ddc4c`** |
 | Topology | 1 coordinator + Postgres + 3 FROST signers + nginx TLS, shipped config |
 | Issuer key | `kid=2`, unchanged across every drill below |
 | Verified from | a **fresh `git clone`**, not a working tree |
@@ -35,8 +35,15 @@ exercised. The fresh-clone condition is not ceremony: five of the eight
 defects in §3 were invisible in a working tree and only appeared in a clean
 checkout.
 
-`docs/` is listed in `.dockerignore` (**FACT**), so this file is not part of
-the build context and cannot alter the image it describes.
+**On the one-commit gap.** The image was built from `0cb60b5`. Filling in the
+two rows above necessarily comes after, so this document lands one commit
+later. That is not an appeal to "the parent image is close enough" — the
+inputs are identical and it is checkable. The Dockerfile copies exactly four
+paths: `Cargo.toml`, `Cargo.lock`, `crates/`, and `scripts/build-wasm.sh`.
+Their git tree hashes are byte-identical across the two commits (verified,
+printed in the commit message), and `docs/` is additionally excluded by
+`.dockerignore`. A build from either commit therefore has the same input
+bytes and produces the same image.
 
 ---
 

@@ -97,16 +97,15 @@ limits it. The one-line version, measured rather than modelled:
   protected request. The deployment ceiling is **160 req/s** — measured clean
   at 160, failing at 200.
 * **Cached** (opt in with `BROAUTH_REVOCATION_FEED_TOKEN`): load on BroAuth
-  stops depending on your request rate entirely. Measured **1,655 req/s of
-  protected traffic served against 0.199 req/s of load on BroAuth**, p99
-  7.8 ms. What it costs you is revocation lag, and there are two of them —
-  `≤ poll interval` for revocations the feed carries, `≤ cache cap` for
-  everything else, **including every token refresh**.
+  stops depending on your request rate entirely. Measured at the shipped
+  defaults, **1,658 req/s of protected traffic served against 0.381 req/s of
+  load on BroAuth**, p99 7.1 ms. What it costs you is revocation lag: **≤ the
+  poll interval**, for every routine revocation including token refresh.
 
 The formula is `X ≈ T/A + R/P` (live tokens ÷ cache cap, plus resource servers
-÷ poll interval). At 100,000 live tokens a 60-second cache cap costs 1,667
-introspections/s — exactly what not caching costs. The full derivation, the
-measured constants, and the corner where you cannot have all three are in
+÷ poll interval). At 100,000 live tokens the shipped 3,600 s cap costs 27.8
+introspections/s, leaving room for ~660 resource servers. The full derivation,
+the measured constants, and how to size the cap are in
 [examples/protected-api/README.md](examples/protected-api/README.md#sizing-the-cached-mode-the-formula-and-where-it-breaks).
 
 Read [examples/protected-api/README.md](examples/protected-api/README.md)

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO revocation_events (event_type, subject_id, set_payload)\n                   VALUES ('session_superseded', $1, $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ba90f42c75f3c1167ce4c5942fb7e87907113d1c7a8fde68a8685c2b2d754ed9"
+}

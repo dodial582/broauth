@@ -426,6 +426,31 @@ O(n)-per-request replay-store sweep that made cost grow with elapsed time, a
 missing single-flight that turned one cache expiry into ~30 introspections,
 and unbounded cache entry age that let a revoked token be accepted forever.
 
+**Step 4c - the root cause of that third one, fixed in the server.** Capping
+cache entry age bounded the symptom; the cause was that
+`SessionRepository::revoke_and_create` - the refresh grant's path, and the
+most frequent way a session stops being valid - revoked the old session and
+wrote no `revocation_events` row. Migration 0023 adds a `session_superseded`
+event type and the write now happens **inside the same transaction as the
+revocation**, because an event written outside it can be lost after the revoke
+commits, or land before it and let a consumer re-cache a dead token; either
+way the feed would lie about the database. It is its own event type rather
+than a reused `logout` so a consumer can distinguish routine rotation from a
+security revocation.
+
+Measured with the cache age cap **disabled**, so only the feed could act,
+driving a real `refresh_token` grant: the caching resource server refused the
+superseded token after **3,876 ms** against a 5,000 ms poll interval, having
+accepted 9 requests; the uncached control refused after **14.1 ms** having
+accepted none. Before the fix the same scenario returned `200` indefinitely.
+
+That moves the cache age cap from load-bearing to backstop, so its default is
+now the access-token lifetime (3,600 s) instead of tens of seconds. Re-measured
+at that default: **1,658.6 req/s of protected traffic served for 0.381 req/s
+of load on BroAuth**, hit ratio 0.9991, p99 7.1 ms. At 100,000 live tokens the
+revalidation term is 27.8/s rather than the 1,667/s a 60-second cap would
+cost, which leaves room for roughly 660 resource servers instead of ~16.
+
 **What did not change.** Every item in §7's "what this recommendation does not
 solve" still stands: the availability coupling is structural, offline and
 air-gapped resource servers remain impossible at any latency, audience

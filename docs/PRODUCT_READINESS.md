@@ -434,6 +434,8 @@ the report that recorded it. Nothing projected or extrapolated.
 | Token introspection, the per-request cost a resource server pays | **p50 1.695 ms, p95 2.556 ms, p99 4.703 ms** (300 samples, loopback — a remote resource server adds a network hop) | [ACCESS_TOKEN_FORMAT](ACCESS_TOKEN_FORMAT.md) |
 | Protected-request throughput, full chain through a real resource server | **117 req/s sustained, 2,401 requests, 0× 429**, end to end p50 7.5 ms, p99 12.8 ms — after the machine-tier fix; the same traffic was capped at 1.67 req/s before it | [ACCESS_TOKEN_FORMAT](ACCESS_TOKEN_FORMAT.md) |
 | Revocation lag, uncached (the default) | **11.8 ms, 0 requests accepted after revocation** | [protected-api README](../examples/protected-api/README.md) |
+| Cached protected traffic vs load it puts on BroAuth, at shipped defaults | **1,658.6 req/s served against 0.381 req/s** of issuer load (hit ratio 0.9991), p99 7.1 ms | [protected-api README](../examples/protected-api/README.md) |
+| Refresh supersession reaches a caching resource server via the feed alone | **3,876 ms** with the cache age cap disabled (poll interval 5,000 ms); uncached control **14.1 ms, 0 requests accepted** | [protected-api README](../examples/protected-api/README.md) |
 | Cached protected traffic vs load it puts on BroAuth | **1,655.7 req/s served against 0.199 req/s** of issuer load (cache hit ratio 1.0), p99 7.8 ms — issuer load is independent of request rate | [protected-api README](../examples/protected-api/README.md) |
 | Uncached ceiling | clean at **160 req/s**, failing at 200 — the global "cheap" service-protection refill | [protected-api README](../examples/protected-api/README.md) |
 | Resource-server ceiling, cached | **3,485 req/s clean** (p99 7.1 ms); asked for 6,000 it delivered 3,337 at ~181% CPU — true ceiling **UNKNOWN**, generator shares the host | [protected-api README](../examples/protected-api/README.md) |
@@ -554,24 +556,6 @@ hatch. Drop that escape hatch against a real HTTPS deployment.
   breaking change for any deployment that already relies on one token working
   everywhere, so it needs a migration path and a release note. Call it two to
   three days including tests and the docs, most of it not the code.
-- **The revocation feed does not carry every revocation, and the gap is the
-  most common one.** `SessionRepository::revoke_and_create` — the refresh
-  grant's path — revokes the old session and mints a new one **without**
-  writing a `revocation_events` row (**FACT**, read from `token.rs`; only
-  logout, account disable, credential revocation and the admin paths write
-  events). A resource server caching introspection therefore has nothing to
-  invalidate the superseded token. Demonstrated rather than argued (**LIVE
-  EVIDENCE**): with no cache-age cap, a caching resource server returned
-  `200` indefinitely for a token the issuer reported `active: false`, while
-  the uncached path returned `401` immediately. The shipped verifiers now cap
-  cache entry age, which bounds the exposure but pays for it in issuer load —
-  `T/A` in the sizing formula, and the reason `A` cannot be small at scale.
-  **Who closes it:** whoever owns the refresh path — emitting an event there
-  is a server change. **Rough cost:** small. A migration to widen the
-  `event_type` CHECK, one `RevocationEventRepository::record` call, and a test;
-  half a day. The payoff is that `A` could then be the access-token lifetime
-  (3,600 s) instead of tens of seconds, which is the difference between 27.8
-  and 1,667 introspections/s at 100k live tokens.
 - **The server's login ceiling is UNKNOWN.** OPAQUE puts the password KDF on
   the client by design, so the load generator saturates at roughly 17
   logins/s (~430 ms of Argon2 per login) long before the server does. The

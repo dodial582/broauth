@@ -231,9 +231,18 @@ export function createVerifier({
     }
     cache.pollIntervalMs ??= 5000;
     cache.maxEntries ??= 10_000;
-    // Deliberately finite. `Infinity` is accepted but means "trust the feed
-    // completely", which is wrong for any revocation the feed does not carry.
-    cache.maxAgeMs ??= 30_000;
+    // Aligned with BroAuth's access-token lifetime (3600s). Since migration
+    // 0023 every path that revokes a session emits a feed event - logout,
+    // account disable, credential revocation, recovery, account deletion, and
+    // refresh supersession - so this is no longer what bounds revocation. It
+    // is a backstop against a future path that revokes without emitting, and
+    // it is largely subsumed by the `exp` check below, which already stops an
+    // entry outliving its token. Lowering it buys a tighter backstop and
+    // costs T/maxAgeMs introspections per second: at 100,000 live tokens,
+    // 3600s costs 27.8/s and 60s costs 1,667/s, which is what not caching
+    // costs. `Infinity` is accepted and means "rely on the feed and `exp`
+    // alone".
+    cache.maxAgeMs ??= 3_600_000;
     pollTimer = setInterval(() => void pollFeed(), cache.pollIntervalMs);
     pollTimer.unref?.();
     void pollFeed();

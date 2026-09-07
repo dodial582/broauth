@@ -129,18 +129,23 @@ X  ≈   T / A        +        R / P
 | `R` | number of resource-server instances (each polls independently) |
 | `P` | `pollIntervalMs` — the feed poll interval, in seconds |
 
-**Measured constants**, one resource server, 1,655.7 protected req/s sustained
-for 60 s, 100,030 requests, all `200`:
+**Measured at the shipped defaults** (`A` = 3,600 s, `P` = 5 s), one resource
+server, 1,658.6 protected req/s sustained for 60 s, 100,030 requests, all
+`200`, 10 live tokens:
 
-| Term | Predicted | Measured |
-|---|---|---|
-| `T / A` with T=19, A=6 s | 3.17 /s | **3.46 /s** |
-| `R / P` with R=1, P=5 s | 0.20 /s | **0.199 /s** |
-| **Total against BroAuth** | 3.37 /s | **3.66 /s** — against a 160 /s ceiling |
+| Term | Measured |
+|---|---|
+| `T / A` — revalidation | **0.166 /s** (the 10 cold-start misses; at A=3,600 s revalidation is ~0 over a minute) |
+| `R / P` — feed polling | **0.216 /s** |
+| **Total against BroAuth** | **0.381 /s** — against a 160 /s ceiling |
 
-Protected-request latency at that rate: **p50 5.8 ms, p95 7.1 ms, p99 7.8 ms.**
-With `maxAgeMs` unset the same run gives a cache hit ratio of **1.0**, zero
-introspections, and **0.199 req/s** total — purely the feed poll.
+Cache hit ratio **0.9991**; protected-request latency **p50 5.9 ms, p95
+6.6 ms, p99 7.1 ms**.
+
+The formula was also checked where the revalidation term is large enough to
+see: forcing `A` down to 6 s with 19 tokens predicts 19/6 = 3.17 /s and
+measured **3.46 /s**, with feed polling at **0.199 /s** against a predicted
+0.20.
 
 Note what is absent from the formula: the request rate. Serving 1,655 req/s
 and serving 16 req/s put the same load on BroAuth.
@@ -163,60 +168,72 @@ req/s**, refilling continuously, shared across every caller. Measured
 uncached: clean at 100, 140 and 160 req/s with zero failures; at 200 req/s
 the bucket drains and failures begin.
 
-Rearranged, `T/A + R/P < 160` is a three-way corner:
+Rearranged, `T/A + R/P < 160` bounds how many resource servers you can run.
+At the shipped `A` = 3,600 s, revalidation costs `T/3600` and the rest is
+yours:
 
-| Live tokens `T` | Cache cap `A` needed to fit alone | What that means |
+| Live tokens `T` | `T/A` at A=3,600 s | Resource servers affordable at P=5 s |
 |---|---|---|
-| 1,000 | ≥ 6.3 s | any setting works |
-| 10,000 | ≥ 63 s | a minute of non-feed staleness |
-| 100,000 | **≥ 625 s (~10.4 min)** | and that leaves nothing for polling |
+| 1,000 | 0.28 /s | ~798 |
+| 10,000 | 2.8 /s | ~786 |
+| 100,000 | **27.8 /s** | **~661** |
 
-**At 100,000 live tokens a 60-second cache cap costs 1,667 introspections/s —
-exactly what not caching at all costs at the same scale.** The cache buys you
-nothing at that setting; the arithmetic is the same number by coincidence
-worth noticing, because 100,000/60 and 1,667 req/s of uncached traffic are the
-same load.
+**This is what closing the supersession gap bought.** `A` used to be the only
+thing bounding staleness for a refresh, so it had to be small — and at 100,000
+live tokens a 60-second `A` costs 1,667 introspections/s, which is *exactly*
+what not caching costs at that scale (100,000/60 = 1,667). Now that the feed
+carries supersession, `A` is a backstop and can sit at the token lifetime, so
+the same deployment pays **27.8 /s** instead. That is the whole difference.
 
-So, at 100k scale, pick one of:
+Lowering `A` still costs `T/A`, so if you want a tighter backstop, size it:
+`A ≥ T / (160 − R/P)`. At 100,000 tokens and P=5 s with one resource server
+that is `A ≥ 626 s`. Shard users across resource servers to reduce `T` per
+instance if you need `A` smaller than that.
 
-* **Sub-minute staleness for *every* revocation** — then you are effectively
-  uncached and need ~1,667 req/s of issuer capacity, 10× what a
-  single-instance deployment has.
-* **Bounded issuer load** — then `A` is minutes, and revocations the feed does
-  not carry take minutes to take effect.
-* **Fewer live tokens per resource server** — shard users across resource
-  servers so each holds a fraction of `T`. This is the only option that
-  escapes the trade rather than choosing a side of it.
+### The two revocation lags, and what is left in the second one
 
-Feed polling is the cheap term and rarely binds: at `P` = 5 s you can run
-~800 resource servers before polling alone reaches 160 /s.
+Before BroAuth's migration 0023 the refresh grant revoked the old session and
+wrote **no** `revocation_events` row, so the most frequent way a session stops
+being valid was invisible to the feed. Measured then, with the age cap
+disabled: a caching resource server returned **`200` indefinitely** for a token
+the issuer reported `active: false`.
 
-### The gap that makes `A` load-bearing
+That is fixed at the root. `SessionRepository::revoke_and_create` now writes a
+`session_superseded` event **in the same transaction as the revocation** —
+outside it, the event could be lost after the revoke committed, or land before
+it and let a consumer re-cache a dead token. Measured after the fix, with the
+age cap **disabled** so only the feed could act, driving a real
+`refresh_token` grant:
 
-`A` matters far more than it should, because **the feed does not carry every
-revocation.** BroAuth's refresh grant calls `SessionRepository::revoke_and_create`:
-it revokes the old session, mints a new one, and writes **no**
-`revocation_events` row. Only logout, account disable, credential revocation
-and the admin paths write events.
+| | Observed lag | Requests accepted after supersession |
+|---|---|---|
+| **Cached, feed only, no age cap** | **3,876 ms** (P = 5,000 ms) | 9 |
+| **Uncached (control)** | **14.1 ms** | **0** |
 
-Measured, and this is why `maxAgeMs` defaults to a finite value: with the cap
-disabled, a caching resource server returned **`200` indefinitely** for a
-token the issuer reported `active: false` — while the uncached path returned
-`401` immediately. With `maxAgeMs` set to 6 s the same token was accepted at
-+0 s and +2 s and refused from +4 s on.
+Reproduce with `refresh-supersession-drill.mjs`.
 
-So there are **two** revocation lags and you need both numbers:
+So the two lags now read:
 
 | Revocation kind | Lag |
 |---|---|
-| Logout, account disable, credential revoke, admin action | ≤ `P` (feed) |
-| **Everything else, including every token refresh** | ≤ `A` (cache cap) |
+| Logout, account deletion, account disable, credential revoke, recovery, admin action, **and refresh supersession** | ≤ `P` |
+| Everything else | see below |
 
-If BroAuth emitted a revocation event on refresh, `A` could safely be raised to
-the access-token lifetime (3,600 s → `T/A` = 27.8 /s at 100k, comfortably
-under the ceiling) and the second row would collapse into the first. That is a
-server-side change, and it is the single highest-value follow-up for anyone
-running the cached mode at scale.
+**What is actually left in the second bucket: nothing routine.** Every code
+path that sets `revoked_at` now emits an event — verified by enumeration, not
+assumption. Natural expiry needs no event at all, because introspection
+returns `exp` and the cache enforces it locally. What `A` still guards is
+narrow and worth stating exactly:
+
+* a future code path that revokes a session and forgets to emit — precisely
+  the bug that was just fixed, which is reason enough to keep a backstop;
+* an operator changing `sessions` directly in the database;
+* clock skew making a cached `exp` look further away than it is.
+
+`session_superseded` is deliberately its own event type rather than reusing
+`logout`, so a consumer can tell a routine rotation from a security
+revocation. If you alert on the feed, alert on the others and not this one:
+at 100,000 sessions on 3,600 s tokens it fires ~27.8 times a second all day.
 
 ### The resource server saturates before BroAuth does
 

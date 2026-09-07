@@ -149,12 +149,45 @@ impl<'a> SessionRepository<'a> {
         .execute(&mut *tx)
         .await?;
 
-        sqlx::query!(
-            r#"UPDATE sessions SET revoked_at = now() WHERE dpop_jkt = $1 AND revoked_at IS NULL"#,
+        let superseded: Vec<Uuid> = sqlx::query_scalar!(
+            r#"UPDATE sessions SET revoked_at = now()
+               WHERE dpop_jkt = $1 AND revoked_at IS NULL
+               RETURNING id"#,
             dpop_jkt,
         )
-        .execute(&mut *tx)
+        .fetch_all(&mut *tx)
         .await?;
+
+        // The revocation feed must carry this, and it must be written in the
+        // SAME transaction as the revocation itself.
+        //
+        // Written outside the transaction, the event could be lost after the
+        // revocation committed (a resource server then caches a dead token
+        // with nothing to invalidate it - the failure this whole change
+        // exists to close), or land before the revocation committed (a
+        // consumer invalidates, re-introspects, is told the token is still
+        // active, and re-caches it - the same hole by a different route).
+        // Either way the feed would be lying about the database. Inside the
+        // transaction there is no ordering to get wrong: the sequence number
+        // becomes visible exactly when `revoked_at` does.
+        //
+        // Only when something was actually superseded. A first login for this
+        // key revokes nothing, and emitting an event for it would be a false
+        // positive that costs every consumer a cache flush for that subject.
+        if !superseded.is_empty() {
+            sqlx::query!(
+                r#"INSERT INTO revocation_events (event_type, subject_id, set_payload)
+                   VALUES ('session_superseded', $1, $2)"#,
+                user_id,
+                serde_json::json!({
+                    "superseded_session_ids":
+                        superseded.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+                    "reason": "refresh",
+                }),
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
 
         let row = sqlx::query!(
             r#"INSERT INTO sessions (user_id, dpop_jkt, expires_at) VALUES ($1, $2, $3) RETURNING id"#,

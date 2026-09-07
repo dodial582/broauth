@@ -66,7 +66,7 @@ _INFLIGHT_LOCK = threading.Lock()
 
 
 def enable_cache(
-    *, issuer, feed_token, poll_interval=5.0, max_entries=10_000, max_age=30.0
+    *, issuer, feed_token, poll_interval=5.0, max_entries=10_000, max_age=3600.0
 ):
     """Start caching introspection results, polling the revocation feed.
 
@@ -78,8 +78,9 @@ def enable_cache(
         "feed_token": feed_token,
         "poll_interval": poll_interval,
         "max_entries": max_entries,
-        # Hard cap on staleness for revocations the feed does not carry - the
-        # refresh grant's revoke_and_create writes no event. Costs issuer
+        # Backstop only, since BroAuth migration 0023: every path that
+        # revokes a session now emits a feed event, including refresh
+        # supersession. Aligned with the access-token lifetime. Costs issuer
         # load: T live tokens re-introspect at T/max_age per second.
         "max_age": max_age,
     }

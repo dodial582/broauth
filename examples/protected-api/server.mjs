@@ -30,7 +30,7 @@ const FEED_TOKEN = process.env.BROAUTH_REVOCATION_FEED_TOKEN;
 const POLL_MS = Number(process.env.BROAUTH_FEED_POLL_MS ?? 5000);
 // Hard cap on cache staleness, including for revocations the feed does not
 // carry. Costs issuer load - see the sizing section of the README.
-const MAX_AGE_MS = Number(process.env.BROAUTH_CACHE_MAX_AGE_MS ?? 30000);
+const MAX_AGE_MS = Number(process.env.BROAUTH_CACHE_MAX_AGE_MS ?? 3600000);
 const verify = createVerifier({
   issuer: ISSUER,
   ...(FEED_TOKEN
@@ -40,9 +40,9 @@ const verify = createVerifier({
 if (FEED_TOKEN) {
   console.log(
     `[protected-api] introspection cache ON: feed polled every ${POLL_MS}ms, entries ` +
-      `capped at ${MAX_AGE_MS}ms - revocation lag is up to ~${POLL_MS}ms for events the ` +
-      `feed carries, and up to ~${MAX_AGE_MS}ms for everything else (a refresh writes ` +
-      `no feed event)`,
+      `capped at ${MAX_AGE_MS}ms - revocation lag is up to ~${POLL_MS}ms. Since BroAuth ` +
+      `migration 0023 the feed also carries refresh supersession, so the cap is a ` +
+      `backstop rather than the primary bound`,
   );
 } else {
   console.log("[protected-api] introspection cache OFF - revocation is immediate");

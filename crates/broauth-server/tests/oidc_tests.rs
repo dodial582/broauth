@@ -1542,3 +1542,106 @@ async fn revocation_feed_reports_a_cursor_that_is_ahead_of_the_feed(pool: PgPool
         "the consumer needs to know where the feed actually ends: {body:?}"
     );
 }
+
+/// The refresh grant supersedes a session, and until migration 0023 the feed
+/// did not carry it - the single most frequent way a session stops being
+/// valid was invisible to every caching resource server
+/// (docs/ACCESS_TOKEN_FORMAT.md).
+#[sqlx::test]
+async fn superseding_a_session_writes_a_feed_event_in_the_same_transaction(pool: PgPool) {
+    let (state, _guard) = test_state(pool).await;
+    let app = router(state.clone());
+    let user_id: uuid::Uuid =
+        register_user(&app, "supersede@example.com", b"a perfectly good password")
+            .await
+            .parse()
+            .unwrap();
+
+    let sessions = SessionRepository::new(&state.pool);
+    let jkt = "a-stable-thumbprint-for-this-test";
+    let ttl = chrono::Utc::now() + chrono::Duration::seconds(3600);
+
+    // First call supersedes nothing.
+    let first = sessions.revoke_and_create(jkt, user_id, ttl).await.unwrap();
+    let after_first: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM revocation_events WHERE event_type = 'session_superseded'",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        after_first, 0,
+        "a first session for a key supersedes nothing - emitting an event would \
+         cost every feed consumer a needless cache flush for this subject"
+    );
+
+    // Second call supersedes the first.
+    let second = sessions.revoke_and_create(jkt, user_id, ttl).await.unwrap();
+    assert_ne!(first, second);
+
+    let (event_subject, payload): (uuid::Uuid, serde_json::Value) = sqlx::query_as(
+        "SELECT subject_id, set_payload FROM revocation_events
+         WHERE event_type = 'session_superseded' ORDER BY sequence_number DESC LIMIT 1",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(event_subject, user_id, "the feed keys on subject");
+    assert_eq!(
+        payload["superseded_session_ids"],
+        json!([first.to_string()]),
+        "the event must name the session it superseded: {payload}"
+    );
+    assert_eq!(payload["reason"], json!("refresh"));
+
+    // Same transaction: the revocation and the event are both visible, and a
+    // consumer reading the feed can never see one without the other.
+    let old_still_active = sessions.find_active_by_id(first).await.unwrap();
+    assert!(
+        old_still_active.is_none(),
+        "the superseded session must be revoked wherever its event is visible"
+    );
+    assert!(
+        sessions.find_active_by_id(second).await.unwrap().is_some(),
+        "the replacement session must be live"
+    );
+}
+
+/// The event has to reach the feed endpoint, not merely the table.
+#[sqlx::test]
+async fn a_superseded_session_appears_on_the_revocation_feed(pool: PgPool) {
+    let (mut state, _guard) = test_state(pool).await;
+    state.revocation_feed_token = Some(FEED_SECRET.to_string());
+    let app = router(state.clone());
+    let auth = format!("Bearer {FEED_SECRET}");
+    let user_id: uuid::Uuid = register_user(
+        &app,
+        "supersede-feed@example.com",
+        b"a perfectly good password",
+    )
+    .await
+    .parse()
+    .unwrap();
+
+    let sessions = SessionRepository::new(&state.pool);
+    let jkt = "another-stable-thumbprint";
+    let ttl = chrono::Utc::now() + chrono::Duration::seconds(3600);
+    sessions.revoke_and_create(jkt, user_id, ttl).await.unwrap();
+
+    let (_, before) = feed_get(&app, "?since=0", Some(&auth)).await;
+    let cursor = before["next_since"].as_i64().unwrap();
+
+    sessions.revoke_and_create(jkt, user_id, ttl).await.unwrap();
+
+    let (status, body) = feed_get(&app, &format!("?since={cursor}"), Some(&auth)).await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    let events = body["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1, "exactly the supersession: {body:?}");
+    assert_eq!(events[0]["event_type"], json!("session_superseded"));
+    assert_eq!(events[0]["subject_id"], json!(user_id.to_string()));
+    assert_ne!(
+        events[0]["event_type"],
+        json!("logout"),
+        "a routine rotation must be distinguishable from a security revocation"
+    );
+}

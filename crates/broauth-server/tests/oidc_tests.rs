@@ -63,6 +63,7 @@ async fn test_state(pool: PgPool) -> (AppState, common::SignerGuard) {
             pool,
             issuer: Arc::new(issuer),
             issuer_url: "https://broauth.test".to_string(),
+            revocation_feed_token: None,
             http_client,
             at_rest_identity: Arc::new(age::x25519::Identity::generate()),
             dpop_validity_seconds: 60,
@@ -1363,5 +1364,181 @@ async fn introspection_reports_a_revoked_session_as_inactive(pool: PgPool) {
         after,
         json!({"active": false}),
         "a revoked session must introspect inactive, and reveal nothing else"
+    );
+}
+
+/// The revocation feed (`routes::oidc::revocations`). It is a bulk disclosure
+/// of which subjects were revoked and when, so these pin the gate as much as
+/// the data.
+const FEED_SECRET: &str = "a-long-random-revocation-feed-secret-value";
+
+async fn feed_get(app: &Router, query: &str, auth: Option<&str>) -> (StatusCode, Value) {
+    let mut builder = Request::builder()
+        .method("GET")
+        .uri(format!("/v1/oidc/revocations{query}"));
+    if let Some(a) = auth {
+        builder = builder.header("Authorization", a);
+    }
+    let response = app
+        .clone()
+        .oneshot(builder.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[sqlx::test]
+async fn revocation_feed_is_absent_entirely_when_no_secret_is_configured(pool: PgPool) {
+    let (state, _guard) = test_state(pool).await;
+    assert!(
+        state.revocation_feed_token.is_none(),
+        "the feed must be off unless an operator opts in"
+    );
+    let app = router(state);
+
+    let (status, _) = feed_get(&app, "?since=0", Some(&format!("Bearer {FEED_SECRET}"))).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "an unconfigured feed must look absent, not merely locked - 401 would \
+         confirm the capability exists on a deployment that never asked for it"
+    );
+}
+
+#[sqlx::test]
+async fn revocation_feed_rejects_a_missing_or_wrong_secret(pool: PgPool) {
+    let (mut state, _guard) = test_state(pool).await;
+    state.revocation_feed_token = Some(FEED_SECRET.to_string());
+    let app = router(state);
+
+    let (no_auth, _) = feed_get(&app, "?since=0", None).await;
+    assert_eq!(no_auth, StatusCode::UNAUTHORIZED);
+
+    let (wrong, _) = feed_get(&app, "?since=0", Some("Bearer not-the-secret")).await;
+    assert_eq!(wrong, StatusCode::UNAUTHORIZED);
+
+    // Same length as the real secret: the comparison must not be a prefix test.
+    let same_len = "b".repeat(FEED_SECRET.len());
+    let (near, _) = feed_get(&app, "?since=0", Some(&format!("Bearer {same_len}"))).await;
+    assert_eq!(near, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test]
+async fn revocation_feed_returns_events_in_sequence_order_with_an_advancing_cursor(pool: PgPool) {
+    let (mut state, _guard) = test_state(pool).await;
+    state.revocation_feed_token = Some(FEED_SECRET.to_string());
+    let app = router(state.clone());
+    let auth = format!("Bearer {FEED_SECRET}");
+
+    let email = "feed-user@example.com";
+    let password = b"a perfectly good password";
+    let user_id = register_user(&app, email, password).await;
+    let subject: uuid::Uuid = user_id.parse().unwrap();
+
+    let repo = broauth_server::repository::RevocationEventRepository::new(&state.pool);
+    for kind in ["logout", "account_disabled", "credential_revoked"] {
+        repo.record(kind, subject, &json!({"events": {}}))
+            .await
+            .unwrap();
+    }
+
+    let (status, body) = feed_get(&app, "?since=0", Some(&auth)).await;
+    assert_eq!(status, StatusCode::OK, "{body:?}");
+    let events = body["events"].as_array().unwrap();
+    assert_eq!(
+        events.len(),
+        3,
+        "all three events must be returned: {body:?}"
+    );
+
+    let seqs: Vec<i64> = events
+        .iter()
+        .map(|e| e["sequence_number"].as_i64().unwrap())
+        .collect();
+    assert!(
+        seqs.windows(2).all(|w| w[0] < w[1]),
+        "events must be strictly ascending by sequence number: {seqs:?}"
+    );
+    assert_eq!(events[0]["event_type"], json!("logout"));
+    assert_eq!(events[0]["subject_id"], json!(user_id));
+    assert_eq!(body["next_since"], json!(*seqs.last().unwrap()));
+    assert_eq!(body["has_more"], json!(false));
+    assert_eq!(body["oldest_available"], json!(seqs[0]));
+
+    // Polling again from the returned cursor yields nothing new and does not
+    // move the cursor backwards.
+    let (_, empty) = feed_get(
+        &app,
+        &format!("?since={}", seqs.last().unwrap()),
+        Some(&auth),
+    )
+    .await;
+    assert_eq!(empty["events"].as_array().unwrap().len(), 0);
+    assert_eq!(empty["next_since"], json!(*seqs.last().unwrap()));
+
+    // The set_payload is deliberately not exposed.
+    assert!(
+        events[0].get("set_payload").is_none(),
+        "the feed must not return the full Security Event Token"
+    );
+}
+
+#[sqlx::test]
+async fn revocation_feed_bounds_the_page_and_reports_more(pool: PgPool) {
+    let (mut state, _guard) = test_state(pool).await;
+    state.revocation_feed_token = Some(FEED_SECRET.to_string());
+    let app = router(state.clone());
+    let auth = format!("Bearer {FEED_SECRET}");
+
+    let user_id = register_user(&app, "feed-page@example.com", b"a perfectly good password").await;
+    let subject: uuid::Uuid = user_id.parse().unwrap();
+    let repo = broauth_server::repository::RevocationEventRepository::new(&state.pool);
+    for _ in 0..5 {
+        repo.record("logout", subject, &json!({})).await.unwrap();
+    }
+
+    let (_, page) = feed_get(&app, "?since=0&limit=2", Some(&auth)).await;
+    assert_eq!(page["events"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        page["has_more"],
+        json!(true),
+        "a full page must tell the consumer to poll again immediately"
+    );
+
+    // A consumer asking for more than the cap gets the cap, not an error.
+    let (status, big) = feed_get(&app, "?since=0&limit=100000", Some(&auth)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(big["events"].as_array().unwrap().len() <= 1000);
+}
+
+/// If the feed moves backwards under a consumer - a restore from a backup
+/// older than its cursor - an empty page would read as "nothing new" and the
+/// consumer would keep serving stale cached authorization decisions. It must
+/// be told instead.
+#[sqlx::test]
+async fn revocation_feed_reports_a_cursor_that_is_ahead_of_the_feed(pool: PgPool) {
+    let (mut state, _guard) = test_state(pool).await;
+    state.revocation_feed_token = Some(FEED_SECRET.to_string());
+    let app = router(state.clone());
+    let auth = format!("Bearer {FEED_SECRET}");
+
+    let user_id = register_user(&app, "feed-ahead@example.com", b"a perfectly good password").await;
+    let subject: uuid::Uuid = user_id.parse().unwrap();
+    broauth_server::repository::RevocationEventRepository::new(&state.pool)
+        .record("logout", subject, &json!({}))
+        .await
+        .unwrap();
+
+    let (status, body) = feed_get(&app, "?since=999999999", Some(&auth)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body:?}");
+    assert_eq!(body["error"], json!("cursor_ahead_of_feed"));
+    assert!(
+        body["newest_available"].as_i64().is_some(),
+        "the consumer needs to know where the feed actually ends: {body:?}"
     );
 }

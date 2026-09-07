@@ -150,6 +150,10 @@ fn machine_routes() -> Router<AppState> {
         // every negative answer is byte-identical. See the module docs for
         // the disclosure this does and does not represent.
         .route("/v1/oidc/introspect", post(oidc::introspect))
+        // The revocation feed. Gated on BROAUTH_REVOCATION_FEED_TOKEN and
+        // 404 when unset - it is a bulk disclosure of who was revoked and
+        // when, not a per-token lookup. See routes::oidc::revocations.
+        .route("/v1/oidc/revocations", get(oidc::revocations))
 }
 
 /// Builds the `CorsLayer` applied to `api_routes` alone. Safe-by-default:

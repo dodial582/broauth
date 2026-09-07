@@ -142,11 +142,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
+    // Absent by default: the revocation feed stays 404 unless an operator
+    // deliberately turns it on (routes::oidc::revocations explains why).
+    let revocation_feed_token = std::env::var("BROAUTH_REVOCATION_FEED_TOKEN")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
+    if revocation_feed_token.is_some() {
+        tracing::info!("revocation feed enabled at GET /v1/oidc/revocations");
+    }
+
     let state = AppState {
         pool,
         policy,
         issuer: Arc::new(issuer),
         issuer_url,
+        revocation_feed_token,
         http_client: reqwest::Client::new(),
         at_rest_identity: Arc::new(at_rest_identity),
         dpop_validity_seconds,

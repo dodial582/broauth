@@ -1,0 +1,226 @@
+//! `GET /v1/oidc/revocations?since=<cursor>` - the revocation feed.
+//!
+//! # Why this exists
+//!
+//! BroAuth's access token is opaque, so a resource server must introspect
+//! every protected request to learn the key binding (RFC 9449 §6.2). That is
+//! correct and it is also one call to BroAuth per call to *your* API - a
+//! latency add, a hard availability dependency, and 1:1 traffic coupling
+//! (docs/ACCESS_TOKEN_FORMAT.md).
+//!
+//! This endpoint is what lets a resource server cache introspection results
+//! without giving up bounded revocation. It polls this feed every N seconds,
+//! keeps a local set of revoked subjects, and invalidates cache entries the
+//! moment a subject appears. Revocation lag becomes the poll interval instead
+//! of the cache TTL, and the per-request call becomes one poll per N seconds
+//! shared across every request.
+//!
+//! `revocation_events` has existed since migration 0005 and has been written
+//! on every logout, account disable, credential revocation and recovery since
+//! then. Until now nothing read it.
+//!
+//! # Authorization: this endpoint is NOT public, and is off by default
+//!
+//! Introspection can be unauthenticated because you must already hold a token
+//! to ask about it and every negative answer is identical. **This feed is a
+//! different kind of object.** It is a bulk disclosure: read it and you learn
+//! which subjects were revoked, in what order, when, and why - `account_disabled`
+//! in particular reveals moderation activity, and the timing alone is an
+//! intelligence signal about a deployment's operations. There is no
+//! "you must already hold it" argument available here, because the feed is
+//! exactly the thing that tells you what you did not already know.
+//!
+//! So it requires a bearer secret, supplied out of band:
+//!
+//! ```text
+//! BROAUTH_REVOCATION_FEED_TOKEN=<a long random string>
+//! GET /v1/oidc/revocations?since=0
+//! Authorization: Bearer <that string>
+//! ```
+//!
+//! **Unset means the route returns 404**, exactly as if it did not exist -
+//! not 401, which would confirm the feature is present and merely locked. A
+//! capability that leaks operational history should not appear on a
+//! deployment that never asked for it, and should not be discoverable there.
+//!
+//! Why a shared secret rather than something more sophisticated:
+//!
+//! * **Not an OAuth client credential.** Every client this server registers
+//!   is public (`token_endpoint_auth_method: none`); there is no secret to
+//!   check.
+//! * **Not an admin credential.** Reading the feed is routine infrastructure
+//!   work done continuously by every resource server. Requiring a
+//!   FROST-signed admin credential would put an operator's highest-privilege
+//!   material into a polling loop, which is worse, not better.
+//! * **Not a user access token.** Any authenticated user would then be able
+//!   to read every other user's revocation history. Plainly wrong.
+//! * **A shared secret matches the actual trust relationship.** A resource
+//!   server is first-party infrastructure deployed by the same operator as
+//!   BroAuth itself. It already holds a database password or equivalent. This
+//!   is the same kind of credential, configured the same way, and it is
+//!   honest about being one.
+//!
+//! Its limits, stated rather than glossed: a shared secret does not identify
+//! *which* resource server is calling, cannot be rotated per consumer, and
+//! grants all-or-nothing access to the whole feed. A deployment that needs
+//! per-consumer identity, revocation, or partial views wants mTLS or a real
+//! service-credential system, and this is not that.
+//!
+//! # Cursor semantics a consumer must implement
+//!
+//! `sequence_number` is a `BIGSERIAL`: **monotonic, not contiguous.** A
+//! rolled-back transaction burns a value no row ever carries, so a gap is
+//! normal and must never be read as loss.
+//!
+//! * **Start** at `since=0` to build initial state, then always pass the
+//!   `next_since` from the previous response.
+//! * **Fell behind the retained window**: if `oldest_available` in the
+//!   response is greater than `your_since + 1`, events between your cursor
+//!   and the oldest retained row are gone. Discard all local state and
+//!   restart from `since=0`. (Nothing prunes this table today, so this cannot
+//!   currently happen - it is specified because a retention policy would
+//!   otherwise silently break every consumer written before it.)
+//! * **Cursor ahead of the feed**: a `409 cursor_ahead_of_feed` means your
+//!   cursor is higher than any sequence number that exists - the database was
+//!   restored from a backup taken before your last poll, or rebuilt. Your
+//!   cached state may now be wrong in the unsafe direction. Discard it and
+//!   restart from `since=0`.
+//! * **Bounded response**: `limit` defaults to 100 and is capped at 1000.
+//!   `has_more` tells you to poll again immediately rather than waiting for
+//!   the next interval.
+use axum::Json;
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use serde::{Deserialize, Serialize};
+
+use crate::repository::RevocationEventRepository;
+use crate::state::AppState;
+
+const DEFAULT_LIMIT: i64 = 100;
+const MAX_LIMIT: i64 = 1000;
+
+#[derive(Deserialize)]
+pub struct RevocationsQuery {
+    #[serde(default)]
+    since: i64,
+    limit: Option<i64>,
+}
+
+#[derive(Serialize)]
+pub struct RevocationEventOut {
+    sequence_number: i64,
+    event_type: String,
+    subject_id: String,
+    occurred_at: String,
+}
+
+#[derive(Serialize)]
+pub struct RevocationsResponse {
+    events: Vec<RevocationEventOut>,
+    next_since: i64,
+    has_more: bool,
+    /// The lowest sequence number still retained. A consumer whose cursor is
+    /// below this has missed events and must rebuild from zero.
+    oldest_available: Option<i64>,
+}
+
+/// Constant-time comparison so the configured secret cannot be recovered a
+/// byte at a time from response timing.
+fn secret_matches(configured: &str, presented: &str) -> bool {
+    if configured.len() != presented.len() {
+        return false;
+    }
+    configured
+        .bytes()
+        .zip(presented.bytes())
+        .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+        == 0
+}
+
+pub async fn revocations(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<RevocationsQuery>,
+) -> Response {
+    // Not configured => the route does not exist. See the module docs.
+    let Some(configured) = state.revocation_feed_token.as_deref() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+
+    let presented = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("");
+    if !secret_matches(configured, presented) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            [("WWW-Authenticate", "Bearer")],
+            Json(serde_json::json!({"error": "invalid_token"})),
+        )
+            .into_response();
+    }
+
+    if q.since < 0 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "since must not be negative"})),
+        )
+            .into_response();
+    }
+    let limit = q.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
+
+    let repo = RevocationEventRepository::new(&state.pool);
+    let bounds = match repo.bounds().await {
+        Ok(b) => b,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+
+    // A cursor past the end of the feed means the feed moved backwards under
+    // the consumer - a restore from an older backup, or a rebuild. Say so
+    // explicitly rather than returning an empty page, which the consumer
+    // would read as "nothing new" and keep serving stale cached decisions.
+    if let Some((_, newest)) = bounds
+        && q.since > newest
+    {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "cursor_ahead_of_feed",
+                "error_description":
+                    "your cursor is higher than any sequence number in the feed; the feed \
+                     was restored or rebuilt. Discard cached state and restart from since=0.",
+                "newest_available": newest,
+            })),
+        )
+            .into_response();
+    }
+
+    let rows = match repo.since(q.since, limit).await {
+        Ok(r) => r,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let has_more = rows.len() as i64 == limit;
+    let next_since = rows.last().map(|r| r.sequence_number).unwrap_or(q.since);
+
+    (
+        StatusCode::OK,
+        [("cache-control", "no-store")],
+        Json(RevocationsResponse {
+            events: rows
+                .into_iter()
+                .map(|r| RevocationEventOut {
+                    sequence_number: r.sequence_number,
+                    event_type: r.event_type,
+                    subject_id: r.subject_id.to_string(),
+                    occurred_at: r.occurred_at.to_rfc3339(),
+                })
+                .collect(),
+            next_since,
+            has_more,
+            oldest_available: bounds.map(|(oldest, _)| oldest),
+        }),
+    )
+        .into_response()
+}

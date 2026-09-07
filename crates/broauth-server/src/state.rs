@@ -28,6 +28,14 @@ pub struct AppState {
     /// `IssuerConfig` (cryptographic material only) is the right place for
     /// a deployment-address string like this.
     pub issuer_url: String,
+    /// Shared secret gating `GET /v1/oidc/revocations`, from
+    /// `BROAUTH_REVOCATION_FEED_TOKEN`. `None` - the default - makes that
+    /// route return 404 as though it did not exist, so a deployment that
+    /// never asked for the feed does not advertise a capability that
+    /// discloses which subjects were revoked and when. See
+    /// `routes::oidc::revocations` for why a shared secret is the right
+    /// credential here and what it does not give you.
+    pub revocation_feed_token: Option<String>,
     /// Shared HTTP client this coordinator uses to reach real, separate
     /// `broauth-signer` processes for every FROST signing ceremony
     /// (`credential::frost_sign`, `id_token::build_id_token`) -

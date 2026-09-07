@@ -1,4 +1,4 @@
-//! Per-route rate limiting, applied in four named tiers, backed by
+//! Per-route rate limiting, applied in five named tiers, backed by
 //! `rate_limit_counters` and `service_protection_buckets` (Postgres)
 //! rather than in-process state.
 //!
@@ -117,6 +117,67 @@ pub const ADMIN_RATE_WINDOW_SECONDS: i64 = 60;
 pub const DEFAULT_RATE_LIMIT: i64 = 100;
 pub const DEFAULT_RATE_WINDOW_SECONDS: i64 = 60;
 
+/// **Machine-to-machine tier** - `/v1/oidc/introspect` and
+/// `/v1/oidc/revocations`, the two routes a *resource server* calls on its
+/// own behalf rather than on behalf of a browser.
+///
+/// **Why these cannot sit on the default tier.** A resource server validating
+/// a DPoP-bound access token must introspect it (RFC 9449 §6.2) because
+/// BroAuth's access token is opaque, so its introspection rate *is* its
+/// inbound protected-request rate. On `DEFAULT_RATE_LIMIT` that resource
+/// server gets 100 per 60 seconds from its single IP - **1.67 req/s** - which
+/// makes the integration path this project documents and ships worked
+/// examples for unusable above toy traffic. Measured: a 300-sample latency
+/// run against `/v1/oidc/introspect` failed with HTTP 429 before it could
+/// collect a single sample.
+///
+/// **Why raising `DEFAULT_RATE_LIMIT` instead would be wrong.** That tier
+/// also covers `/v1/me`, `/v1/oidc/token`, `/v1/oidc/userinfo` and dynamic
+/// client registration - browser-facing routes where 100/60s per IP is the
+/// correct actor-fairness budget. Loosening all of them to fix one
+/// machine-to-machine route would trade a real control for an unrelated
+/// problem.
+///
+/// **Why a loose per-IP budget is defensible *here specifically*.** The
+/// per-client bucket encodes attack cost (see §1 of the security model). The
+/// attack this route invites is token scanning, and the control that defeats
+/// scanning is not the rate limit: a session id is a v4 UUID (122 bits of
+/// entropy) and every negative answer is byte-identical, so an attacker
+/// learns nothing at any rate. Tightening this number does not buy security
+/// against the threat that actually exists on this route; it only breaks the
+/// legitimate caller. Resource exhaustion - the concern that *is* real for an
+/// unauthenticated endpoint - is handled by the service-protection layer,
+/// which stays fully engaged on the "cheap" class below.
+///
+/// **This does not contradict the deployment hazard documented on
+/// `RateLimitConfig`.** That warning is about *misconfiguration*: a missing
+/// `TRUSTED_PROXY_IPS` silently collapsing every user's traffic into one
+/// bucket, so per-IP fairness stops working without anyone noticing. Here,
+/// one bucket per resource server is the *correct* granularity, because a
+/// resource server genuinely is one actor. One says "per-IP fairness broke
+/// silently"; this says "per-IP fairness is not the control that matters on
+/// this route". Both are true.
+///
+/// **The number.** 9,000 per 60 seconds = **150 req/s** per resource server,
+/// chosen to sit just under the default `service_cheap_refill_per_second`
+/// (160/s) so that a single resource server can reach the deployment's real
+/// sustained capacity while the global token bucket - not this counter -
+/// remains the mechanism that resolves contention between several of them.
+/// This follows the same principle the login tier's comment states: one
+/// caller can reach documented peak, and the shared headroom stays shared.
+///
+/// **What this does NOT fix, stated here so the number is not misread.**
+/// 150 req/s per resource server removes the per-IP cap, but the global
+/// "cheap" bucket refills at 160/s, and that is the next binding constraint.
+/// A 100,000-session deployment whose users each make one API call a minute
+/// implies ~1,667 protected req/s, an order of magnitude past it. Per-request
+/// introspection does not scale to that on this hardware no matter what this
+/// constant says - which is precisely why `/v1/oidc/revocations` exists and
+/// why the shipped verifiers can cache against it
+/// (docs/ACCESS_TOKEN_FORMAT.md).
+pub const MACHINE_RATE_LIMIT: i64 = 9_000;
+pub const MACHINE_RATE_WINDOW_SECONDS: i64 = 60;
+
 /// **The two FROST-ceremony-triggering routes** (`register/finish`,
 /// `recovery/redeem`) - RL-004 (docs/RATE_LIMITING_SECURITY_MODEL.md):
 /// each of these calls performs a real network round trip to the
@@ -202,6 +263,12 @@ pub const CLIENT_RATE_WINDOW_SECONDS: i64 = 60;
 /// the deployment lands in one per-IP bucket, capping the whole service at
 /// `DEFAULT_RATE_LIMIT` (100/60s = 1.67 req/s) no matter what these
 /// values say.
+///
+/// Not to be confused with `MACHINE_RATE_LIMIT`'s reasoning, which
+/// *deliberately* gives one IP a large budget on two machine-to-machine
+/// routes. This paragraph is about per-IP fairness breaking by accident for
+/// everyone; that one is about per-IP fairness being the wrong control for a
+/// route whose legitimate caller really is a single machine.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RateLimitConfig {
     pub service_cheap_capacity: f64,
@@ -495,6 +562,37 @@ pub async fn default_tier(
         client_ip,
         DEFAULT_RATE_LIMIT,
         DEFAULT_RATE_WINDOW_SECONDS,
+        "cheap",
+        state.rate_limits.service_cheap_capacity,
+        state.rate_limits.service_cheap_refill_per_second,
+    )
+    .await
+    {
+        Ok((true, _)) => next.run(request).await,
+        Ok((false, retry_after)) => rate_limited_response(retry_after),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// Machine-to-machine routes - see `MACHINE_RATE_LIMIT` for why these do not
+/// belong on the default tier. Service class is "cheap": both are a single
+/// indexed SELECT.
+pub async fn machine_tier(
+    State(state): State<AppState>,
+    matched_path: MatchedPath,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    request: Request,
+    next: Next,
+) -> Response {
+    let client_ip = resolve_client_ip(peer.ip(), &headers, &state.trusted_proxy_ips);
+    match enforce(
+        &state,
+        "machine",
+        matched_path.as_str(),
+        client_ip,
+        MACHINE_RATE_LIMIT,
+        MACHINE_RATE_WINDOW_SECONDS,
         "cheap",
         state.rate_limits.service_cheap_capacity,
         state.rate_limits.service_cheap_refill_per_second,

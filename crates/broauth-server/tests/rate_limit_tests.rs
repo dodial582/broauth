@@ -17,7 +17,7 @@ use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use broauth_server::rate_limit::LOGIN_RATE_LIMIT;
+use broauth_server::rate_limit::{DEFAULT_RATE_LIMIT, LOGIN_RATE_LIMIT};
 use broauth_server::routes::router;
 use broauth_server::state::AppState;
 use http_body_util::BodyExt;
@@ -489,6 +489,69 @@ async fn service_protection_bucket_recovers_within_seconds_not_a_60_second_windo
         StatusCode::TOO_MANY_REQUESTS,
         "after waiting {wait_seconds:.1}s (well short of the old 60s window) \
          for tokens to refill, a fresh request must succeed: {body:?}"
+    );
+    Ok(())
+}
+
+/// THE REGRESSION TEST for the resource-server throughput barrier
+/// (docs/ACCESS_TOKEN_FORMAT.md §3). `/v1/oidc/introspect` used to sit on the
+/// default tier, so a resource server - which must introspect once per
+/// protected request, because BroAuth's access token is opaque - got
+/// `DEFAULT_RATE_LIMIT` (100/60s) from its single IP: 1.67 req/s, which made
+/// the integration path this project ships worked examples for unusable. It
+/// was found by a latency measurement failing with 429 before it could
+/// collect one sample. This proves the route now has a budget a real resource
+/// server can actually use.
+#[sqlx::test]
+async fn introspection_is_not_capped_at_the_default_tiers_budget(pool: PgPool) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state);
+
+    // Comfortably past DEFAULT_RATE_LIMIT (100), while staying under this
+    // file's TEST_RATE_LIMITS service-protection capacity (250) so that what
+    // is being measured is the per-client tier and not the shared bucket.
+    let attempts = DEFAULT_RATE_LIMIT + 50;
+    for i in 0..attempts {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/v1/oidc/introspect")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from("token=00000000-0000-4000-8000-000000000000"))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_ne!(
+            response.status(),
+            StatusCode::TOO_MANY_REQUESTS,
+            "introspection request {i} of {attempts} was rate limited; a resource server \
+             calls this once per protected request, so the default tier's 100/60s \
+             (1.67 req/s) is not a usable budget for it"
+        );
+    }
+    Ok(())
+}
+
+/// The loosened budget must not have leaked onto the browser-facing tier.
+#[sqlx::test]
+async fn the_machine_tier_budget_does_not_apply_to_default_tier_routes(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state);
+
+    // `/v1/oidc/userinfo` stays on the default tier: past 100 requests from
+    // one IP it must still shut the caller out.
+    let mut saw_429 = false;
+    for _ in 0..(DEFAULT_RATE_LIMIT + 5) {
+        let (status, _) = send(&app, "GET", "/v1/oidc/userinfo", None).await;
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            saw_429 = true;
+            break;
+        }
+    }
+    assert!(
+        saw_429,
+        "default-tier routes must keep their 100/60s per-IP budget - the machine \
+         tier's larger budget is scoped to machine_routes() alone"
     );
     Ok(())
 }

@@ -130,13 +130,26 @@ fn api_routes() -> Router<AppState> {
         .route("/.well-known/jwks.json", get(oidc::jwks))
         .route("/v1/oidc/token", post(oidc::token))
         .route("/v1/oidc/userinfo", get(oidc::userinfo))
-        // RFC 7662. Unauthenticated by necessity - every client this
-        // server registers is public - but you must already hold the
-        // token to ask about it, and every negative answer is identical.
-        // See the module docs for the disclosure this does and does not
-        // represent.
-        .route("/v1/oidc/introspect", post(oidc::introspect))
         .route("/v1/oidc/register", post(oidc::register_client))
+}
+
+/// The machine-to-machine surface: routes a *resource server* calls on its
+/// own behalf, at its own inbound request rate, rather than on behalf of a
+/// browser. Both are unauthenticated by necessity - every client this server
+/// registers is public, so there is no secret to demand - and both are
+/// deliberately outside `cors_layer`, because nothing here is called from a
+/// browser and advertising them cross-origin would only widen their reach.
+///
+/// They get `rate_limit::machine_tier` rather than the default tier: see
+/// `rate_limit::MACHINE_RATE_LIMIT` for why 100/60s per IP makes the
+/// documented integration path unusable, and why a loose per-IP budget is
+/// defensible on these two specifically.
+fn machine_routes() -> Router<AppState> {
+    Router::new()
+        // RFC 7662. You must already hold the token to ask about it, and
+        // every negative answer is byte-identical. See the module docs for
+        // the disclosure this does and does not represent.
+        .route("/v1/oidc/introspect", post(oidc::introspect))
 }
 
 /// Builds the `CorsLayer` applied to `api_routes` alone. Safe-by-default:
@@ -198,11 +211,16 @@ pub fn router(state: AppState) -> Router {
     let api = api_routes()
         .route_layer(from_fn_with_state(state.clone(), rate_limit::default_tier))
         .layer(cors_layer(&state));
+    // No `cors_layer`: these are called server-to-server, never from a
+    // browser, so CORS headers would widen reach for no interoperability gain.
+    let machine =
+        machine_routes().route_layer(from_fn_with_state(state.clone(), rate_limit::machine_tier));
     login
         .merge(expensive)
         .merge(admin)
         .merge(session)
         .merge(api)
+        .merge(machine)
         .merge(observability_routes())
         .with_state(state)
         .nest_service(
@@ -253,6 +271,7 @@ pub fn router_without_rate_limits(state: AppState) -> Router {
         .merge(admin_routes())
         .merge(session_routes())
         .merge(api)
+        .merge(machine_routes())
         .merge(observability_routes())
         .with_state(state)
         .nest_service(

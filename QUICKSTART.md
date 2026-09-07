@@ -141,6 +141,14 @@ slower on the first run by however long that pull takes.
 
 ## Running the test suite
 
+**Clones accumulate.** Verifying from a fresh clone is a standing rule here,
+and each clone that runs the suite grows a ~20GB `target/`. Five of them once
+filled a development machine's root filesystem and took Postgres down with it.
+`./scripts/clean-workspaces.sh` reports every stale build directory across
+clones and worktrees; add `--force` to remove them. It touches build output
+only - never Docker volumes, `.pgdata/`, or secrets.
+
+
 ```bash
 # REQUIRED FIRST: the policy sandbox tests load a guest module that
 # `cargo test` does not build for you, because it targets a different

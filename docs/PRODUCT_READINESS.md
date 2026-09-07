@@ -353,6 +353,57 @@ under an ordinary `CARGO_TARGET_DIR`. It now uses the path Cargo provides
 verification harness rather than by the product, and is recorded so the next
 reader does not rediscover it.
 
+### 3.10 Opaque access tokens made RFC 9449 validation impossible for anyone else
+
+**What.** BroAuth's access token is opaque — `access_token: session_id.to_string()`
+— and there was no introspection endpoint. RFC 9449 §7.1 requires a resource
+server to confirm the DPoP proof was signed by the key the *token* is bound to,
+the `cnf`/`jkt` check. With a JWT you read `cnf.jkt` out of the token; with an
+opaque token you ask the issuer. BroAuth offered neither. That check was
+therefore impossible to perform correctly **in any language**, and the only way
+to validate a BroAuth access token was to share BroAuth's database — which is
+not a boundary you can offer a third party.
+
+**Why it was invisible.** Nobody had written a resource server. The login half
+was proven end to end with a standard library, `/v1/oidc/userinfo` worked, and
+every existing consumer of an access token was BroAuth itself, holding the
+`sessions` table and resolving `dpop_jkt` with a query. Nothing in the system
+needed `cnf.jkt` to be reachable from outside, so nothing noticed it was not.
+The gap was in a capability that had never been exercised, not in code that was
+wrong.
+
+**How it was caught.** Attempting to build the resource server half. The first
+draft of the verifier reached the point of checking the key binding and had
+nothing to check it against.
+
+**How it was fixed.** `POST /v1/oidc/introspect` (RFC 7662), advertised in
+discovery, returning `active`, `sub`, `exp`, `token_type` and `cnf.jkt`. Three
+tests cover it: the `cnf.jkt` matches the key the session is bound to, unknown
+and malformed tokens produce byte-identical answers, and a revoked session
+introspects inactive.
+
+**The tradeoff, stated rather than buried.** The endpoint is
+**unauthenticated**. RFC 7662 §2.1 wants introspection protected against token
+scanning, but every client BroAuth registers is public
+(`token_endpoint_auth_method: none`), so there is no client secret to demand.
+What stands in for it: you must already hold the token to ask about it, session
+ids are v4 UUIDs and so not enumerable, every negative answer is byte-identical
+(`{"active": false}`) so the endpoint cannot distinguish "never existed" from
+"revoked", and it is rate limited on the shared default tier. The residual
+disclosure is real and small: someone who has stolen a token can learn the
+`sub` and `jkt` it is bound to. They already hold the token and cannot use it
+without the matching private key, so this does not improve their position — but
+it is a disclosure, and a deployment that registers confidential clients should
+require client authentication here. **An auditor should treat this as a
+deliberate decision to review, not an oversight.**
+
+**What it changes for adopters.** Before: a Python or Go backend could not
+validate a BroAuth token at all without database access. After: any language
+that can make an HTTP POST and verify an Ed25519 signature can do it in about
+150 lines, and two worked examples ship in `examples/protected-api/` (Node and
+Python) with the recipe for porting to a third. Rust services can depend on
+`broauth-token` directly.
+
 ### Closing note — the logging claim is grepped, not asserted
 
 The observability work claims passwords, tokens, keys, OPAQUE material and
@@ -380,7 +431,7 @@ the report that recorded it. Nothing projected or extrapolated.
 | Custom authorization policy, non-terminating guest | halted at **50.86 ms** against a 50 ms cap | [POLICY_SANDBOX](POLICY_SANDBOX.md) |
 | Restore after destroying the database volume | **RTO 20.29 s**, 0 restore errors, JWKS byte-identical, real password login works | [OPERABILITY_DRILLS](OPERABILITY_DRILLS.md) |
 | Rollback to the previous image | **7.07 s** to healthy, real login 200 | [OPERABILITY_DRILLS](OPERABILITY_DRILLS.md) |
-| Test suite | **191 passed, 0 failed, 34 ignored** (`cargo test --workspace`) | §8 |
+| Test suite | **194 passed, 0 failed, 34 ignored** (`cargo test --workspace`) | §9 |
 
 The 34 ignored tests are live-stack drills that need a running Compose
 deployment; each names the environment it requires and is run explicitly
@@ -444,6 +495,19 @@ hatch. Drop that escape hatch against a real HTTPS deployment.
   never-disabled control user at the same instant (§3.7).
 - Backup → destroy → restore, with a real password login working afterwards
   and the JWKS byte-identical.
+- **Crash durability, unplanned and therefore better evidence than the drill.**
+  A development machine's root filesystem was filled to 0 bytes by accumulated
+  build directories, and Postgres PANICked mid-checkpoint:
+  `could not write to file "pg_logical/replorigin_checkpoint.tmp": No space
+  left on device`. This was not a graceful shutdown, not a `docker stop`, and
+  not scheduled — the process aborted partway through writing a checkpoint,
+  which is the case a clean drill cannot produce. On restart Postgres replayed
+  its WAL and came back healthy with **7,371 users and 1,088,018 sessions
+  intact**, zero rows lost. It is recorded here because an uncontrolled crash
+  that recovers is stronger evidence than a controlled one that does, and
+  because pretending the incident did not happen would leave the weaker
+  evidence standing in its place. The cause was dev-environment hygiene, not a
+  product defect; `scripts/clean-workspaces.sh` now reclaims those directories.
 - Rollback to the prior image and roll-forward, each serving its own bundle.
 - Secrets absent from logs, by grep against real traffic (§3 closing note).
 
@@ -517,7 +581,46 @@ hatch. Drop that escape hatch against a real HTTPS deployment.
 
 ---
 
-## 7. What to do next
+## 7. The most likely reason you will not adopt this
+
+Written down because it is more useful to you than another list of what works,
+and because the honest answer changed once the resource-server gap was closed.
+
+**It used to be that validating a token on your own API had no library support
+in any language.** That is no longer true: `examples/protected-api/` ships
+working verifiers in Node and Python, Rust services can depend on
+`broauth-token`, and quickstart step 4 makes you exercise it in the first ten
+minutes.
+
+**What replaces it is the consequence of how those verifiers have to work.**
+BroAuth's access token is opaque, so every protected request to *your* API
+requires a synchronous introspection call to BroAuth to learn the key binding.
+That means:
+
+* **A latency add on every single API request**, not just at login.
+* **A hard availability dependency.** BroAuth being down does not merely stop
+  new logins — it stops every authenticated request to every service you own.
+  With a JWT-based provider, an outage degrades login while existing tokens
+  keep working. Here it does not.
+* **Traffic coupling.** Your API request rate becomes BroAuth's request rate,
+  one-to-one.
+
+The verifiers in this repository do **not** cache introspection results, and no
+caching guidance is offered, because caching an opaque token's status trades
+away the exact property the opaque design exists to provide: immediate,
+real revocation. That is a coherent trade — but it is a trade, and a team that
+runs many services behind one identity provider is likely to look at it and
+choose a JWT-issuing provider instead. That is a reasonable decision and this
+document is not going to argue you out of it.
+
+Two runners-up, either of which is disqualifying for some readers on its own:
+**no external audit** (§6), and **single-instance Postgres and signers with an
+unbounded RPO** (§6) in a component whose outage takes down authentication
+everywhere.
+
+---
+
+## 8. What to do next
 
 ### If you are a developer evaluating adoption
 
@@ -562,7 +665,7 @@ state of external review.
 
 ---
 
-## 8. Final verification
+## 9. Final verification
 
 All of the following were run against the image in §1 — built `--no-cache`
 from a clean clone of the final commit, then deployed — with the checks

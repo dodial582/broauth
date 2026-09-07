@@ -13,6 +13,7 @@ lines each, for you to copy.
 | `dpop-verifier.mjs` | Node verifier. Stdlib only (`node:crypto` webcrypto). |
 | `verify_dpop.py` | Python verifier. Stdlib plus `cryptography`. |
 | `server.mjs` | A tiny resource server using the Node verifier. |
+| `revocation-lag-drill.mjs` | Measures the real revocation lag, both modes. |
 
 ## Run it
 
@@ -57,6 +58,52 @@ Both accept `EdDSA` and `Ed25519` as the algorithm name because both are in
 real use for the same thing — `openid-client` emits the latter. A verifier that
 takes only one of them rejects real clients, which is how this was found.
 
+## Optional: cache introspection, poll the revocation feed
+
+Off by default, and **the immediate-revocation guarantee belongs to the
+default**. Turn it on and the resource server caches introspection results and
+polls `GET /v1/oidc/revocations?since=` to invalidate them:
+
+```bash
+# on BroAuth
+BROAUTH_REVOCATION_FEED_TOKEN=<a long random string>
+# on your resource server
+BROAUTH_REVOCATION_FEED_TOKEN=<the same string> BROAUTH_FEED_POLL_MS=5000 \
+  node examples/protected-api/server.mjs
+```
+
+```js
+createVerifier({ issuer, cache: { feedToken, pollIntervalMs: 5000 } });
+```
+```python
+verify_dpop.enable_cache(issuer=..., feed_token=..., poll_interval=5.0)
+```
+
+**Revocation lag is a function of the poll interval**, and here is what that
+actually costs, measured with `revocation-lag-drill.mjs` against a live stack
+rather than asserted:
+
+| Mode | Observed lag until the API rejected | Requests accepted after revocation |
+|---|---|---|
+| **Uncached (default)** | **11.8 ms** — one revoke call plus one request | **0** |
+| Cached, 1000 ms poll | 892 ms / 402 ms / 901 ms over three runs | 2 / 1 / 2 |
+| Cached, 5000 ms poll | 2,896 ms | 6 |
+
+The cached numbers land wherever in the poll interval the revocation happened,
+and never exceed it. Pick the interval deliberately: there is no setting at
+which caching gives you what the uncached path gives you.
+
+Two failure modes the cache handles, because getting them wrong fails in the
+unsafe direction:
+
+* **The feed is unreachable.** Cached entries stop being served once the feed
+  has been down for longer than one poll interval. A cache you cannot
+  invalidate is worse than no cache, so it degrades to introspecting rather
+  than to trusting stale state.
+* **The feed moved backwards** (`409 cursor_ahead_of_feed`, or
+  `oldest_available` past your cursor). The whole cache is dropped and the
+  cursor restarts at 0.
+
 ## What they do NOT check — your job
 
 * **Scopes and roles.** You get `sub`. What `sub` may do is your application's
@@ -100,6 +147,28 @@ if proof.ath.as_deref() != Some(&access_token_hash(access_token)) { /* reject */
 What it deliberately does not do is freshness, replay, or the `cnf` lookup —
 those are policy and I/O, and the crate's own docs say so. The two files in
 this directory show what that policy looks like end to end.
+
+**Caching in Rust is yours to add, deliberately.** `broauth-token` has no HTTP
+client and no async runtime, and it should not gain one: a crate that verifies
+signatures has no business opening sockets, and adding `reqwest` to it would
+put a network dependency into every consumer that only wanted the crypto. So
+there is no `cache: ...` switch to flip here. The shape is the same as the two
+verifiers in this directory, and it is about forty lines:
+
+```rust
+// A map from access token -> (sub, jkt, exp), plus a cursor.
+// One task polls GET /v1/oidc/revocations?since={cursor} on your interval:
+//   - 409 cursor_ahead_of_feed  -> clear the map, reset cursor to 0
+//   - oldest_available > cursor+1 -> clear the map, reset cursor to 0
+//   - otherwise, for each event, drop every entry whose sub == subject_id,
+//     then cursor = next_since; if has_more, poll again immediately.
+// On each request: if the feed has been unreachable for longer than one
+// interval, ignore the cache and introspect - a cache you cannot invalidate
+// is worse than no cache.
+```
+
+Read `dpop-verifier.mjs`'s cache block first; it is the same algorithm with
+the failure modes already worked out.
 
 ## Adding a third language
 

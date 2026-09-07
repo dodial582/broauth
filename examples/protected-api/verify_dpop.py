@@ -31,7 +31,9 @@ table with a TTL in production.
 import base64
 import hashlib
 import json
+import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -39,6 +41,94 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 _SEEN: dict[str, float] = {}
+
+# --------------------------------------------------------------------------
+# OPTIONAL introspection cache, invalidated by the revocation feed.
+#
+# Off unless you call enable_cache(). The default path introspects every
+# request, and THE IMMEDIATE-REVOCATION GUARANTEE BELONGS TO THAT PATH ALONE.
+#
+# REVOCATION LAG IS A FUNCTION OF poll_interval: a revoked subject keeps being
+# accepted for at most one interval plus the time to serve the poll. There is
+# no setting at which caching gives you what the uncached path gives you.
+# --------------------------------------------------------------------------
+_CACHE: dict[str, dict] = {}          # access token -> {sub, jkt, exp}
+_CACHE_CFG: dict | None = None
+_FEED_STATE = {"since": 0, "last_error_at": None}
+_CACHE_LOCK = threading.Lock()
+
+
+def enable_cache(*, issuer, feed_token, poll_interval=5.0, max_entries=10_000):
+    """Start caching introspection results, polling the revocation feed.
+
+    Returns the poller thread (daemon). Call at most once per process.
+    """
+    global _CACHE_CFG
+    _CACHE_CFG = {
+        "issuer": issuer.rstrip("/"),
+        "feed_token": feed_token,
+        "poll_interval": poll_interval,
+        "max_entries": max_entries,
+    }
+
+    def loop():
+        while True:
+            _poll_feed()
+            time.sleep(poll_interval)
+
+    t = threading.Thread(target=loop, daemon=True, name="broauth-revocation-feed")
+    t.start()
+    return t
+
+
+def _drop_subject(sub):
+    for token in [k for k, v in _CACHE.items() if v["sub"] == sub]:
+        del _CACHE[token]
+
+
+def _poll_feed():
+    cfg = _CACHE_CFG
+    if not cfg:
+        return
+    try:
+        req = urllib.request.Request(
+            f"{cfg['issuer']}/v1/oidc/revocations?since={_FEED_STATE['since']}&limit=1000",
+            headers={"Authorization": f"Bearer {cfg['feed_token']}"},
+        )
+        with urllib.request.urlopen(req, timeout=10) as r:
+            body = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        if e.code == 409:
+            # Feed moved backwards - restored from a backup older than our
+            # cursor. Everything cached may be stale in the unsafe direction.
+            with _CACHE_LOCK:
+                _CACHE.clear()
+                _FEED_STATE["since"] = 0
+                _FEED_STATE["last_error_at"] = None
+            return
+        if e.code == 404:
+            _FEED_STATE["last_error_at"] = time.time()
+            return
+        _FEED_STATE["last_error_at"] = time.time()
+        return
+    except Exception:  # noqa: BLE001 - a feed outage must not kill the server
+        _FEED_STATE["last_error_at"] = time.time()
+        return
+
+    with _CACHE_LOCK:
+        oldest = body.get("oldest_available")
+        if oldest is not None and oldest > _FEED_STATE["since"] + 1:
+            # We fell behind what the issuer still retains.
+            _CACHE.clear()
+            _FEED_STATE["since"] = 0
+            _FEED_STATE["last_error_at"] = None
+            return
+        for e in body.get("events", []):
+            _drop_subject(e["subject_id"])
+        _FEED_STATE["since"] = body.get("next_since", _FEED_STATE["since"])
+        _FEED_STATE["last_error_at"] = None
+    if body.get("has_more"):
+        _poll_feed()
 
 
 class DpopError(Exception):
@@ -148,10 +238,38 @@ def verify(*, method, url, authorization, dpop, issuer, max_age_seconds=60):
     if claims.get("ath") != _b64u(hashlib.sha256(token.encode()).digest()):
         raise DpopError("ath does not match the presented access token")
 
+    jkt = _thumbprint(jwk)
+
+    if _CACHE_CFG is not None:
+        # Refuse to serve from a cache we can no longer invalidate: a feed
+        # down longer than one interval may be hiding revocations.
+        last_err = _FEED_STATE["last_error_at"]
+        feed_stale = last_err is not None and (
+            time.time() - last_err > _CACHE_CFG["poll_interval"]
+        )
+        with _CACHE_LOCK:
+            hit = _CACHE.get(token)
+        if hit and not feed_stale:
+            if hit.get("exp") and hit["exp"] <= time.time():
+                with _CACHE_LOCK:
+                    _CACHE.pop(token, None)
+            else:
+                if hit["jkt"] != jkt:
+                    raise DpopError(
+                        "token is bound to a different key than signed this proof"
+                    )
+                return {"sub": hit["sub"], "jkt": jkt, "exp": hit.get("exp"), "cached": True}
+
     info = _introspect(issuer, token, timeout=5.0)
     if not info.get("active"):
         raise DpopError("access token is not active")
-    if (info.get("cnf") or {}).get("jkt") != _thumbprint(jwk):
+    if (info.get("cnf") or {}).get("jkt") != jkt:
         raise DpopError("token is bound to a different key than signed this proof")
 
-    return {"sub": info.get("sub"), "jkt": _thumbprint(jwk), "exp": info.get("exp")}
+    if _CACHE_CFG is not None:
+        with _CACHE_LOCK:
+            if len(_CACHE) >= _CACHE_CFG["max_entries"]:
+                _CACHE.clear()
+            _CACHE[token] = {"sub": info.get("sub"), "jkt": jkt, "exp": info.get("exp")}
+
+    return {"sub": info.get("sub"), "jkt": jkt, "exp": info.get("exp"), "cached": False}

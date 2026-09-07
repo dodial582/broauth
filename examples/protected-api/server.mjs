@@ -21,7 +21,25 @@ const PORT = Number(process.env.API_PORT ?? 4000);
 const BASE = process.env.API_BASE_URL ?? `http://localhost:${PORT}`;
 const ISSUER = process.env.BROAUTH_ISSUER ?? "http://localhost:8080";
 
-const verify = createVerifier({ issuer: ISSUER });
+// Caching is OFF unless BROAUTH_REVOCATION_FEED_TOKEN is set. The default
+// path introspects every request and revokes immediately; turning caching on
+// trades that for a revocation lag of one poll interval in exchange for not
+// calling the issuer per request. See dpop-verifier.mjs and
+// docs/ACCESS_TOKEN_FORMAT.md.
+const FEED_TOKEN = process.env.BROAUTH_REVOCATION_FEED_TOKEN;
+const POLL_MS = Number(process.env.BROAUTH_FEED_POLL_MS ?? 5000);
+const verify = createVerifier({
+  issuer: ISSUER,
+  ...(FEED_TOKEN ? { cache: { feedToken: FEED_TOKEN, pollIntervalMs: POLL_MS } } : {}),
+});
+if (FEED_TOKEN) {
+  console.log(
+    `[protected-api] introspection cache ON, revocation feed polled every ${POLL_MS}ms ` +
+      `- revocation lag is up to ~${POLL_MS}ms, not immediate`,
+  );
+} else {
+  console.log("[protected-api] introspection cache OFF - revocation is immediate");
+}
 
 // Per-user data, so the response proves the token was resolved to a subject
 // rather than merely accepted.

@@ -87,6 +87,19 @@ export function createVerifier({
   maxAgeSeconds = 60,
   seenJti = new Map(),
   fetchImpl = fetch,
+  // OPTIONAL. Omit it and every request introspects: that is the default, and
+  // the immediate-revocation guarantee belongs to that path alone. Supply it
+  // and introspection results are cached, with the revocation feed polled to
+  // invalidate them.
+  //
+  //   cache: { feedToken: "...", pollIntervalMs: 5000, maxEntries: 10000 }
+  //
+  // REVOCATION LAG IS A FUNCTION OF pollIntervalMs. A revoked subject keeps
+  // being accepted for at most one poll interval plus the time to serve the
+  // poll - so pollIntervalMs: 5000 means "revocation takes effect within
+  // ~5 seconds", not "immediately". Choose it deliberately; there is no
+  // setting at which caching gives you what the uncached path gives you.
+  cache = null,
 } = {}) {
   if (!issuer) throw new Error("createVerifier requires an issuer");
 
@@ -98,6 +111,75 @@ export function createVerifier({
     seenJti.set(jti, now + maxAgeSeconds);
     return true;
   }
+
+  // ---------------------------------------------------------------------
+  // Optional introspection cache, invalidated by the revocation feed.
+  // ---------------------------------------------------------------------
+  const entries = new Map(); // accessToken -> { sub, jkt, exp, cachedAt }
+  let revokedSince = 0;
+  let pollTimer = null;
+  let lastPollError = null;
+
+  function dropSubject(sub) {
+    for (const [token, e] of entries) if (e.sub === sub) entries.delete(token);
+  }
+
+  async function pollFeed() {
+    try {
+      const res = await fetchImpl(
+        `${issuer}/v1/oidc/revocations?since=${revokedSince}&limit=1000`,
+        { headers: { Authorization: `Bearer ${cache.feedToken}` } },
+      );
+      if (res.status === 409) {
+        // The feed moved backwards: restored from a backup older than our
+        // cursor. Everything we hold may be stale in the unsafe direction.
+        entries.clear();
+        revokedSince = 0;
+        lastPollError = null;
+        return;
+      }
+      if (res.status === 404) {
+        throw new Error(
+          "revocation feed is not enabled on this issuer - set " +
+            "BROAUTH_REVOCATION_FEED_TOKEN there, or stop passing `cache`",
+        );
+      }
+      if (!res.ok) throw new Error(`feed poll failed: HTTP ${res.status}`);
+      const body = await res.json();
+      // We fell behind whatever the issuer still retains.
+      if (body.oldest_available != null && body.oldest_available > revokedSince + 1) {
+        entries.clear();
+        revokedSince = 0;
+        return;
+      }
+      for (const e of body.events) dropSubject(e.subject_id);
+      revokedSince = body.next_since;
+      lastPollError = null;
+      // A full page means there is more waiting; drain it now rather than
+      // sitting on stale entries until the next tick.
+      if (body.has_more) await pollFeed();
+    } catch (e) {
+      // Record and keep the cache: a feed outage must not take the resource
+      // server down with it. But see `verify` - entries are refused once the
+      // feed has been unreachable for longer than one poll interval, because
+      // a cache we cannot invalidate is worse than no cache.
+      lastPollError = { at: Date.now(), message: String(e.message ?? e) };
+    }
+  }
+
+  if (cache) {
+    if (!cache.feedToken) {
+      throw new Error("cache requires feedToken (the issuer's BROAUTH_REVOCATION_FEED_TOKEN)");
+    }
+    cache.pollIntervalMs ??= 5000;
+    cache.maxEntries ??= 10_000;
+    pollTimer = setInterval(() => void pollFeed(), cache.pollIntervalMs);
+    pollTimer.unref?.();
+    void pollFeed();
+  }
+
+  /** Stops the feed poller. Call it when shutting the server down. */
+  createVerifier.stop = () => pollTimer && clearInterval(pollTimer);
 
   return async function verify({ method, url, authorization, dpop }) {
     // --- 1. the access token -------------------------------------------
@@ -176,6 +258,26 @@ export function createVerifier({
     }
 
     // --- 9. introspect, and confirm the token is bound to THIS key ----------
+    const jktNow = await jwkThumbprint(jwk);
+    if (cache) {
+      // Refuse to serve from a cache we can no longer invalidate. One missed
+      // poll is tolerable; a feed that has been down longer than an interval
+      // means revocations may already have happened that we cannot see.
+      const feedIsStale =
+        lastPollError && Date.now() - lastPollError.at > cache.pollIntervalMs;
+      const hit = entries.get(accessToken);
+      if (hit && !feedIsStale) {
+        if (hit.exp && hit.exp <= Math.floor(Date.now() / 1000)) {
+          entries.delete(accessToken);
+        } else {
+          if (hit.jkt !== jktNow) {
+            throw new DpopError("token is bound to a different key than signed this proof");
+          }
+          return { sub: hit.sub, jkt: hit.jkt, expiresAt: hit.exp, cached: true };
+        }
+      }
+    }
+
     const res = await fetchImpl(`${issuer}/v1/oidc/introspect`, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -185,11 +287,17 @@ export function createVerifier({
     const info = await res.json();
     if (!info.active) throw new DpopError("access token is not active");
 
-    const jkt = await jwkThumbprint(jwk);
+    const jkt = jktNow;
     if (info.cnf?.jkt !== jkt) {
       throw new DpopError("token is bound to a different key than signed this proof");
     }
 
-    return { sub: info.sub, jkt, expiresAt: info.exp };
+    if (cache) {
+      // Crude bound: a resource server should not be grown without limit by
+      // an attacker presenting many distinct valid tokens.
+      if (entries.size >= cache.maxEntries) entries.clear();
+      entries.set(accessToken, { sub: info.sub, jkt, exp: info.exp, cachedAt: Date.now() });
+    }
+    return { sub: info.sub, jkt, expiresAt: info.exp, cached: false };
   };
 }

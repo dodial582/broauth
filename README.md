@@ -68,6 +68,11 @@ The 34 ignored tests are live-stack drills that need a running Compose
 deployment; each names the environment it requires and is run explicitly rather
 than skipped silently.
 
+On a fresh clone, build the wasm32 guest policy once before running the suite —
+`cd crates/policies/default-policy && cargo build --release --target
+wasm32-unknown-unknown` — or four policy-sandbox tests fail, naming that exact
+command.
+
 ## Integrating an app
 
 `examples/rp-app/` is a runnable relying party built on the standard

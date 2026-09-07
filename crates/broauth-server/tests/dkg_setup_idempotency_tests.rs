@@ -20,10 +20,13 @@ use std::process::Command;
 use broauth_frost::Identifier;
 use broauth_server::frost_config::{IssuerFrostFile, SignerPeer, SignersFile};
 
-fn workspace_bin(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/debug")
-        .join(name)
+/// Cargo hands integration tests the real path of their own package's
+/// binaries. Resolving `../../target/debug` by hand instead assumed the
+/// default target directory, so the whole file failed under a perfectly
+/// ordinary `CARGO_TARGET_DIR` - found while running this suite from a
+/// fresh clone with the build output on a different filesystem.
+fn dkg_setup_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_dkg-setup"))
 }
 
 /// Matches config_tests.rs's own temp-dir convention (no external tempdir
@@ -77,7 +80,7 @@ fn dkg_setup_exits_zero_and_leaves_key_untouched_when_already_initialized() {
     let placeholder_bytes = serde_json::to_vec_pretty(&placeholder).unwrap();
     std::fs::write(&issuer_path, &placeholder_bytes).unwrap();
 
-    let output = Command::new(workspace_bin("dkg-setup"))
+    let output = Command::new(dkg_setup_bin())
         .env("SECRETS_DIR", &dir)
         .output()
         .expect("run real dkg-setup binary");
@@ -115,7 +118,7 @@ fn dkg_setup_still_fails_when_signers_json_is_missing() {
     // No signers.json written, no issuer-frost.json written: genuinely
     // uninitialized, not the idempotent-no-op case this fix touches.
 
-    let output = Command::new(workspace_bin("dkg-setup"))
+    let output = Command::new(dkg_setup_bin())
         .env("SECRETS_DIR", &dir)
         .output()
         .expect("run real dkg-setup binary");

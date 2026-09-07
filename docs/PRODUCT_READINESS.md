@@ -312,6 +312,40 @@ It is included here because an empty grep is the most common way a correction
 becomes a new error, and because this document would be worth less if it only
 listed defects in other people's work.
 
+### 3.9 CI never ran the policy sandbox's own falsification tests
+
+**What.** `broauth-policy-host`'s sandbox tests load a real guest policy
+compiled to `wasm32-unknown-unknown`. `cargo test` does not build that — it
+is a separate target triple — and the CI `test` job neither installed the
+target nor built the guest. Those four tests therefore failed on any clean
+checkout, and had never actually executed in CI.
+
+**Why a working tree hid it.** The guest artifact was sitting in `target/`
+from an earlier manual build, so the tests passed locally every time. CI's
+own failure was invisible from here for the same reason it usually is: the
+tests that did not run are exactly the ones nobody sees.
+
+**Why it mattered more than four red tests.** Those are the falsification
+tests behind the policy sandbox evidence, including the 50 ms epoch
+interruption cap quoted in §4. Evidence that no pipeline exercises is
+evidence with a shelf life.
+
+**How it was caught.** Running `cargo test --workspace` from a fresh clone as
+part of this document's own final verification.
+
+**How it was fixed.** The CI `test` job now installs the wasm32 target and
+builds the default guest policy before running the suite. The tests
+themselves already failed loudly with the exact command needed, which is why
+this was five minutes to diagnose rather than an afternoon.
+
+**A second, smaller thing fell out of the same run.**
+`dkg_setup_idempotency_tests` resolved its binary by hand-joining
+`../../target/debug`, which assumes the default target directory and breaks
+under an ordinary `CARGO_TARGET_DIR`. It now uses the path Cargo provides
+(`CARGO_BIN_EXE_dkg-setup`). Verified both ways. This one was surfaced by the
+verification harness rather than by the product, and is recorded so the next
+reader does not rediscover it.
+
 ### Closing note — the logging claim is grepped, not asserted
 
 The observability work claims passwords, tokens, keys, OPAQUE material and
@@ -344,6 +378,17 @@ the report that recorded it. Nothing projected or extrapolated.
 The 34 ignored tests are live-stack drills that need a running Compose
 deployment; each names the environment it requires and is run explicitly
 rather than skipped silently.
+
+**One prerequisite, stated plainly.** On a fresh clone `cargo test
+--workspace` needs the wasm32 guest policy built first:
+
+```
+cd crates/policies/default-policy && cargo build --release --target wasm32-unknown-unknown
+```
+
+Without it, four `broauth-policy-host` sandbox tests fail — loudly, naming
+that exact command. The 191/0/34 above is measured after that one step. Until
+this pass, CI did not perform it either (§3.9).
 
 ---
 
@@ -489,6 +534,37 @@ state of external review.
 
 ## 8. Final verification
 
-Run against the exact artifact in §1, built `--no-cache` from a fresh clone
-and deployed before these were executed. Results are recorded in the commit
-that carries this document.
+All of the following were run against the image in §1 — built `--no-cache`
+from a clean clone of the final commit, then deployed — with the checks
+themselves executed **from that same fresh clone**, not from a working tree.
+
+| Check | Result |
+|---|---|
+| `cargo fmt --all --check` | clean |
+| `cargo clippy --workspace --all-targets -- -D warnings` | clean |
+| `cargo deny check` | advisories ok, bans ok, licenses ok, sources ok |
+| `cargo test --workspace` | **191 passed, 0 failed, 34 ignored**, exit 0 |
+| `./scripts/build-wasm.sh --check` | both committed copies match a fresh build, byte for byte |
+| Live register → login → token → userinfo | see below |
+
+The live flow was the repository's own end-to-end test
+(`full_oidc_e2e_live_docker`) rather than a hand-written script, run against
+the deployed image (**LIVE EVIDENCE**):
+
+* dynamic client registration — **201 Created**
+* `/v1/oidc/token` — `token_type: "DPoP"`, `expires_in: 3600`
+* **id_token signature independently verified against the live JWKS**
+* `/v1/oidc/userinfo` — returned `sub` matching the id_token's `sub`, plus
+  the registered email
+
+Two findings came out of this verification run itself and are recorded as
+§3.9 rather than quietly fixed: CI had never executed the policy sandbox's
+falsification tests, and one test resolved a binary in a way that broke under
+a redirected `CARGO_TARGET_DIR`.
+
+One environment note, for honesty about the run rather than the product: the
+first attempt at this sweep died on a full 12 GB `/tmp` tmpfs, because the
+clones and their build artifacts lived there. Reclaimed 91.7 GB of Docker
+build cache and moved build output to the real disk. No image, volume or key
+material was removed — the DKG ceremony state and all signer volumes were
+verified present afterwards.

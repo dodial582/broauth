@@ -18,10 +18,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
       - name: cargo fmt --check
         run: cargo fmt --all -- --check
       - name: cargo clippy (all targets, warnings as errors)
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # broauth-policy-host's sandbox tests load a REAL guest policy compiled
+      # to wasm32, and `cargo test` does not build it - it is a separate
+      # target triple. Without this step those four tests fail on a clean
+      # checkout, which means the policy sandbox's own falsification
+      # evidence - the 50 ms epoch-interruption cap among it - was never
+      # actually exercised by CI. Found by running the suite from a fresh
+      # clone during final verification.
+      - name: build the default guest policy (wasm32) that sandbox_tests loads
+        working-directory: crates/policies/default-policy
+        run: cargo build --release --target wasm32-unknown-unknown
       - name: cargo test
         run: cargo test --workspace
 

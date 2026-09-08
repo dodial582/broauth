@@ -18,6 +18,7 @@ lines each, for you to copy.
 | `load-drill.mjs` | The load harness behind every number in the sizing section. |
 | `outage-drill.mjs` | Measures what happens when the issuer is unavailable. |
 | `cascade-drill.mjs` | Proves a feed outage at one resource server no longer takes down others. |
+| `test/` | Regression suites, Node and Python, against a stub issuer. No Docker. |
 
 ## Run it
 
@@ -319,14 +320,23 @@ induced at T+15 s:
 | Resource server | Serves for | Then returns | Recovery after restore |
 |---|---|---|---|
 | **Uncached (default)** | **0.4 s** — effectively nothing | `503` | 1.5 s |
-| **Cached, `pollIntervalMs` 5 s** | **8.6 s** | `503` | 1.4 s |
+| **Cached, shipped defaults** | **59.7 s** (82 requests) | `503` | 1.4 s |
+| Cached, `staleIfErrorMs` disabled | 8.6 s (~2 poll intervals) | `503` | 1.4 s |
 
 So: **with caching on, a resource server keeps serving authenticated traffic
-for about two poll intervals after BroAuth becomes unreachable, and then
-stops.** At the default 5 s poll that is a ~10 s budget, 8.6 s measured. It is
-tunable via `maxFeedStalenessMs`, and the trade is explicit — a longer window
-survives a longer outage and also lengthens how long a revocation can go
-unseen, because the cache being served is one nothing can invalidate.
+for just under a minute after BroAuth becomes unreachable, and then stops.**
+
+Which knob governs that changed, and the earlier figure in this file was
+superseded rather than merely refined. Before the cascade brake existed, the
+bound was `maxFeedStalenessMs` — two poll intervals, 8.6 s measured — because
+past it the verifier fell back to introspecting, which an unreachable issuer
+cannot answer. Now `stale-if-error` catches that fallback, so the bound is
+`staleIfErrorMs` (60 s default), measured at **59.7 s**. Roughly seven times
+longer, as a side effect of stopping the cascade rather than as a goal.
+
+The trade is explicit and unchanged in kind: a longer window survives a longer
+outage and lengthens by exactly as much how long a revocation can go unseen.
+Set `staleIfErrorMs: 0` to get the old behaviour back.
 
 That is the honest ceiling. Caching converts a total outage from *instant*
 failure into *seconds* of grace; it does not make a resource server survive
@@ -448,6 +458,57 @@ p99 collapsing to 10.5 s. **The true ceiling is UNKNOWN** — the generator and
 the resource server saturate the same 16 cores together and cannot be
 separated on this hardware. What is established is that BroAuth was never the
 constraint: it saw 0.199 req/s throughout.
+
+## Testing the verifiers
+
+Nine real defects were found in these files by hand-run drills, several
+security-relevant, and `cargo test --workspace` covered none of them - they
+are not Rust. Two layers now do.
+
+### Runs in CI, on every push
+
+```bash
+./scripts/check-verifier-tests.sh      # both suites, plus a run-shape guard
+node --test examples/protected-api/test/verifier.test.mjs
+python3 -m unittest discover -s examples/protected-api/test -v
+```
+
+14 Node and 11 Python tests against a stub issuer - no Docker, no database,
+no wall-clock dependence. Every defect that can be reproduced in-process has a
+test, and **each was confirmed to fail when its fix is reverted**: the
+falsification pass reintroduced all nine one at a time and every corresponding
+test went red.
+
+The guard script exists for the same reason `check-policy-sandbox.sh` does. A
+test runner catches a test that fails; it does not catch a suite that stops
+existing, gets skipped, or discovers nothing. The guard asserts on the shape
+of the run - minimum counts, zero skipped, zero todo - and was itself
+falsified: skipping one Node test or deleting one Python test turns it red.
+
+### The pre-release check, for anyone touching these files
+
+```bash
+./scripts/run-verifier-drills.sh
+```
+
+One command. It builds BroAuth from source, brings up the stack with the feed
+enabled, mints a session pool, and runs all five stack drills, printing one
+pass/fail line per guarantee:
+
+```
+  PASS  uncached revocation is immediate (0 requests accepted after revoke)
+  PASS  cached revocation lands within the poll interval
+  PASS  refresh supersession reaches a cached RS through the feed
+  PASS  issuer outage surfaces as 503 (never 401, never 500)
+  PASS  a feed outage does not cascade to an untouched resource server
+```
+
+These are not in CI and are not forced into it. They need a real database,
+real OPAQUE logins, a real issuer to switch off, and real wall-clock
+behaviour; several take a minute of deliberate waiting for a rate-limit window
+to roll over. Making them deterministic in CI would mean weakening what they
+actually test. Run them before releasing a change to any file in this
+directory.
 
 ## What they do NOT check — your job
 

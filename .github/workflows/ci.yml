@@ -35,6 +35,17 @@ jobs:
         run: ./scripts/check-policy-sandbox.sh
       - name: cargo test
         run: cargo test --workspace
+      # The DPoP verifiers in examples/protected-api/ are not Rust, so
+      # `cargo test --workspace` has never covered them - and nine real
+      # defects were found in them by hand-run drills, several
+      # security-relevant. This runs their regression suites in both
+      # languages and, like the policy-sandbox guard above, asserts on the
+      # SHAPE of the run: a suite that stops existing, gets skipped, or
+      # discovers nothing turns this red rather than passing quietly.
+      # Falsified: skipping one Node test or deleting one Python test makes
+      # this fail.
+      - name: verifier regression suites ran, and none were skipped
+        run: ./scripts/check-verifier-tests.sh
 
   ignored-integration-tests:
     name: security-critical #[ignore]d tests (Byzantine signers, real process boundaries, mid-ceremony failure)

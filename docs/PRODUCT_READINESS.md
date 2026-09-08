@@ -440,8 +440,9 @@ the report that recorded it. Nothing projected or extrapolated.
 | Feed consumer cold start against a 24h feed | **5 requests** seeking to head, vs **1,778 in 6.2 s then `429`** when draining history | [protected-api README](../examples/protected-api/README.md) |
 | `revocation_events` retention sweep | **2,405,619** supersessions deleted, all 24 security events retained; `Bitmap Heap Scan`, 12.3 ms for 5,000 of 2.4M | [protected-api README](../examples/protected-api/README.md) |
 | Cached-path envelope with the feed under real event load | **1,666.9 req/s served for 0.383 req/s** of issuer load, hit ratio 0.9992, p99 7.5 ms | [protected-api README](../examples/protected-api/README.md) |
+| Verifier regression suites | **14 Node + 11 Python** tests against a stub issuer, run in CI behind a run-shape guard; all nine known defects confirmed to fail their test when reverted | [protected-api README](../examples/protected-api/README.md) |
 | Fallback cascade: a feed outage at one resource server degrading an untouched bystander | **before: bystander 100% → 96.7%**, RS-A introspections 138.5/s against a 160/s shared ceiling. **After the verifier-side brake: both at 100%**, fallback held to 14.5/s | [protected-api README](../examples/protected-api/README.md) |
-| Availability envelope: how long a resource server serves after BroAuth becomes unreachable | **uncached 0.4 s; cached 8.6 s** (~2 poll intervals), then `503`; recovery 1.4-1.5 s | [protected-api README](../examples/protected-api/README.md) |
+| Availability envelope: how long a resource server serves after BroAuth becomes unreachable | **uncached 0.4 s; cached 59.7 s** at shipped defaults (8.6 s with `stale-if-error` disabled), then `503`; recovery 1.4-1.5 s | [protected-api README](../examples/protected-api/README.md) |
 | Feed outage alone, introspection healthy | **no user-visible impact** — 598/598 still `200`, but issuer load jumps from cached to the full request rate (introspections 7 → 502) | [protected-api README](../examples/protected-api/README.md) |
 | Refresh supersession reaches a caching resource server via the feed alone | **3,876 ms** with the cache age cap disabled (poll interval 5,000 ms); uncached control **14.1 ms, 0 requests accepted** | [protected-api README](../examples/protected-api/README.md) |
 | Cached protected traffic vs load it puts on BroAuth | **1,655.7 req/s served against 0.199 req/s** of issuer load (cache hit ratio 1.0), p99 7.8 ms — issuer load is independent of request rate | [protected-api README](../examples/protected-api/README.md) |
@@ -658,8 +659,9 @@ BroAuth being down does not merely stop new logins — it stops every
 authenticated request to every service you own. Caching softens a *brief*
 outage and deliberately refuses to soften a long one, and that window is now
 measured rather than described: **a resource server serves authenticated
-traffic for 8.6 s after BroAuth becomes unreachable (~2 poll intervals at the
-default 5 s poll), then returns `503`. Uncached it is 0.4 s.** Recovery once
+traffic for 59.7 s after BroAuth becomes unreachable, then returns `503`.
+Uncached it is 0.4 s.** (That was 8.6 s before `stale-if-error` was added to
+stop the fallback cascade; the longer window is a side effect of that fix.) Recovery once
 the issuer returns is 1.4–1.5 s. The window is tunable, and lengthening it
 lengthens by exactly as much how long a revocation can go unseen — the cache
 being served through an outage is one nothing can invalidate. A JWT deployment

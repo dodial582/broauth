@@ -195,12 +195,24 @@ export function createVerifier({
   let consecutiveFeedFailures = 0;
   let nextPollNotBefore = 0;
   // Continuously-refilled token bucket over this verifier's own issuer calls.
+  //
+  // It starts FULL and its capacity is several seconds of the sustained rate,
+  // both deliberately. A bucket that starts empty rejects the first requests a
+  // freshly started resource server ever sees, on a completely healthy system
+  // - caught by `test/verifier.test.mjs` before this shipped. And a capacity
+  // equal to the per-second rate cannot absorb the ordinary burst of distinct
+  // tokens that arrives after a deploy or a login spike, which are legitimate
+  // cache misses, not a stampede. The sustained rate is what protects the
+  // issuer; the burst is what stops the cap becoming its own outage.
   let introspectTokens = 0;
   let bucketLastRefill = Date.now();
   function spendIntrospectionToken() {
     const now = Date.now();
-    const cap = cache.maxIntrospectionsPerSecond;
-    introspectTokens = Math.min(cap, introspectTokens + ((now - bucketLastRefill) / 1000) * cap);
+    const rate = cache.maxIntrospectionsPerSecond;
+    introspectTokens = Math.min(
+      cache.introspectionBurst,
+      introspectTokens + ((now - bucketLastRefill) / 1000) * rate,
+    );
     bucketLastRefill = now;
     if (introspectTokens < 1) return false;
     introspectTokens -= 1;
@@ -324,6 +336,9 @@ export function createVerifier({
     // resource servers can be in fallback at once without exceeding it. Size
     // it so `instances x maxIntrospectionsPerSecond` stays under the ceiling.
     cache.maxIntrospectionsPerSecond ??= 20;
+    // Burst capacity, in tokens. Five seconds of the sustained rate.
+    cache.introspectionBurst ??= cache.maxIntrospectionsPerSecond * 5;
+    introspectTokens = cache.introspectionBurst; // start full, never empty
     // RFC 5861 `stale-if-error`, applied to authorization: when the issuer
     // errors, a cached entry MAY satisfy the request, bounded by an explicit
     // upper limit on staleness. Used only when the budget above is exhausted

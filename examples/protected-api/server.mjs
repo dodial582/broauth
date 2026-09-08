@@ -31,18 +31,30 @@ const POLL_MS = Number(process.env.BROAUTH_FEED_POLL_MS ?? 5000);
 // Hard cap on cache staleness, including for revocations the feed does not
 // carry. Costs issuer load - see the sizing section of the README.
 const MAX_AGE_MS = Number(process.env.BROAUTH_CACHE_MAX_AGE_MS ?? 3600000);
+// The cascade brake: a hard cap on what this resource server will ever ask of
+// BroAuth, and the bounded-stale window it falls back to when that cap binds.
+const MAX_INTROSPECT_PER_S = Number(process.env.BROAUTH_MAX_INTROSPECTIONS_PER_S ?? 20);
+const STALE_IF_ERROR_MS = Number(process.env.BROAUTH_STALE_IF_ERROR_MS ?? 60000);
 const verify = createVerifier({
   issuer: ISSUER,
   ...(FEED_TOKEN
-    ? { cache: { feedToken: FEED_TOKEN, pollIntervalMs: POLL_MS, maxAgeMs: MAX_AGE_MS } }
+    ? {
+        cache: {
+          feedToken: FEED_TOKEN,
+          pollIntervalMs: POLL_MS,
+          maxAgeMs: MAX_AGE_MS,
+          maxIntrospectionsPerSecond: MAX_INTROSPECT_PER_S,
+          staleIfErrorMs: STALE_IF_ERROR_MS,
+        },
+      }
     : {}),
 });
 if (FEED_TOKEN) {
   console.log(
     `[protected-api] introspection cache ON: feed polled every ${POLL_MS}ms, entries ` +
-      `capped at ${MAX_AGE_MS}ms - revocation lag is up to ~${POLL_MS}ms. Since BroAuth ` +
-      `migration 0023 the feed also carries refresh supersession, so the cap is a ` +
-      `backstop rather than the primary bound`,
+      `capped at ${MAX_AGE_MS}ms - revocation lag is up to ~${POLL_MS}ms. Issuer calls ` +
+      `capped at ${MAX_INTROSPECT_PER_S}/s; when that binds it serves entries up to ` +
+      `${STALE_IF_ERROR_MS}ms stale rather than flooding the issuer`,
   );
 } else {
   console.log("[protected-api] introspection cache OFF - revocation is immediate");

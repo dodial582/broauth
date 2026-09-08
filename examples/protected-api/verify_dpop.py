@@ -73,6 +73,23 @@ _CACHE_LOCK = threading.Lock()
 # fine. Port this if you port the file.
 _INFLIGHT: dict[str, threading.Event] = {}
 _INFLIGHT_LOCK = threading.Lock()
+# Continuously-refilled token bucket over this verifier's own issuer calls.
+_BUCKET = {"tokens": 0.0, "last_refill": time.time()}
+_BUCKET_LOCK = threading.Lock()
+
+
+def _spend_introspection_token():
+    cap = _CACHE_CFG["max_introspections_per_second"]
+    with _BUCKET_LOCK:
+        now = time.time()
+        _BUCKET["tokens"] = min(
+            cap, _BUCKET["tokens"] + (now - _BUCKET["last_refill"]) * cap
+        )
+        _BUCKET["last_refill"] = now
+        if _BUCKET["tokens"] < 1:
+            return False
+        _BUCKET["tokens"] -= 1
+        return True
 
 
 def enable_cache(
@@ -83,6 +100,8 @@ def enable_cache(
     max_entries=10_000,
     max_age=3600.0,
     max_feed_staleness=None,
+    max_introspections_per_second=20.0,
+    stale_if_error=60.0,
 ):
     """Start caching introspection results, polling the revocation feed.
 
@@ -103,7 +122,25 @@ def enable_cache(
         # resource server's availability envelope. Two intervals: one missed
         # poll is a blip, two is an outage.
         "max_feed_staleness": max_feed_staleness or poll_interval * 2,
+        # THE CASCADE BRAKE. When the feed dies this verifier stops trusting
+        # its cache and introspects instead, raising its issuer load to its
+        # full request rate. BroAuth's shared service-protection bucket
+        # refills at 160/s, so past that the fallback sheds traffic belonging
+        # to services that were never affected - measured, one resource server
+        # falling back at 200 req/s pushed an untouched bystander from 100% to
+        # 96.7%. Size so instances x this stays under the ceiling.
+        "max_introspections_per_second": max_introspections_per_second,
+        # RFC 5861 stale-if-error: when the issuer errors or the budget is
+        # exhausted, a cached entry MAY satisfy the request, bounded by an
+        # explicit limit on staleness. A deliberate security decision - the
+        # alternative is 503, which during an issuer outage means the
+        # deployment is down. Bounded in practice because during a total
+        # issuer outage nobody can revoke anything either.
+        "stale_if_error": stale_if_error,
     }
+    with _BUCKET_LOCK:
+        _BUCKET["tokens"] = 0.0
+        _BUCKET["last_refill"] = time.time()
 
     def loop():
         while True:
@@ -113,6 +150,18 @@ def enable_cache(
     t = threading.Thread(target=loop, daemon=True, name="broauth-revocation-feed")
     t.start()
     return t
+
+
+def _serve_hit(hit, jkt, stale):
+    if hit["jkt"] != jkt:
+        raise DpopError("token is bound to a different key than signed this proof")
+    return {
+        "sub": hit["sub"],
+        "jkt": jkt,
+        "exp": hit.get("exp"),
+        "cached": True,
+        "stale": stale,
+    }
 
 
 def _drop_subject(sub):
@@ -314,17 +363,34 @@ def verify(*, method, url, authorization, dpop, issuer, max_age_seconds=60):
         )
         with _CACHE_LOCK:
             hit = _CACHE.get(token)
-        too_old = hit and (time.time() - hit.get("cached_at", 0)) > _CACHE_CFG["max_age"]
-        if hit and not feed_stale and not too_old:
-            if hit.get("exp") and hit["exp"] <= time.time():
-                with _CACHE_LOCK:
-                    _CACHE.pop(token, None)
-            else:
-                if hit["jkt"] != jkt:
-                    raise DpopError(
-                        "token is bound to a different key than signed this proof"
-                    )
-                return {"sub": hit["sub"], "jkt": jkt, "exp": hit.get("exp"), "cached": True}
+        if hit and hit.get("exp") and hit["exp"] <= time.time():
+            with _CACHE_LOCK:
+                _CACHE.pop(token, None)
+            hit = None
+        if hit and (time.time() - hit.get("cached_at", 0)) > _CACHE_CFG["max_age"]:
+            hit = None
+
+        # Normal path: the feed is current, so the cache is invalidatable and
+        # an entry is as good as a fresh check.
+        if hit and not feed_stale:
+            return _serve_hit(hit, jkt, False)
+        # Feed stale: prefer a real introspection - authoritative, and during
+        # a feed-only outage still available - but only within budget. Without
+        # the budget this is the branch that floods the issuer with one call
+        # per request and sheds every other service's traffic.
+        if hit and not _spend_introspection_token():
+            stale_for = time.time() - hit.get("verified_at", 0)
+            if stale_for <= _CACHE_CFG["stale_if_error"]:
+                return _serve_hit(hit, jkt, True)
+            raise DpopError(
+                f"introspection budget exhausted and cached entry is "
+                f"{int(stale_for)}s stale",
+                status=503,
+            )
+        if not hit and not _spend_introspection_token():
+            raise DpopError(
+                "introspection budget exhausted, no cached entry", status=503
+            )
 
     if _CACHE_CFG is not None:
         # Coalesce: if another thread is already introspecting this token,
@@ -343,6 +409,12 @@ def verify(*, method, url, authorization, dpop, issuer, max_age_seconds=60):
                 return {"sub": hit["sub"], "jkt": jkt, "exp": hit.get("exp"), "cached": True}
         try:
             info = _introspect(issuer, token, timeout=5.0)
+        except DpopError:
+            # RFC 5861 stale-if-error: the issuer errored, so a
+            # bounded-stale entry satisfies the request rather than failing.
+            if hit and time.time() - hit.get("verified_at", 0) <= _CACHE_CFG["stale_if_error"]:
+                return _serve_hit(hit, jkt, True)
+            raise
         finally:
             if leader:
                 with _INFLIGHT_LOCK:
@@ -364,6 +436,7 @@ def verify(*, method, url, authorization, dpop, issuer, max_age_seconds=60):
                 "jkt": jkt,
                 "exp": info.get("exp"),
                 "cached_at": time.time(),
+                "verified_at": time.time(),
             }
 
     return {"sub": info.get("sub"), "jkt": jkt, "exp": info.get("exp"), "cached": False}

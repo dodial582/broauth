@@ -167,6 +167,7 @@ export function createVerifier({
     introspections: 0,
     introspectionsCoalesced: 0,
     cacheHits: 0,
+    staleServed: 0,
     feedPolls: 0,
     feedEvents: 0,
     feedPollErrors: 0,
@@ -191,12 +192,27 @@ export function createVerifier({
   // entries and made 7 introspections, while its own comments claimed it had
   // stopped trusting the cache.
   let lastGoodPollAt = Date.now();
+  let consecutiveFeedFailures = 0;
+  let nextPollNotBefore = 0;
+  // Continuously-refilled token bucket over this verifier's own issuer calls.
+  let introspectTokens = 0;
+  let bucketLastRefill = Date.now();
+  function spendIntrospectionToken() {
+    const now = Date.now();
+    const cap = cache.maxIntrospectionsPerSecond;
+    introspectTokens = Math.min(cap, introspectTokens + ((now - bucketLastRefill) / 1000) * cap);
+    bucketLastRefill = now;
+    if (introspectTokens < 1) return false;
+    introspectTokens -= 1;
+    return true;
+  }
 
   function dropSubject(sub) {
     for (const [token, e] of entries) if (e.sub === sub) entries.delete(token);
   }
 
   async function pollFeed() {
+    if (Date.now() < nextPollNotBefore) return; // backing off, with jitter
     stats.feedPolls++;
     try {
       if (!seekedToHead) {
@@ -250,6 +266,8 @@ export function createVerifier({
       revokedSince = body.next_since;
       lastPollError = null;
       lastGoodPollAt = Date.now();
+      consecutiveFeedFailures = 0;
+      nextPollNotBefore = 0;
       // A full page means there is more waiting; drain it now rather than
       // sitting on stale entries until the next tick.
       if (body.has_more) await pollFeed();
@@ -261,6 +279,14 @@ export function createVerifier({
       // a cache we cannot invalidate is worse than no cache.
       stats.feedPollErrors++;
       lastPollError = { at: Date.now(), message: String(e.message ?? e) };
+      // Exponential backoff with full jitter. Without it every resource
+      // server retries on the same fixed cadence and they all return together
+      // the instant the feed recovers - a synchronised stampede onto a
+      // component that has just come back up. Capped at 8 intervals so a
+      // recovered feed is still noticed promptly.
+      consecutiveFeedFailures++;
+      const backoff = Math.min(2 ** consecutiveFeedFailures, 8) * cache.pollIntervalMs;
+      nextPollNotBefore = Date.now() + Math.random() * backoff;
     }
   }
 
@@ -287,6 +313,30 @@ export function createVerifier({
     // keeps serving cached traffic for this long and then stops. Two poll
     // intervals by default - one missed poll is a blip, two is an outage.
     cache.maxFeedStalenessMs ??= cache.pollIntervalMs * 2;
+    // THE CASCADE BRAKE. When the feed dies this verifier stops trusting its
+    // cache and introspects instead - correct, and measured to raise its
+    // issuer load from 0.4/s to its full request rate. BroAuth's shared
+    // service-protection bucket refills at 160/s, so past that the fallback
+    // sheds traffic belonging to services that were never affected: measured,
+    // one resource server falling back at 200 req/s pushed an untouched
+    // bystander from 100% to 96.7% success. This caps what this verifier will
+    // ever ask of the issuer. 20/s is ~12% of the shared 160/s, so eight
+    // resource servers can be in fallback at once without exceeding it. Size
+    // it so `instances x maxIntrospectionsPerSecond` stays under the ceiling.
+    cache.maxIntrospectionsPerSecond ??= 20;
+    // RFC 5861 `stale-if-error`, applied to authorization: when the issuer
+    // errors, a cached entry MAY satisfy the request, bounded by an explicit
+    // upper limit on staleness. Used only when the budget above is exhausted
+    // or introspection actually failed - never in preference to a real check.
+    //
+    // Serving stale is a SECURITY decision and it is made deliberately: the
+    // alternative is 503, and 503 during an issuer outage means the deployment
+    // is down. Note what bounds the risk - during a total issuer outage nobody
+    // can revoke anything either, because the revoke endpoint is down too, so
+    // this window cannot miss a revocation *made during it*, only one made
+    // just before. During a feed-only outage introspection still works and the
+    // budget above is spent on real checks first.
+    cache.staleIfErrorMs ??= 60_000;
     pollTimer = setInterval(() => void pollFeed(), cache.pollIntervalMs);
     pollTimer.unref?.();
     void pollFeed();
@@ -374,22 +424,49 @@ export function createVerifier({
 
     // --- 9. introspect, and confirm the token is bound to THIS key ----------
     const jktNow = await jwkThumbprint(jwk);
+
+    // Serving a cached entry, wherever the decision below lands.
+    const serveHit = (hit, stale) => {
+      if (hit.jkt !== jktNow) {
+        throw new DpopError("token is bound to a different key than signed this proof");
+      }
+      stats.cacheHits++;
+      if (stale) stats.staleServed++;
+      return { sub: hit.sub, jkt: hit.jkt, expiresAt: hit.exp, cached: true, stale };
+    };
+
+    let hit = null;
     if (cache) {
-      // Refuse to serve from a cache we can no longer invalidate. Measured
-      // from the last SUCCESSFUL poll - see `lastGoodPollAt`.
+      hit = entries.get(accessToken) ?? null;
+      if (hit && hit.exp && hit.exp <= Math.floor(Date.now() / 1000)) {
+        entries.delete(accessToken);
+        hit = null;
+      }
+      if (hit && Date.now() - hit.cachedAt > cache.maxAgeMs) hit = null;
+
+      // The normal path: the feed is current, so the cache is invalidatable
+      // and an entry is as good as a fresh check.
       const feedIsStale = Date.now() - lastGoodPollAt > cache.maxFeedStalenessMs;
-      const hit = entries.get(accessToken);
-      const tooOld = hit && Date.now() - hit.cachedAt > cache.maxAgeMs;
-      if (hit && !feedIsStale && !tooOld) {
-        if (hit.exp && hit.exp <= Math.floor(Date.now() / 1000)) {
-          entries.delete(accessToken);
-        } else {
-          if (hit.jkt !== jktNow) {
-            throw new DpopError("token is bound to a different key than signed this proof");
-          }
-          stats.cacheHits++;
-          return { sub: hit.sub, jkt: hit.jkt, expiresAt: hit.exp, cached: true };
-        }
+      if (hit && !feedIsStale) return serveHit(hit, false);
+
+      // The feed is stale, so this entry can no longer be invalidated by it.
+      // Prefer a real introspection - it is authoritative and, during a
+      // feed-only outage, still available. Spend from the bucket to get one.
+      // If the budget is gone, THIS is the branch that used to flood the
+      // issuer with one call per request and shed everyone else's traffic.
+      if (hit && !spendIntrospectionToken()) {
+        const staleFor = Date.now() - hit.verifiedAt;
+        if (staleFor <= cache.staleIfErrorMs) return serveHit(hit, true);
+        throw new DpopError(
+          `introspection budget exhausted and cached entry is ${Math.round(staleFor / 1000)}s ` +
+            `stale (limit ${Math.round(cache.staleIfErrorMs / 1000)}s)`,
+          503,
+        );
+      }
+      // No usable cache entry: the budget still applies, because an
+      // unbounded miss rate is the same stampede by another name.
+      if (!hit && !spendIntrospectionToken()) {
+        throw new DpopError("introspection budget exhausted, no cached entry", 503);
       }
     }
 
@@ -421,7 +498,18 @@ export function createVerifier({
     } else {
       stats.introspectionsCoalesced++;
     }
-    const info = await pending;
+    let info;
+    try {
+      info = await pending;
+    } catch (e) {
+      // RFC 5861 stale-if-error: the issuer errored, so a bounded-stale
+      // cached entry satisfies the request rather than failing it.
+      if (cache && hit && e instanceof DpopError && e.status === 503) {
+        const staleFor = Date.now() - hit.verifiedAt;
+        if (staleFor <= cache.staleIfErrorMs) return serveHit(hit, true);
+      }
+      throw e;
+    }
     if (!info.active) throw new DpopError("access token is not active");
 
     const jkt = jktNow;
@@ -433,7 +521,15 @@ export function createVerifier({
       // Crude bound: a resource server should not be grown without limit by
       // an attacker presenting many distinct valid tokens.
       if (entries.size >= cache.maxEntries) entries.clear();
-      entries.set(accessToken, { sub: info.sub, jkt, exp: info.exp, cachedAt: Date.now() });
+      entries.set(accessToken, {
+        sub: info.sub,
+        jkt,
+        exp: info.exp,
+        cachedAt: Date.now(),
+        // When this entry was last confirmed against the issuer. `staleFor`
+        // is measured from here, not from first insertion.
+        verifiedAt: Date.now(),
+      });
     }
     return { sub: info.sub, jkt, expiresAt: info.exp, cached: false };
   };

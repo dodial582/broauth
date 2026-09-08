@@ -117,6 +117,74 @@ ERROR ...request_context: request failed with a server error
 Ask the reporter for the `x-request-id` they received, then
 `docker compose logs broauth-server | grep <id>`.
 
+## Two alarms fire together at 3am: the feed is down AND introspection is shedding
+
+**Look at the feed first. The introspection alarm is almost certainly its
+consequence, not a second problem.**
+
+### The mechanism
+
+A resource server caching introspection results polls
+`GET /v1/oidc/revocations` to invalidate them. When that feed stops answering,
+the verifier correctly stops trusting a cache it can no longer invalidate and
+introspects every request instead. Its load on BroAuth jumps from fractions of
+a request per second to its **full protected-request rate**. The global
+"cheap" service-protection bucket refills at **160/s** and is shared by every
+caller, so past that point the fallback surge sheds traffic belonging to
+services whose own feed was fine — including, in the worst case, the feed-poll
+retries that would end the incident.
+
+Reproduced (`examples/protected-api/cascade-drill.mjs`): one resource server
+at 200 req/s losing only its feed drove its introspections from 8 per 15s to
+**4,155 per 30s (138.5/s)**, and an untouched bystander doing 20 req/s against
+a healthy feed fell from **100% to 96.7% success**. At the documented
+100k-session scale the same fallback is ~1,667 req/s against a 160/s ceiling —
+roughly 10× over.
+
+### Order of investigation
+
+1. **Is the feed answering?** `curl -H "Authorization: Bearer $FEED_TOKEN"
+   "$ISSUER/v1/oidc/revocations?since=0&limit=1"`. A 404 means
+   `BROAUTH_REVOCATION_FEED_TOKEN` is unset on the server; a 401 means the
+   consumer's token is wrong; 5xx or a timeout is the real outage.
+2. **Are resource servers in fallback?** Their `/stats` shows
+   `feedPollErrors` climbing and `introspections` far above their usual
+   near-zero rate.
+3. **Only then look at the introspection ceiling.** `rate_limit_rejected_total`
+   rising on the `machine` tier with the feed healthy is a genuinely separate
+   problem — a real traffic increase, or a consumer that has lost its cache.
+
+Fixing the feed collapses the second alarm on its own. Raising the rate limit
+does not fix anything; it moves the cliff, and the surge scales with protected
+traffic, which is unbounded from BroAuth's side.
+
+### What should already be limiting the damage
+
+The shipped verifiers cap their own issuer calls
+(`maxIntrospectionsPerSecond`, default 20/s) and, when that cap binds, serve
+cached entries up to `staleIfErrorMs` (default 60s) stale rather than flooding
+the issuer — RFC 5861 `stale-if-error` applied to authorization. Measured on
+the same drill, that holds the fallback to **14.5 introspections/s** and keeps
+**both** resource servers at **100% success**.
+
+If you see the cascade anyway, check that resource servers are actually
+running verifiers with those defaults, and that
+`instances × maxIntrospectionsPerSecond` is under 160.
+
+### The security consequence, so it is not a surprise later
+
+While a verifier is serving stale, it is not seeing revocations. That window
+is bounded by `staleIfErrorMs`. During a **total** issuer outage this costs
+little, because the revoke endpoints are down too, so no new revocation can be
+issued during the window — only one issued just before it can be missed.
+During a **feed-only** outage, introspection still works and the budget is
+spent on real checks first, so stale is served only for the excess.
+
+If an incident involves a revocation that must take effect immediately —
+a compromised account during an outage — do not rely on the window expiring.
+Set `staleIfErrorMs=0` on the affected resource servers and accept that they
+will return 503 until the issuer is back.
+
 ## Wasm authorization policy — what it gates, and what it does not
 
 **It is off in the shipped stack.** The layer gates exactly three call sites:

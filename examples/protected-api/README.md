@@ -17,6 +17,7 @@ lines each, for you to copy.
 | `refresh-supersession-drill.mjs` | Proves a refresh-superseded token is refused via the feed alone. |
 | `load-drill.mjs` | The load harness behind every number in the sizing section. |
 | `outage-drill.mjs` | Measures what happens when the issuer is unavailable. |
+| `cascade-drill.mjs` | Proves a feed outage at one resource server no longer takes down others. |
 
 ## Run it
 
@@ -340,12 +341,12 @@ the same, and the drill runs both:
 | Feed route 5xx, introspection healthy | **No user-visible impact** — 598/598 requests still `200`. The resource server stops trusting the cache and introspects every request instead: measured, introspections rose from 7 to 502 over the same window. |
 | BroAuth entirely unreachable | Cache covers ~2 poll intervals, then `503`. |
 
-Note the cost hidden in the first row: during a feed outage a cached
-deployment silently becomes an uncached one, so its load on BroAuth jumps from
+Note what is hidden in the first row: during a feed outage a cached deployment
+silently becomes an uncached one, so its load on BroAuth jumps from
 `T/A + R/P` to its **full protected-request rate**. At the 100k figures that is
-1,667 req/s against a 160 req/s ceiling — the feed being down would take the
-whole deployment down by way of the introspection ceiling. Size for that, or
-accept that a feed outage at scale is an outage.
+1,667 req/s against a 160 req/s ceiling. That is not a cost to size for, it is
+a cascade — see "The fallback cascade, and the brake on it" below, which
+reproduces it and shows what stops it.
 
 **Errors during an outage must not look like authentication failures**, and
 two defects here were found by running this drill rather than by reading the
@@ -371,6 +372,72 @@ poll refreshes, so "time since last error" never grew and the cache was served
 for the entire outage — the opposite of the documented design. Measured before
 the fix: 1,488 cache hits and 7 introspections through a 30 s feed outage. It
 now keys on the last **successful** poll.
+
+### The fallback cascade, and the brake on it
+
+The paragraph above says a feed outage turns a cached deployment into an
+uncached one. That is not merely a cost to size for — it is a **positive
+feedback loop**, and it was reproduced before it was fixed:
+
+> feed degrades → verifier stops trusting its cache → introspects every
+> request → global 160/s bucket sheds → *everyone* fails, including the
+> feed-poll retries that would end the incident.
+
+Measured with `cascade-drill.mjs`. RS-A caches and its feed is killed; RS-B is
+a bystander whose feed is healthy, whose traffic never changes, and which
+talks to BroAuth directly:
+
+| | Before the brake | After |
+|---|---|---|
+| RS-A introspections, 30 s outage | **4,155 (138.5 /s)** | **434 (14.5 /s)** |
+| RS-A success during outage | 93.0 % | **100 %** |
+| **RS-B success during outage** | **96.7 %** | **100 %** |
+| RS-A success during recovery | 86.8 % | **100 %** |
+| RS-B success during recovery | 95.0 % | **100 %** |
+
+RS-B never lost its feed and never changed its traffic. It failed because
+RS-A's fallback consumed a bucket they share. That is the cascade, and 96.7 %
+understates it: at the documented 100k scale the same fallback is ~1,667 req/s
+against a 160 req/s ceiling.
+
+**The fix is in the verifier, not the server.** BroAuth cannot tell a
+legitimate introspection surge from a fallback stampede — they are the same
+requests — and raising the ceiling only moves the cliff, because the surge
+scales with protected traffic, which BroAuth does not control. Three
+mechanisms, all shipped, in the order they engage:
+
+1. **A token bucket on the verifier's own issuer calls**
+   (`maxIntrospectionsPerSecond`, default 20/s). This is the actual brake. Size
+   it so `instances × the cap` stays under 160/s; the default fits eight
+   resource servers in simultaneous fallback.
+2. **Bounded serve-stale when that cap binds** (`staleIfErrorMs`, default 60 s)
+   — RFC 5861's `stale-if-error` applied to authorization: *"when an error is
+   encountered, a cached stale response MAY be used to satisfy the request …
+   its value indicates the upper limit to staleness"*. Used only when the
+   budget is gone or introspection actually failed, never in preference to a
+   real check.
+3. **Exponential backoff with full jitter on feed retries**, capped at eight
+   intervals, so recovering resource servers do not return in lockstep onto a
+   component that has just come back.
+
+**Why not each alone.** A cap alone protects the commons by making RS-A refuse
+traffic it had a perfectly good cached answer for — it converts an
+infrastructure blip into a user-visible outage for no security gain. Serving
+stale alone leaves the issuer unprotected for cache *misses* (new tokens still
+introspect unboundedly) and gives up revocation freshness even when there is
+ample budget to check properly. Jitter alone fixes only the recovery edge; the
+outage itself still cascades. The order matters: spend real budget on real
+checks, and fall back to bounded staleness only for the excess.
+
+**The security trade, stated rather than defaulted into.** While serving
+stale, a verifier is not seeing revocations, for at most `staleIfErrorMs`.
+Two things bound that risk. During a **total** issuer outage nobody can revoke
+anything either — the revoke endpoint is down — so the window cannot miss a
+revocation *made during it*, only one made just before. During a **feed-only**
+outage introspection still works and the budget is spent on real checks first,
+so staleness applies only to the excess above the cap. If that is not
+acceptable for your deployment, set `staleIfErrorMs: 0` and the verifier
+returns 503 instead — availability traded back for freshness, explicitly.
 
 ### The resource server saturates before BroAuth does
 

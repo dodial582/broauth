@@ -54,7 +54,17 @@ _SEEN: dict[str, float] = {}
 # --------------------------------------------------------------------------
 _CACHE: dict[str, dict] = {}          # access token -> {sub, jkt, exp}
 _CACHE_CFG: dict | None = None
-_FEED_STATE = {"since": 0, "last_error_at": None, "seeked_to_head": False}
+# `last_good_at` is when the feed was last known GOOD. The staleness check
+# must key on that, not on the last error: a failing poll refreshes the error
+# timestamp every interval, so "time since last error" never grows and the
+# cache is served forever through an outage. Measured as a real defect in the
+# Node verifier before this was fixed.
+_FEED_STATE = {
+    "since": 0,
+    "last_error_at": None,
+    "seeked_to_head": False,
+    "last_good_at": time.time(),
+}
 _CACHE_LOCK = threading.Lock()
 # Single-flight. Without it every concurrent request holding a token whose
 # entry just expired introspects independently: measured at 30x amplification
@@ -66,7 +76,13 @@ _INFLIGHT_LOCK = threading.Lock()
 
 
 def enable_cache(
-    *, issuer, feed_token, poll_interval=5.0, max_entries=10_000, max_age=3600.0
+    *,
+    issuer,
+    feed_token,
+    poll_interval=5.0,
+    max_entries=10_000,
+    max_age=3600.0,
+    max_feed_staleness=None,
 ):
     """Start caching introspection results, polling the revocation feed.
 
@@ -83,6 +99,10 @@ def enable_cache(
         # supersession. Aligned with the access-token lifetime. Costs issuer
         # load: T live tokens re-introspect at T/max_age per second.
         "max_age": max_age,
+        # How long the cache may outlive its last SUCCESSFUL poll - the
+        # resource server's availability envelope. Two intervals: one missed
+        # poll is a blip, two is an outage.
+        "max_feed_staleness": max_feed_staleness or poll_interval * 2,
     }
 
     def loop():
@@ -119,6 +139,7 @@ def _poll_feed():
             _FEED_STATE["since"] = head.get("newest_available") or 0
             _FEED_STATE["seeked_to_head"] = True
             _FEED_STATE["last_error_at"] = None
+            _FEED_STATE["last_good_at"] = time.time()
             return
         except Exception:  # noqa: BLE001 - fall through to the normal path
             pass
@@ -140,6 +161,7 @@ def _poll_feed():
                 # here matters and must be read in order.
                 _FEED_STATE["seeked_to_head"] = True
                 _FEED_STATE["last_error_at"] = None
+            _FEED_STATE["last_good_at"] = time.time()
             return
         if e.code == 404:
             _FEED_STATE["last_error_at"] = time.time()
@@ -157,11 +179,13 @@ def _poll_feed():
             _CACHE.clear()
             _FEED_STATE["since"] = 0
             _FEED_STATE["last_error_at"] = None
+            _FEED_STATE["last_good_at"] = time.time()
             return
         for e in body.get("events", []):
             _drop_subject(e["subject_id"])
         _FEED_STATE["since"] = body.get("next_since", _FEED_STATE["since"])
         _FEED_STATE["last_error_at"] = None
+        _FEED_STATE["last_good_at"] = time.time()
     if body.get("has_more"):
         _poll_feed()
 
@@ -284,9 +308,9 @@ def verify(*, method, url, authorization, dpop, issuer, max_age_seconds=60):
     if _CACHE_CFG is not None:
         # Refuse to serve from a cache we can no longer invalidate: a feed
         # down longer than one interval may be hiding revocations.
-        last_err = _FEED_STATE["last_error_at"]
-        feed_stale = last_err is not None and (
-            time.time() - last_err > _CACHE_CFG["poll_interval"]
+        feed_stale = (
+            time.time() - _FEED_STATE["last_good_at"]
+            > _CACHE_CFG["max_feed_staleness"]
         )
         with _CACHE_LOCK:
             hit = _CACHE.get(token)

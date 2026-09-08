@@ -440,6 +440,8 @@ the report that recorded it. Nothing projected or extrapolated.
 | Feed consumer cold start against a 24h feed | **5 requests** seeking to head, vs **1,778 in 6.2 s then `429`** when draining history | [protected-api README](../examples/protected-api/README.md) |
 | `revocation_events` retention sweep | **2,405,619** supersessions deleted, all 24 security events retained; `Bitmap Heap Scan`, 12.3 ms for 5,000 of 2.4M | [protected-api README](../examples/protected-api/README.md) |
 | Cached-path envelope with the feed under real event load | **1,666.9 req/s served for 0.383 req/s** of issuer load, hit ratio 0.9992, p99 7.5 ms | [protected-api README](../examples/protected-api/README.md) |
+| Availability envelope: how long a resource server serves after BroAuth becomes unreachable | **uncached 0.4 s; cached 8.6 s** (~2 poll intervals), then `503`; recovery 1.4-1.5 s | [protected-api README](../examples/protected-api/README.md) |
+| Feed outage alone, introspection healthy | **no user-visible impact** — 598/598 still `200`, but issuer load jumps from cached to the full request rate (introspections 7 → 502) | [protected-api README](../examples/protected-api/README.md) |
 | Refresh supersession reaches a caching resource server via the feed alone | **3,876 ms** with the cache age cap disabled (poll interval 5,000 ms); uncached control **14.1 ms, 0 requests accepted** | [protected-api README](../examples/protected-api/README.md) |
 | Cached protected traffic vs load it puts on BroAuth | **1,655.7 req/s served against 0.199 req/s** of issuer load (cache hit ratio 1.0), p99 7.8 ms — issuer load is independent of request rate | [protected-api README](../examples/protected-api/README.md) |
 | Uncached ceiling | clean at **160 req/s**, failing at 200 — the global "cheap" service-protection refill | [protected-api README](../examples/protected-api/README.md) |
@@ -653,13 +655,16 @@ something a JWT-issuing provider structurally cannot offer.
 **1. The availability coupling is structural, and caching does not remove it.**
 BroAuth being down does not merely stop new logins — it stops every
 authenticated request to every service you own. Caching softens a *brief*
-outage and deliberately refuses to soften a long one: cached entries stop being
-served once the feed has been unreachable for longer than one poll interval,
-because a cache that cannot be invalidated is worse than no cache. So a long
-outage still halts authenticated traffic, by design. A JWT deployment survives
-an issuer outage entirely. **This is the honest headline reason to choose a
-different provider**, and no amount of work short of building JWT mode changes
-it.
+outage and deliberately refuses to soften a long one, and that window is now
+measured rather than described: **a resource server serves authenticated
+traffic for 8.6 s after BroAuth becomes unreachable (~2 poll intervals at the
+default 5 s poll), then returns `503`. Uncached it is 0.4 s.** Recovery once
+the issuer returns is 1.4–1.5 s. The window is tunable, and lengthening it
+lengthens by exactly as much how long a revocation can go unseen — the cache
+being served through an outage is one nothing can invalidate. A JWT deployment
+survives an issuer outage entirely. **This is the honest headline reason to
+choose a different provider**, and no amount of work short of building JWT mode
+changes it.
 
 **2. Offline and air-gapped resource servers are impossible at any latency.**
 If a service cannot reach BroAuth at all, it cannot validate a token, full

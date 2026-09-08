@@ -107,6 +107,22 @@ createServer(async (req, res) => {
       // Log every rejection. A resource server that refuses silently is
       // undebuggable from the client side, where all you see is 401.
       console.warn(`[protected-api] ${req.method} ${url.pathname} rejected: ${e.message}`);
+
+      // An issuer outage is NOT an authentication failure, and must not be
+      // dressed as one. Sending `WWW-Authenticate: ... invalid_token` with a
+      // 503 tells a client its token is bad when it is fine, and a
+      // well-behaved client reacts by discarding it and re-authenticating -
+      // against the issuer that is down. That converts one outage into a
+      // login stampede the moment it recovers. Retry-After says the true
+      // thing instead: nothing is wrong with you, come back shortly.
+      if (e.status === 503) {
+        res.setHeader("Retry-After", "5");
+        return send(res, 503, {
+          error: "temporarily_unavailable",
+          error_description: e.message,
+        });
+      }
+
       // RFC 9449 §7.1: tell the client this resource speaks DPoP, so a
       // Bearer-only client fails with a usable message instead of a bare 401.
       res.setHeader("WWW-Authenticate", `DPoP error="invalid_token", error_description="${e.message}"`);

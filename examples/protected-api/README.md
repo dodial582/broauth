@@ -16,6 +16,7 @@ lines each, for you to copy.
 | `revocation-lag-drill.mjs` | Measures the real revocation lag, both modes. |
 | `refresh-supersession-drill.mjs` | Proves a refresh-superseded token is refused via the feed alone. |
 | `load-drill.mjs` | The load harness behind every number in the sizing section. |
+| `outage-drill.mjs` | Measures what happens when the issuer is unavailable. |
 
 ## Run it
 
@@ -98,10 +99,12 @@ which caching gives you what the uncached path gives you.
 Two failure modes the cache handles, because getting them wrong fails in the
 unsafe direction:
 
-* **The feed is unreachable.** Cached entries stop being served once the feed
-  has been down for longer than one poll interval. A cache you cannot
-  invalidate is worse than no cache, so it degrades to introspecting rather
-  than to trusting stale state.
+* **The feed is unreachable.** Cached entries stop being served once the last
+  *successful* poll is older than `maxFeedStalenessMs` (two poll intervals by
+  default). A cache you cannot invalidate is worse than no cache, so it
+  degrades to introspecting rather than to trusting stale state. Measured
+  end to end in "The availability envelope" below — including the defect where
+  this check keyed on the last *failure* and therefore never fired.
 * **The feed moved backwards** (`409 cursor_ahead_of_feed`, or
   `oldest_available` past your cursor). The whole cache is dropped and the
   cursor restarts at 0.
@@ -304,6 +307,70 @@ with 2.4M retained and 27.8 events/s being written throughout:
 | p99 | 7.1 ms | **7.5 ms** |
 
 with 1,458 real feed events absorbed across 13 polls and zero poll errors.
+
+### The availability envelope: how long can BroAuth be down?
+
+`docs/PRODUCT_READINESS.md` §7 says the availability coupling is structural.
+This is the number that makes that concrete. Measured with
+`outage-drill.mjs`, 20 req/s of steady protected traffic, a 30 s outage
+induced at T+15 s:
+
+| Resource server | Serves for | Then returns | Recovery after restore |
+|---|---|---|---|
+| **Uncached (default)** | **0.4 s** — effectively nothing | `503` | 1.5 s |
+| **Cached, `pollIntervalMs` 5 s** | **8.6 s** | `503` | 1.4 s |
+
+So: **with caching on, a resource server keeps serving authenticated traffic
+for about two poll intervals after BroAuth becomes unreachable, and then
+stops.** At the default 5 s poll that is a ~10 s budget, 8.6 s measured. It is
+tunable via `maxFeedStalenessMs`, and the trade is explicit — a longer window
+survives a longer outage and also lengthens how long a revocation can go
+unseen, because the cache being served is one nothing can invalidate.
+
+That is the honest ceiling. Caching converts a total outage from *instant*
+failure into *seconds* of grace; it does not make a resource server survive
+an issuer outage. Nothing short of offline-validatable tokens does
+(docs/ACCESS_TOKEN_FORMAT.md).
+
+**A feed outage alone is survivable indefinitely.** The two failures are not
+the same, and the drill runs both:
+
+| Failure | What happens |
+|---|---|
+| Feed route 5xx, introspection healthy | **No user-visible impact** — 598/598 requests still `200`. The resource server stops trusting the cache and introspects every request instead: measured, introspections rose from 7 to 502 over the same window. |
+| BroAuth entirely unreachable | Cache covers ~2 poll intervals, then `503`. |
+
+Note the cost hidden in the first row: during a feed outage a cached
+deployment silently becomes an uncached one, so its load on BroAuth jumps from
+`T/A + R/P` to its **full protected-request rate**. At the 100k figures that is
+1,667 req/s against a 160 req/s ceiling — the feed being down would take the
+whole deployment down by way of the introspection ceiling. Size for that, or
+accept that a feed outage at scale is an outage.
+
+**Errors during an outage must not look like authentication failures**, and
+two defects here were found by running this drill rather than by reading the
+code:
+
+* A refused connection escaped the verifier as a plain `TypeError` and the
+  resource server answered **`500`**. Now `503`.
+* Every `DpopError` carried `WWW-Authenticate: ... invalid_token`, including
+  the 503s. That tells a client its token is bad when it is fine; a
+  well-behaved client discards it and re-authenticates — against the issuer
+  that is down, turning one outage into a login stampede on recovery. A 503
+  now carries `Retry-After` and no challenge:
+
+```
+HTTP/1.1 503
+Retry-After: 5
+{"error":"temporarily_unavailable","error_description":"introspection unreachable: fetch failed"}
+```
+
+A third defect was the reason this section has real numbers at all: the
+staleness check keyed on the time of the **last failure**, which every failing
+poll refreshes, so "time since last error" never grew and the cache was served
+for the entire outage — the opposite of the documented design. Measured before
+the fix: 1,488 cache hits and 7 introspections through a 30 s feed outage. It
+now keys on the last **successful** poll.
 
 ### The resource server saturates before BroAuth does
 

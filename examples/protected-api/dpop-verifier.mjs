@@ -183,6 +183,14 @@ export function createVerifier({
   let seekedToHead = false;
   let pollTimer = null;
   let lastPollError = null;
+  // When the feed was last known GOOD. The staleness check below must key on
+  // this, not on the last failure: a failing poll refreshes the failure
+  // timestamp every interval, so "time since last error" never grows and the
+  // cache is served forever through an outage. That was a real defect,
+  // measured - through a 30s feed outage this verifier served 1,488 cached
+  // entries and made 7 introspections, while its own comments claimed it had
+  // stopped trusting the cache.
+  let lastGoodPollAt = Date.now();
 
   function dropSubject(sub) {
     for (const [token, e] of entries) if (e.sub === sub) entries.delete(token);
@@ -202,6 +210,7 @@ export function createVerifier({
           revokedSince = head.newest_available ?? 0;
           seekedToHead = true;
           lastPollError = null;
+        lastGoodPollAt = Date.now();
           return;
         }
         // Fall through to the normal path, which handles 404/409/errors.
@@ -219,6 +228,7 @@ export function createVerifier({
         // from here on every event matters and must be read in order.
         seekedToHead = true;
         lastPollError = null;
+        lastGoodPollAt = Date.now();
         return;
       }
       if (res.status === 404) {
@@ -239,13 +249,15 @@ export function createVerifier({
       for (const e of body.events) dropSubject(e.subject_id);
       revokedSince = body.next_since;
       lastPollError = null;
+      lastGoodPollAt = Date.now();
       // A full page means there is more waiting; drain it now rather than
       // sitting on stale entries until the next tick.
       if (body.has_more) await pollFeed();
     } catch (e) {
       // Record and keep the cache: a feed outage must not take the resource
       // server down with it. But see `verify` - entries are refused once the
-      // feed has been unreachable for longer than one poll interval, because
+      // feed has been unreachable for longer than `maxFeedStalenessMs`
+      // (two poll intervals by default), because
       // a cache we cannot invalidate is worse than no cache.
       stats.feedPollErrors++;
       lastPollError = { at: Date.now(), message: String(e.message ?? e) };
@@ -270,6 +282,11 @@ export function createVerifier({
     // costs. `Infinity` is accepted and means "rely on the feed and `exp`
     // alone".
     cache.maxAgeMs ??= 3_600_000;
+    // How long the cache may outlive its last SUCCESSFUL feed poll. This is
+    // the resource server's availability envelope: with the issuer down, it
+    // keeps serving cached traffic for this long and then stops. Two poll
+    // intervals by default - one missed poll is a blip, two is an outage.
+    cache.maxFeedStalenessMs ??= cache.pollIntervalMs * 2;
     pollTimer = setInterval(() => void pollFeed(), cache.pollIntervalMs);
     pollTimer.unref?.();
     void pollFeed();
@@ -358,11 +375,9 @@ export function createVerifier({
     // --- 9. introspect, and confirm the token is bound to THIS key ----------
     const jktNow = await jwkThumbprint(jwk);
     if (cache) {
-      // Refuse to serve from a cache we can no longer invalidate. One missed
-      // poll is tolerable; a feed that has been down longer than an interval
-      // means revocations may already have happened that we cannot see.
-      const feedIsStale =
-        lastPollError && Date.now() - lastPollError.at > cache.pollIntervalMs;
+      // Refuse to serve from a cache we can no longer invalidate. Measured
+      // from the last SUCCESSFUL poll - see `lastGoodPollAt`.
+      const feedIsStale = Date.now() - lastGoodPollAt > cache.maxFeedStalenessMs;
       const hit = entries.get(accessToken);
       const tooOld = hit && Date.now() - hit.cachedAt > cache.maxAgeMs;
       if (hit && !feedIsStale && !tooOld) {
@@ -382,11 +397,23 @@ export function createVerifier({
     if (!pending) {
       stats.introspections++;
       pending = (async () => {
-        const res = await fetchImpl(`${issuer}/v1/oidc/introspect`, {
-          method: "POST",
-          headers: { "content-type": "application/x-www-form-urlencoded" },
-          body: new URLSearchParams({ token: accessToken, token_type_hint: "access_token" }),
-        });
+        let res;
+        try {
+          res = await fetchImpl(`${issuer}/v1/oidc/introspect`, {
+            method: "POST",
+            headers: { "content-type": "application/x-www-form-urlencoded" },
+            body: new URLSearchParams({ token: accessToken, token_type_hint: "access_token" }),
+          });
+        } catch (e) {
+          // A refused connection is an ISSUER OUTAGE, not a broken request
+          // and not an authentication failure. Without this it escapes as a
+          // plain TypeError and the resource server answers 500 - measured.
+          // 500 tells a caller "I am broken"; 401 would be worse still,
+          // sending it to re-authenticate against an issuer that is down and
+          // turning one outage into a login stampede on recovery. 503 is the
+          // honest answer: my dependency is unavailable, retry.
+          throw new DpopError(`introspection unreachable: ${e.message ?? e}`, 503);
+        }
         if (!res.ok) throw new DpopError(`introspection failed: HTTP ${res.status}`, 503);
         return res.json();
       })().finally(() => inflight.delete(accessToken));

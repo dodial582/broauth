@@ -95,21 +95,78 @@ PYCHECK
 }
 
 
+# ---------------------------------------------------------------------------
+# This script builds and deploys. It must not be able to quietly replace a
+# release artifact while doing so.
+#
+# It once did: an earlier version ran `docker compose up --build` against the
+# default tag, so running the drills silently swapped the bound release image
+# for a dev build, and the next artifact report cited a digest that was not a
+# release build at all. That is the same class of defect as a config knob that
+# silently does nothing - the system stopped matching what was said about it,
+# with no error anywhere.
+#
+# Two guards. It builds to its OWN tag, which cannot be mistaken for a release
+# artifact. And it refuses to displace a container currently running an image
+# tagged `release-*` unless told to in as many words.
+DEV_TAG="broauth-server:dev-drills"
+
+running_image_tags() {
+    local cid; cid="$(docker compose ps -q broauth-server 2>/dev/null || true)"
+    [ -n "$cid" ] || return 0
+    local img; img="$(docker inspect "$cid" --format '{{.Image}}' 2>/dev/null || true)"
+    [ -n "$img" ] || return 0
+    docker image inspect "$img" --format '{{join .RepoTags ","}}' 2>/dev/null || true
+}
+
+tags="$(running_image_tags)"
+if printf '%s' "$tags" | grep -q 'release-'; then
+    if [ "${1:-}" != "--replace-release-image" ]; then
+        cat >&2 <<EOF
+REFUSING TO RUN.
+
+The stack is currently running a RELEASE image:
+    $tags
+
+These drills build and deploy a dev image, which would replace it. Any
+artifact digest reported afterwards would then describe a dev build, not the
+release - which is exactly the mistake this guard exists to prevent.
+
+Either run the drills somewhere else, or, if you genuinely mean to replace it:
+
+    ./scripts/run-verifier-drills.sh --replace-release-image
+
+and rebind the release image afterwards before reporting any digest.
+EOF
+        exit 2
+    fi
+    echo "==> WARNING: replacing the running RELEASE image ($tags) as instructed"
+fi
+
+echo "==> Building the drill image ($DEV_TAG)"
+# A distinct tag, and built from source rather than reusing a cached image:
+# this is a pre-release check of the CURRENT tree, and a stale image silently
+# tests something else. It also fails loudly rather than mysteriously when
+# migrations have moved on - an image missing a migration the database has
+# already applied aborts at startup with "previously applied but is missing in
+# the resolved migrations".
+if ! docker build -f docker/broauth-server.Dockerfile -t "$DEV_TAG" . \
+        >"$WORK/build.log" 2>&1; then
+    echo "docker build failed:" >&2; tail -20 "$WORK/build.log" >&2; exit 1
+fi
+
 echo "==> Bringing up BroAuth with the revocation feed enabled"
-# --build, not a cached image: this is a pre-release check of the CURRENT
-# source, and a stale image silently tests something else. It also fails
-# loudly rather than mysteriously when migrations have moved on - a cached
-# image missing a migration the database has already applied aborts at
-# startup with "previously applied but is missing in the resolved
-# migrations", which is what happens if you drop this flag.
 cat > "$WORK/compose.drills.yml" <<YML
 services:
   broauth-server:
+    build: !reset null
+    image: $DEV_TAG
+    pull_policy: never
     environment:
       BROAUTH_REVOCATION_FEED_TOKEN: "$FEED_TOKEN"
 YML
 if ! docker compose -f docker-compose.yml -f "$WORK/compose.drills.yml" \
-        up -d --wait --build >"$WORK/compose.log" 2>&1; then
+        up -d --wait >"$WORK/compose.log" 2>&1; then
     echo "docker compose up failed:" >&2
     tail -20 "$WORK/compose.log" >&2
     docker compose logs --tail 20 broauth-server >&2 2>/dev/null || true
@@ -192,4 +249,8 @@ for r in "${results[@]}"; do
 done
 echo "======================================================="
 [ "$fail" = "0" ] && echo "All stack drills passed." || echo "One or more stack drills FAILED." >&2
+echo
+echo "NOTE: the stack is now running $DEV_TAG, a DEV build of the working tree."
+echo "      It is not a release artifact. Rebuild and redeploy the release image"
+echo "      before reporting any digest."
 exit "$fail"

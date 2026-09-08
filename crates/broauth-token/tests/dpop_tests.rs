@@ -5,7 +5,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use base64::Engine;
-use broauth_token::{VerifyError, create_dpop_proof, verify_dpop_proof};
+use broauth_token::{
+    VerifyError, access_token_hash, create_dpop_proof, create_dpop_proof_with_ath,
+    verify_dpop_proof,
+};
 use ed25519_dalek::SigningKey;
 
 fn b64(bytes: &[u8]) -> String {
@@ -415,4 +418,139 @@ fn rejects_ec_key_missing_the_required_y_member() {
     let token = format!("{signing_input}.{}", b64(&signature.to_bytes()));
 
     assert_eq!(verify_dpop_proof(&token), Err(VerifyError::Malformed));
+}
+
+// ---------------------------------------------------------------------------
+// THE BOUNDARY OF THIS CRATE, pinned.
+//
+// `examples/protected-api/README.md` documents a third integration path: a
+// Rust resource server depending on `broauth-token` directly. Unlike the Node
+// and Python verifiers, that path is assembled by the reader, and what they
+// must assemble depends entirely on where this crate stops.
+//
+// So the README's "what this does NOT give you" list is not prose to be kept
+// in sync by hand - these tests make it a fact that fails the build if it
+// drifts. Every assertion below is a thing a Rust adopter MUST implement
+// themselves, demonstrated by this crate accepting a proof that violates it.
+mod crate_boundary {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn key() -> SigningKey {
+        SigningKey::from_bytes(&[7u8; 32])
+    }
+
+    /// Re-signs a proof after rewriting one payload claim, so the signature
+    /// stays valid and only the claim under test differs.
+    fn proof_with_claim(k: &SigningKey, name: &str, value: serde_json::Value) -> String {
+        let base = create_dpop_proof(k, "GET", "/resource");
+        let mut parts = base.split('.');
+        let header_b64 = parts.next().unwrap().to_string();
+        let payload_b64 = parts.next().unwrap();
+        let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(payload_b64)
+            .unwrap();
+        let mut claims: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        claims[name] = value;
+        let new_payload = b64(serde_json::to_string(&claims).unwrap().as_bytes());
+        let signing_input = format!("{header_b64}.{new_payload}");
+        let sig = ed25519_dalek::Signer::sign(k, signing_input.as_bytes());
+        format!("{signing_input}.{}", b64(&sig.to_bytes()))
+    }
+
+    #[test]
+    fn does_not_check_iat_freshness_the_caller_must() {
+        let k = key();
+        let ancient = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            - 86_400; // a day old
+        let proof = proof_with_claim(&k, "iat", serde_json::json!(ancient));
+        let verified = verify_dpop_proof(&proof)
+            .expect("a day-old proof still verifies - freshness is the caller's job");
+        assert_eq!(verified.iat, ancient);
+    }
+
+    #[test]
+    fn does_not_check_htm_or_htu_against_the_request_the_caller_must() {
+        let k = key();
+        // The crate returns whatever the proof claims. Nothing here knows what
+        // request is being served, so nothing here can compare them.
+        let proof = create_dpop_proof(&k, "DELETE", "https://not-your-server.example/admin");
+        let verified = verify_dpop_proof(&proof).expect("verifies regardless of the real request");
+        assert_eq!(verified.htm, "DELETE");
+        assert_eq!(verified.htu, "https://not-your-server.example/admin");
+    }
+
+    #[test]
+    fn does_not_check_ath_against_the_presented_token_the_caller_must() {
+        let k = key();
+        let proof = create_dpop_proof_with_ath(&k, "GET", "/resource", "some-other-token");
+        let verified = verify_dpop_proof(&proof).expect("verifies with an ath for another token");
+        assert_eq!(
+            verified.ath.as_deref(),
+            Some(access_token_hash("some-other-token").as_str()),
+        );
+        assert_ne!(
+            verified.ath.as_deref(),
+            Some(access_token_hash("the-token-actually-presented").as_str()),
+            "the caller must compare ath against the token it was actually given",
+        );
+    }
+
+    #[test]
+    fn does_not_detect_replay_the_caller_must_store_jti() {
+        let k = key();
+        let proof = create_dpop_proof(&k, "GET", "/resource");
+        let first = verify_dpop_proof(&proof).unwrap();
+        let second = verify_dpop_proof(&proof).expect("the same proof verifies twice");
+        assert_eq!(
+            first.jti, second.jti,
+            "replay is the caller's storage problem"
+        );
+    }
+
+    #[test]
+    fn does_not_know_which_key_the_token_is_bound_to_the_caller_must_introspect() {
+        // This is RFC 9449 §7.1's actual requirement and the whole reason the
+        // introspection endpoint exists. The crate hands back a thumbprint of
+        // the key that SIGNED the proof; whether the TOKEN is bound to that
+        // key is a fact only the issuer holds.
+        let attacker = SigningKey::from_bytes(&[9u8; 32]);
+        let proof = create_dpop_proof(&attacker, "GET", "/resource");
+        let verified = verify_dpop_proof(&proof)
+            .expect("a well-formed proof from any key verifies - binding is not checked here");
+        assert_eq!(verified.jkt.len(), 43, "a thumbprint, not an authorization");
+    }
+
+    /// The one place the three implementations disagree. Node and Python
+    /// reject `x5c` alongside `jku`/`x5u`/`crit`; this crate does not list it.
+    /// Not exploitable - `x5c` is never read, the key always comes from
+    /// `jwk` - but the divergence is pinned so it is a known fact rather than
+    /// a surprise, and so that adding `x5c` here later fails this test loudly
+    /// rather than silently changing behaviour for the server too.
+    #[test]
+    fn x5c_is_ignored_here_though_the_node_and_python_verifiers_reject_it() {
+        let k = key();
+        let base = create_dpop_proof(&k, "GET", "/resource");
+        let mut parts = base.split('.');
+        let header_b64 = parts.next().unwrap();
+        let payload_b64 = parts.next().unwrap().to_string();
+        let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(header_b64)
+            .unwrap();
+        let mut header: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        header["x5c"] = serde_json::json!(["not-a-real-certificate"]);
+        let new_header = b64(serde_json::to_string(&header).unwrap().as_bytes());
+        let signing_input = format!("{new_header}.{payload_b64}");
+        let sig = ed25519_dalek::Signer::sign(&k, signing_input.as_bytes());
+        let proof = format!("{signing_input}.{}", b64(&sig.to_bytes()));
+
+        assert!(
+            verify_dpop_proof(&proof).is_ok(),
+            "x5c is currently ignored here; if that changes, update the README's \
+             cross-implementation note in examples/protected-api/",
+        );
+    }
 }

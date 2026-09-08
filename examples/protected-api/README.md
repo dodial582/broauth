@@ -527,54 +527,91 @@ different instance would not be caught. Swap it for Redis or a database table
 with a TTL before you run a second replica. BroAuth itself uses Postgres for
 exactly this.
 
-## Rust resource servers can skip most of this
+## Rust resource servers: what `broauth-token` actually gives you
 
-`broauth-token` is a standalone crate — its dependencies are `ed25519-dalek`,
-`p256`, `base64`, `hmac`, `serde`, `rand`. No database, no server, no
-`wasmtime`. Depend on it by path or git (it is not on crates.io) and the proof
-parsing and signature verification are done for you:
+`broauth-token` is a standalone crate — `ed25519-dalek`, `p256`, `base64`,
+`hmac`, `serde`, `rand`. No database, no server, no `wasmtime`. Depend on it
+by path or git (it is not on crates.io) and it does the cryptography:
 
 ```rust
 use broauth_token::{access_token_hash, verify_dpop_proof};
 
-// Returns htm, htu, iat, jti, jkt, ath - signature already verified,
-// including the ES256 path that mainstream DPoP clients default to.
+// Parses the proof, rejects jku/x5u/crit and a non-`dpop+jwt` typ, checks
+// `alg` together with the key type and curve (never alone), verifies the
+// signature — Ed25519 and ES256 — and returns the RFC 7638 thumbprint of the
+// key that signed it, plus htm, htu, iat, jti, ath as claimed.
 let proof = verify_dpop_proof(dpop_header)?;
-
-if proof.htm != method { /* reject */ }
-if proof.htu != format!("{my_origin}{path}") { /* reject */ }
-if proof.ath.as_deref() != Some(&access_token_hash(access_token)) { /* reject */ }
-// freshness on proof.iat, replay on proof.jti - your storage, your policy
-
-// Then the one thing the crate cannot do for you: ask the issuer what key
-// this token is bound to, and compare against proof.jkt.
 ```
 
-What it deliberately does not do is freshness, replay, or the `cnf` lookup —
-those are policy and I/O, and the crate's own docs say so. The two files in
-this directory show what that policy looks like end to end.
+**That is the whole of it, and the boundary is tested rather than described.**
+`crates/broauth-token/tests/dpop_tests.rs::crate_boundary` pins each of the
+following by showing the crate happily accepting a proof that violates it, so
+this list fails the build if it ever drifts from the code:
 
-**Caching in Rust is yours to add, deliberately.** `broauth-token` has no HTTP
-client and no async runtime, and it should not gain one: a crate that verifies
-signatures has no business opening sockets, and adding `reqwest` to it would
-put a network dependency into every consumer that only wanted the crypto. So
-there is no `cache: ...` switch to flip here. The shape is the same as the two
-verifiers in this directory, and it is about forty lines:
+| The crate does NOT | Demonstrated by |
+|---|---|
+| check `iat` freshness | a day-old proof verifies |
+| compare `htm`/`htu` to the request | a `DELETE https://not-your-server.example/admin` proof verifies |
+| compare `ath` to the token you were given | a proof carrying another token's `ath` verifies |
+| detect replay | the same proof verifies twice |
+| know which key the token is bound to | a proof from an attacker's key verifies |
 
-```rust
-// A map from access token -> (sub, jkt, exp), plus a cursor.
-// One task polls GET /v1/oidc/revocations?since={cursor} on your interval:
-//   - 409 cursor_ahead_of_feed  -> clear the map, reset cursor to 0
-//   - oldest_available > cursor+1 -> clear the map, reset cursor to 0
-//   - otherwise, for each event, drop every entry whose sub == subject_id,
-//     then cursor = next_since; if has_more, poll again immediately.
-// On each request: if the feed has been unreachable for longer than one
-// interval, ignore the cache and introspect - a cache you cannot invalidate
-// is worse than no cache.
-```
+That last row is RFC 9449 §7.1's actual requirement and the reason
+`/v1/oidc/introspect` exists. `verify_dpop_proof` returns a thumbprint of the
+key that *signed the proof*. Whether the *token* is bound to that key is a
+fact only the issuer holds. **A Rust resource server that stops at
+`verify_dpop_proof` has authenticated nobody** — it has confirmed the caller
+holds *a* key, which a stolen token plus a freshly generated key satisfies.
 
-Read `dpop-verifier.mjs`'s cache block first; it is the same algorithm with
-the failure modes already worked out.
+### For anything beyond that, port the Node or Python verifier
+
+This directory used to carry a forty-line sketch of how to add caching in
+Rust. It has been removed, because it was wrong in ways that matter: it told
+you to invalidate when *"the feed has been unreachable for longer than one
+interval"*, which is both the pre-fix staleness rule (the correct one measures
+from the last **successful** poll) and the precise trigger of the fallback
+cascade — a resource server following it would flood the issuer and shed other
+services' traffic. Teaching a defect in a code comment is worse than not
+teaching anything.
+
+Of the nine defects found and fixed in the shipped verifiers, here is what a
+Rust adopter assembling this themselves has to get right unaided:
+
+| Defect | Covered by `broauth-token`? |
+|---|---|
+| 1. `jti` replay store that scans itself on every request | No — "your storage, your policy" |
+| 2. Concurrent misses for one token not coalesced (30× amplification) | No |
+| 3. Cache entries served past any age bound | No |
+| 4. Feed staleness measured from the last failure, so it never fires | No |
+| 5. A refused connection surfacing as `500` rather than `503` | No |
+| 6. A `503` carrying `WWW-Authenticate: invalid_token` | No |
+| 7. Cold start draining the whole feed instead of seeking to head | No |
+| 8. No cap on your own introspection rate — the fallback cascade | No |
+| 9. No bounded `stale-if-error` | No |
+
+Six of those nine live in the caching-and-feed layer, which `broauth-token`
+does not and should not contain: a crate that verifies signatures has no
+business opening sockets, and adding `reqwest` would put a network dependency
+into every consumer that wanted only the cryptography.
+
+So the honest guidance is: **`dpop-verifier.mjs` and `verify_dpop.py` are the
+reference implementations.** They are ~300 lines each, both covered by the
+regression suites above, and every one of those nine defects has a test there
+that fails if it returns. Port from a file that is tested, not from a table of
+things to remember.
+
+If you only need the uncached path — introspect on every request, immediate
+revocation, no feed — that is genuinely small in Rust: `verify_dpop_proof`,
+then compare `htm`, `htu`, `ath` and `iat`, keep `jti` in a store with a TTL,
+`POST` to `/v1/oidc/introspect`, and require `active` plus
+`cnf.jkt == proof.jkt`. Defects 2, 3, 4, 7, 8 and 9 cannot occur, because
+there is no cache. Defects 1, 5 and 6 still can.
+
+**One cross-implementation divergence, pinned by test.** The Node and Python
+verifiers reject `x5c` in the proof header alongside `jku`/`x5u`/`crit`;
+`broauth-token` does not list it. It is not exploitable — `x5c` is never read
+and the key always comes from `jwk` — but the three implementations disagree,
+and that is recorded here rather than discovered later.
 
 ## Adding a third language
 

@@ -14,6 +14,8 @@ lines each, for you to copy.
 | `verify_dpop.py` | Python verifier. Stdlib plus `cryptography`. |
 | `server.mjs` | A tiny resource server using the Node verifier. |
 | `revocation-lag-drill.mjs` | Measures the real revocation lag, both modes. |
+| `refresh-supersession-drill.mjs` | Proves a refresh-superseded token is refused via the feed alone. |
+| `load-drill.mjs` | The load harness behind every number in the sizing section. |
 
 ## Run it
 
@@ -107,7 +109,7 @@ unsafe direction:
 ## Sizing the cached mode: the formula, and where it breaks
 
 Everything below is measured against a live stack, not modelled. Reproduce
-with `revocation-lag-drill.mjs` and the load harness described at the end.
+with `load-drill.mjs` (`mint` a session pool once, then `load` it).
 
 ### The formula
 
@@ -234,6 +236,74 @@ narrow and worth stating exactly:
 `logout`, so a consumer can tell a routine rotation from a security
 revocation. If you alert on the feed, alert on the others and not this one:
 at 100,000 sessions on 3,600 s tokens it fires ~27.8 times a second all day.
+
+### The feed itself, under the load the envelope assumes
+
+At the documented target the feed is not idle: refresh alone writes ~27.8
+`session_superseded` rows/s, ~2.4M a day. Measured against a feed holding
+**2,400,024 retained events**:
+
+| | Measured |
+|---|---|
+| `?since=` page latency at 27 / 100k / 1M / 2.4M rows | **1.5 / 2.1 / 2.2 / 2.2 ms p50** — flat |
+| Plan for the page query | `Index Scan using revocation_events_pkey`, 12 buffers |
+| Plan for `MIN`/`MAX` (runs on every request) | two `Index Only Scan` InitPlans, 9 buffers, 0.069 ms |
+| Response size | 169 bytes/event; a caught-up 5 s poll ≈ 22 KiB, a full 1000-event page 159 KiB |
+
+**Catch-up is where the default was wrong.** At 27.8 events/s a consumer
+polling every 5 s must absorb ~139 events per poll to hold station. The old
+default page size was 100. Measured, same live write stream:
+
+| Consumer | Absorbed/poll | Lag over 45 s |
+|---|---|---|
+| Old default (100/page, one page per poll) | 100 | **8 → 59 → 137 → 153, never recovers** |
+| Shipped (`limit=1000`, drains `has_more`) | 117 | **0 → 0 → 0** |
+
+The default is now 1000. Draining `has_more` remains **required** — no fixed
+page size covers an arbitrary backlog.
+
+**Cold start must seek to the head, not drain history.** A consumer with an
+empty cache has nothing for history to invalidate. Draining it anyway, against
+a 24 h feed:
+
+| Cold start | Requests | Outcome |
+|---|---|---|
+| Draining from `since=0` | **1,778 in 6.2 s** | shed with `429` — it exhausted the *global* service-protection bucket, degrading every other caller, after absorbing 1.78M events it had no use for |
+| Seeking to `newest_available` | **5** | cursor at head, 0 events drained, 0 errors |
+
+Both shipped verifiers now seek to head on startup. `since=0` remains correct
+for a *rebuild*, where the cache was dropped and nothing after that point may
+be missed.
+
+**Retention, and why it is selective.** `revocation_events` is an append-only
+SSF/audit trail, and what "delete" means against it is an open question with
+possible retention obligations. So only `session_superseded` is pruned — it
+records a token rotation, not a security event, and it is the only type that
+grows without bound. Every security revocation type is retained forever.
+`REVOCATION_EVENT_RETENTION_SECONDS` defaults to 24 h. Measured: one sweep
+deleted **2,405,619** supersessions and left all 24 security events
+(`logout` 14, `account_disabled` 5, `credential_revoked` 4,
+`account_recovered` 1) untouched; the prune uses a partial index
+(`Bitmap Heap Scan`, 12.3 ms to delete 5,000 of 2.4M rows, 73 heap blocks).
+
+**Falling off the window fails closed.** A cursor below the retained range now
+gets `409 cursor_behind_retention` rather than a `200` page that silently
+starts after the events it missed — that would leave a consumer serving a
+cache which revocations it never saw had already invalidated. A revocation
+feed that drops events quietly fails open, which is worse than no feed.
+
+**And the envelope holds with the feed actually working.** Every earlier
+cached-path number was measured against a feed carrying 24 total events. Re-run
+with 2.4M retained and 27.8 events/s being written throughout:
+
+| | Idle feed | Feed under load |
+|---|---|---|
+| Protected traffic served | 1,658.6 req/s | **1,666.9 req/s** |
+| Total load on BroAuth | 0.381 /s | **0.383 /s** |
+| Cache hit ratio | 0.9991 | **0.9992** |
+| p99 | 7.1 ms | **7.5 ms** |
+
+with 1,458 real feed events absorbed across 13 polls and zero poll errors.
 
 ### The resource server saturates before BroAuth does
 

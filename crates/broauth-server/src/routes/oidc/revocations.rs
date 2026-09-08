@@ -72,22 +72,43 @@
 //! rolled-back transaction burns a value no row ever carries, so a gap is
 //! normal and must never be read as loss.
 //!
-//! * **Start** at `since=0` to build initial state, then always pass the
-//!   `next_since` from the previous response.
-//! * **Fell behind the retained window**: if `oldest_available` in the
-//!   response is greater than `your_since + 1`, events between your cursor
-//!   and the oldest retained row are gone. Discard all local state and
-//!   restart from `since=0`. (Nothing prunes this table today, so this cannot
-//!   currently happen - it is specified because a retention policy would
-//!   otherwise silently break every consumer written before it.)
+//! * **Start at the HEAD, not at zero, when you have no cached state.** A
+//!   consumer with an empty cache has nothing for history to invalidate, so
+//!   draining it is pure waste - and at the documented target it is 2.4M
+//!   events. Measured: a cold consumer draining `since=0` against a 24h feed
+//!   issued 1,778 requests in 6.2 seconds before the shared
+//!   service-protection bucket shed it with `429`, having absorbed 1.78M
+//!   events it had no use for - and that bucket is global, so one restarting
+//!   resource server degrades every other caller. Instead, make one request,
+//!   read `newest_available`, set your cursor there, and discard the page.
+//!   `since=0` remains correct for the one case that needs it: a REBUILD,
+//!   where you already dropped a cache you know is stale.
+//! * **Then** always pass the `next_since` from the previous response.
+//! * **Fell behind the retained window**: a `409 cursor_behind_retention`
+//!   means events after your cursor have been pruned and you have missed
+//!   revocations. Discard all local state and restart from `since=0`. The
+//!   server refuses rather than returning a page that quietly skips them,
+//!   because a revocation feed that drops events silently fails open.
+//!   `oldest_available` is also returned on every `200` so a consumer can see
+//!   how much headroom it has.
+//!
+//!   `session_superseded` rows are pruned after
+//!   `REVOCATION_EVENT_RETENTION_SECONDS` (default 24h); every security
+//!   revocation type is retained forever.
 //! * **Cursor ahead of the feed**: a `409 cursor_ahead_of_feed` means your
 //!   cursor is higher than any sequence number that exists - the database was
 //!   restored from a backup taken before your last poll, or rebuilt. Your
 //!   cached state may now be wrong in the unsafe direction. Discard it and
 //!   restart from `since=0`.
-//! * **Bounded response**: `limit` defaults to 100 and is capped at 1000.
-//!   `has_more` tells you to poll again immediately rather than waiting for
-//!   the next interval.
+//! * **Bounded response, and draining is REQUIRED**: `limit` defaults to
+//!   1000, which is also the cap. `has_more` means there is more waiting and
+//!   you must poll again immediately rather than waiting for your next
+//!   interval. This is not an optimisation: at the documented 100k-session
+//!   target the feed carries ~27.8 events/s, so a consumer that takes one
+//!   page per poll and ignores `has_more` falls behind at any page size once
+//!   it has a backlog. Measured, a consumer doing exactly that on the old
+//!   100-event default never recovered; one draining `has_more` held a lag of
+//!   zero throughout.
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -97,7 +118,15 @@ use serde::{Deserialize, Serialize};
 use crate::repository::RevocationEventRepository;
 use crate::state::AppState;
 
-const DEFAULT_LIMIT: i64 = 100;
+// Was 100, which is BELOW what the documented 100k-session target generates
+// between polls. At ~27.8 session_superseded events/s a consumer polling every
+// 5s must absorb ~139 per poll just to hold station; measured, a consumer on
+// the old default absorbed exactly 100 per poll and its lag grew 8 -> 59 ->
+// 137 -> 153 events and never recovered. A default that cannot keep up at the
+// scale this project documents is a trap, so the default is now the cap.
+// Draining `has_more` is still required - see the module docs - because no
+// fixed page size can cover an arbitrary backlog.
+const DEFAULT_LIMIT: i64 = 1000;
 const MAX_LIMIT: i64 = 1000;
 
 #[derive(Deserialize)]
@@ -123,6 +152,11 @@ pub struct RevocationsResponse {
     /// The lowest sequence number still retained. A consumer whose cursor is
     /// below this has missed events and must rebuild from zero.
     oldest_available: Option<i64>,
+    /// The highest sequence number in the feed. A consumer with NO cached
+    /// state should jump straight here instead of draining history - see the
+    /// module docs. Returned on every page so a consumer can also tell how
+    /// far behind it is without a second request.
+    newest_available: Option<i64>,
 }
 
 /// Constant-time comparison so the configured secret cannot be recovered a
@@ -197,6 +231,30 @@ pub async fn revocations(
             .into_response();
     }
 
+    // Fell off the retained window. Returning 200 with a page that silently
+    // starts after the events this consumer missed is the fail-OPEN outcome:
+    // it would carry on believing its cache is valid while revocations it
+    // never saw are already applied. Tell it to rebuild instead.
+    //
+    // `since = 0` is exempt: that is the explicit "I am starting or
+    // rebuilding" cursor and always returns whatever is retained.
+    if let Some((oldest, _)) = bounds
+        && q.since > 0
+        && q.since + 1 < oldest
+    {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "cursor_behind_retention",
+                "error_description":
+                    "events after your cursor have been pruned; you have missed revocations. \
+                     Discard cached state and restart from since=0.",
+                "oldest_available": oldest,
+            })),
+        )
+            .into_response();
+    }
+
     let rows = match repo.since(q.since, limit).await {
         Ok(r) => r,
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -220,6 +278,7 @@ pub async fn revocations(
             next_since,
             has_more,
             oldest_available: bounds.map(|(oldest, _)| oldest),
+            newest_available: bounds.map(|(_, newest)| newest),
         }),
     )
         .into_response()

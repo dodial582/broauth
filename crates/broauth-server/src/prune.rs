@@ -1,5 +1,6 @@
 //! Background maintenance for tables whose rows become provably useless
-//! after a bounded amount of time - currently just `dpop_jti_replay`
+//! after a bounded amount of time - `dpop_jti_replay`, and the
+//! `session_superseded` rows in `revocation_events`
 //! (docs/DESIGN_DELTA.md's pruning entry, closing the residual named in
 //! item 84 and `docs/AUDIT_NOTES.md` item 8). A row in that table can
 //! only ever matter while a DPoP proof carrying its `jti` could still
@@ -13,7 +14,7 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 
-use crate::repository::JtiReplayRepository;
+use crate::repository::{JtiReplayRepository, RevocationEventRepository};
 
 /// Spawns a detached `tokio` task that sweeps `dpop_jti_replay` every
 /// `interval_seconds`, deleting rows older than `retention_seconds`, for
@@ -47,6 +48,35 @@ pub fn spawn_dpop_jti_prune_task(
                 Ok(0) => tracing::debug!("dpop_jti_replay prune: 0 rows deleted"),
                 Ok(deleted) => tracing::info!("dpop_jti_replay prune: {deleted} rows deleted"),
                 Err(e) => tracing::error!("dpop_jti_replay prune failed: {e}"),
+            }
+        }
+    })
+}
+
+/// Sweeps `session_superseded` rows out of `revocation_events`, same
+/// fire-and-forget shape as the `dpop_jti_replay` task above.
+///
+/// The retention window is what a feed consumer may be offline for and still
+/// catch up by cursor. Past it, the consumer is told to rebuild
+/// (`409 cursor_behind_retention`) rather than silently handed a page that
+/// skips the events it missed - a revocation feed that drops events quietly
+/// fails open, which is worse than having no feed.
+pub fn spawn_revocation_event_prune_task(
+    pool: PgPool,
+    interval_seconds: u64,
+    retention_seconds: i64,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(interval_seconds));
+        loop {
+            ticker.tick().await;
+            match RevocationEventRepository::new(&pool)
+                .prune_supersessions_older_than(retention_seconds)
+                .await
+            {
+                Ok(0) => tracing::debug!("revocation_events prune: 0 rows deleted"),
+                Ok(deleted) => tracing::info!("revocation_events prune: {deleted} rows deleted"),
+                Err(e) => tracing::error!("revocation_events prune failed: {e}"),
             }
         }
     })

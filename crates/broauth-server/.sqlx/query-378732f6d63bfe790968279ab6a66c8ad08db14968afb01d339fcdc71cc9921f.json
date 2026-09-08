@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM revocation_events\n               WHERE event_type = 'session_superseded'\n                 AND occurred_at < now() - make_interval(secs => $1::double precision)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "378732f6d63bfe790968279ab6a66c8ad08db14968afb01d339fcdc71cc9921f"
+}

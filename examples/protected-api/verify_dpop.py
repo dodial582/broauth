@@ -54,7 +54,7 @@ _SEEN: dict[str, float] = {}
 # --------------------------------------------------------------------------
 _CACHE: dict[str, dict] = {}          # access token -> {sub, jkt, exp}
 _CACHE_CFG: dict | None = None
-_FEED_STATE = {"since": 0, "last_error_at": None}
+_FEED_STATE = {"since": 0, "last_error_at": None, "seeked_to_head": False}
 _CACHE_LOCK = threading.Lock()
 # Single-flight. Without it every concurrent request holding a token whose
 # entry just expired introspects independently: measured at 30x amplification
@@ -104,6 +104,24 @@ def _poll_feed():
     cfg = _CACHE_CFG
     if not cfg:
         return
+    # Cold start: an empty cache has nothing for history to invalidate, and
+    # draining a 24h feed is ~2.4M events - measured, it is shed by the
+    # issuer's shared service-protection bucket after ~6s. Seek to the head
+    # once instead. See dpop-verifier.mjs for the full note.
+    if not _FEED_STATE["seeked_to_head"]:
+        try:
+            req = urllib.request.Request(
+                f"{cfg['issuer']}/v1/oidc/revocations?since=0&limit=1",
+                headers={"Authorization": f"Bearer {cfg['feed_token']}"},
+            )
+            with urllib.request.urlopen(req, timeout=10) as r:
+                head = json.loads(r.read())
+            _FEED_STATE["since"] = head.get("newest_available") or 0
+            _FEED_STATE["seeked_to_head"] = True
+            _FEED_STATE["last_error_at"] = None
+            return
+        except Exception:  # noqa: BLE001 - fall through to the normal path
+            pass
     try:
         req = urllib.request.Request(
             f"{cfg['issuer']}/v1/oidc/revocations?since={_FEED_STATE['since']}&limit=1000",
@@ -118,6 +136,9 @@ def _poll_feed():
             with _CACHE_LOCK:
                 _CACHE.clear()
                 _FEED_STATE["since"] = 0
+                # Not re-seeking: the cache was dropped, so every event from
+                # here matters and must be read in order.
+                _FEED_STATE["seeked_to_head"] = True
                 _FEED_STATE["last_error_at"] = None
             return
         if e.code == 404:

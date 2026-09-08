@@ -172,6 +172,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.dpop_validity_seconds,
     );
 
+    // How long a revocation-feed consumer may be offline and still catch up
+    // by cursor. Past this it is told to rebuild rather than silently handed
+    // a page that skips what it missed. 24h by default: a consumer polling
+    // every few seconds that has been down a full day should rebuild anyway,
+    // and it bounds `session_superseded` at roughly one day's rotations.
+    // Only that event type is pruned - see the repository method.
+    let revocation_retention_seconds: i64 = std::env::var("REVOCATION_EVENT_RETENTION_SECONDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(86_400);
+    broauth_server::prune::spawn_revocation_event_prune_task(
+        state.pool.clone(),
+        state.dpop_prune_interval_seconds,
+        revocation_retention_seconds,
+    );
+
     let app = router(state);
     let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
     println!("broauth-server listening on {bind_addr}");

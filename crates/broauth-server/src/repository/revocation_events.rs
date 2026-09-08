@@ -64,6 +64,30 @@ impl<'a> RevocationEventRepository<'a> {
         .await
     }
 
+    /// Deletes `session_superseded` rows older than `retention_seconds`.
+    ///
+    /// **Only that event type.** This table is an append-only SSF-style
+    /// publication and audit trail, and what "delete" means against it is an
+    /// open question with possible retention obligations
+    /// (docs/DESIGN_SUMMARY.md item 5). `session_superseded` records a token
+    /// rotation, not a security event, and is the only reason the table grows
+    /// without bound - ~27.8 rows/s, ~2.4M/day, at the documented 100k
+    /// target. Every security revocation type is retained forever.
+    pub async fn prune_supersessions_older_than(
+        &self,
+        retention_seconds: i64,
+    ) -> Result<u64, sqlx::Error> {
+        let result = sqlx::query!(
+            r#"DELETE FROM revocation_events
+               WHERE event_type = 'session_superseded'
+                 AND occurred_at < now() - make_interval(secs => $1::double precision)"#,
+            retention_seconds as f64,
+        )
+        .execute(self.pool)
+        .await?;
+        Ok(result.rows_affected())
+    }
+
     /// `(oldest, newest)` sequence numbers currently in the table, or `None`
     /// when it is empty. Used to tell a consumer whether its cursor is still
     /// inside the retained window and whether it is ahead of the feed.

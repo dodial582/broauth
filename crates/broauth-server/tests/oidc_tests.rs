@@ -1645,3 +1645,110 @@ async fn a_superseded_session_appears_on_the_revocation_feed(pool: PgPool) {
         "a routine rotation must be distinguishable from a security revocation"
     );
 }
+
+/// Retention prunes ONLY the routine rotation events. `revocation_events` is
+/// an append-only SSF/audit trail and what "delete" means against it is an
+/// open question (docs/DESIGN_SUMMARY.md item 5) - `session_superseded` is
+/// exempt from that question because it records a token rotation, not a
+/// security event, and it is the only type that grows without bound.
+#[sqlx::test]
+async fn retention_prunes_supersessions_and_keeps_every_security_revocation(pool: PgPool) {
+    let (state, _guard) = test_state(pool).await;
+    let app = router(state.clone());
+    let user_id: uuid::Uuid =
+        register_user(&app, "retention@example.com", b"a perfectly good password")
+            .await
+            .parse()
+            .unwrap();
+
+    let repo = broauth_server::repository::RevocationEventRepository::new(&state.pool);
+    for kind in [
+        "session_superseded",
+        "logout",
+        "account_disabled",
+        "credential_revoked",
+        "account_recovered",
+    ] {
+        repo.record(kind, user_id, &json!({})).await.unwrap();
+    }
+    // Age every row well past the window.
+    sqlx::query("UPDATE revocation_events SET occurred_at = now() - interval '48 hours'")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+
+    let deleted = repo.prune_supersessions_older_than(3600).await.unwrap();
+    assert_eq!(deleted, 1, "exactly the one session_superseded row");
+
+    let remaining: Vec<String> =
+        sqlx::query_scalar("SELECT event_type FROM revocation_events ORDER BY event_type")
+            .fetch_all(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        remaining,
+        vec![
+            "account_disabled",
+            "account_recovered",
+            "credential_revoked",
+            "logout"
+        ],
+        "every security revocation type must survive retention: {remaining:?}"
+    );
+}
+
+/// A consumer that fell off the retained window must be told, not quietly
+/// handed a page starting after the events it missed. Returning 200 there is
+/// the fail-OPEN outcome: it would keep serving a cache that revocations it
+/// never saw have already invalidated.
+#[sqlx::test]
+async fn a_cursor_behind_the_retention_window_is_refused_not_silently_skipped(pool: PgPool) {
+    let (mut state, _guard) = test_state(pool).await;
+    state.revocation_feed_token = Some(FEED_SECRET.to_string());
+    let app = router(state.clone());
+    let auth = format!("Bearer {FEED_SECRET}");
+    let user_id: uuid::Uuid =
+        register_user(&app, "behind@example.com", b"a perfectly good password")
+            .await
+            .parse()
+            .unwrap();
+
+    let repo = broauth_server::repository::RevocationEventRepository::new(&state.pool);
+    for _ in 0..5 {
+        repo.record("session_superseded", user_id, &json!({}))
+            .await
+            .unwrap();
+    }
+    let stale_cursor: i64 =
+        sqlx::query_scalar("SELECT min(sequence_number) FROM revocation_events")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+
+    // Prune everything, then add a fresh event so the feed is non-empty and
+    // its oldest sequence number is far above the consumer's cursor.
+    sqlx::query("UPDATE revocation_events SET occurred_at = now() - interval '48 hours'")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    repo.prune_supersessions_older_than(3600).await.unwrap();
+    repo.record("logout", user_id, &json!({})).await.unwrap();
+
+    let (status, body) = feed_get(&app, &format!("?since={stale_cursor}"), Some(&auth)).await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "a cursor below the retained window must be refused: {body:?}"
+    );
+    assert_eq!(body["error"], json!("cursor_behind_retention"));
+    assert!(body["oldest_available"].as_i64().is_some());
+
+    // The documented rebuild path must actually work.
+    let (rebuilt, page) = feed_get(&app, "?since=0", Some(&auth)).await;
+    assert_eq!(
+        rebuilt,
+        StatusCode::OK,
+        "since=0 is the rebuild cursor and must always be accepted: {page:?}"
+    );
+    assert_eq!(page["events"].as_array().unwrap().len(), 1);
+}

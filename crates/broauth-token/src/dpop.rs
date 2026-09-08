@@ -72,6 +72,10 @@ struct RawJwk {
     /// EC-shaped key through with `y` silently missing.
     #[serde(default)]
     y: Option<String>,
+    /// Everything else the JWK carried. Captured, not discarded, so `d` can
+    /// be detected - see the private-key check in `verify_dpop_proof`.
+    #[serde(flatten)]
+    other: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -160,13 +164,38 @@ pub fn verify_dpop_proof(token: &str) -> Result<VerifiedDpopProof, VerifyError> 
     let header: RawDpopHeader =
         serde_json::from_slice(&header_bytes).map_err(|_| VerifyError::Malformed)?;
 
-    for forbidden in ["jku", "x5u", "crit"] {
+    // `x5c` joins the list this crate already refused. It is not an RFC 9449
+    // requirement - the RFC's §4.3 list does not mention any of these four -
+    // but all three of this project's DPoP verifiers (this crate,
+    // examples/protected-api/dpop-verifier.mjs, verify_dpop.py) must agree on
+    // the stateless validation layer, and `x5c` was the one place they did
+    // not: Node and Python rejected it, this crate ignored it. Not exploitable
+    // on its own, because the key always comes from `jwk` and `x5c` was never
+    // read - but three implementations disagreeing about what a valid proof
+    // looks like is the drift the shared corpus
+    // (`tests/dpop_contract_tests.rs`) now exists to catch.
+    for forbidden in ["jku", "x5u", "x5c", "crit"] {
         if header.other.contains_key(forbidden) {
             return Err(VerifyError::DisallowedHeaderField(forbidden));
         }
     }
     if header.typ != "dpop+jwt" {
         return Err(VerifyError::Malformed);
+    }
+
+    // RFC 9449 §4.3 item 7: "The jwk JOSE Header Parameter does not contain a
+    // private key." A normative MUST that this crate did not enforce while
+    // both other verifiers did - found by deriving the contract from the RFC
+    // rather than from any implementation.
+    //
+    // Not an attack an adversary mounts against you: a proof carrying `d`
+    // leaks the CLIENT's own key. That is exactly why refusing it matters. A
+    // client that serialises its whole JWK has just written its private key
+    // into every request, and from there into logs, proxies and traces.
+    // Rejecting the proof is how it finds out; accepting one silently is how
+    // a key leak goes unnoticed.
+    if header.jwk.other.contains_key("d") {
+        return Err(VerifyError::DisallowedHeaderField("jwk.d"));
     }
 
     let signature_bytes = b64_decode(signature_b64)?;

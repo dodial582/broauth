@@ -31,15 +31,15 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$REPO_ROOT"
 
 # Raise these when tests are added, never lower them to make a red build green.
-NODE_EXPECTED_MIN=14
-PY_EXPECTED_MIN=11
+NODE_EXPECTED_MIN=16
+PY_EXPECTED_MIN=13
 
 TEST_DIR="examples/protected-api/test"
 fail=0
 
 # ---------------------------------------------------------------- Node ---
 echo "==> Running the Node verifier regression suite"
-node_out="$(node --test "$TEST_DIR/verifier.test.mjs" 2>&1)" || {
+node_out="$(node --test "$TEST_DIR"/*.test.mjs 2>&1)" || {
     echo "$node_out"
     echo "FAIL: the Node verifier suite did not exit 0." >&2
     exit 1
@@ -89,11 +89,26 @@ if [ "${p_ran:-0}" -lt "$PY_EXPECTED_MIN" ]; then
 fi
 
 # `unittest discover` silently reports success when it finds NOTHING, which is
-# the same silent-no-op this script exists to catch.
-if ! printf '%s\n' "$py_out" | grep -q "test_verify_dpop"; then
-    echo "FAIL: the Python suite ran but discovered no verifier tests." >&2
+# the same silent-no-op this script exists to catch. Both modules must appear.
+for mod in test_verify_dpop test_contract; do
+    if ! printf '%s\n' "$py_out" | grep -q "$mod"; then
+        echo "FAIL: the Python suite ran but discovered no tests from $mod." >&2
+        fail=1
+    fi
+done
+
+# The shared corpus is only protection if every runner actually reads it. A
+# corpus that shrinks, or a runner whose applies_to filter stops matching,
+# would leave the cross-implementation checks vacuously green.
+corpus="tests/fixtures/dpop-contract.json"
+[ -f "$corpus" ] || { echo "FAIL: the shared DPoP corpus $corpus is missing." >&2; exit 1; }
+cases="$(python3 -c "import json;print(len(json.load(open('$corpus'))['cases']))")"
+echo "==> shared corpus: $cases cases (docs/DPOP_VERIFIER_CONTRACT.md)"
+if [ "$cases" -lt 26 ]; then
+    echo "FAIL: the shared corpus has only $cases cases, expected at least 26." >&2
     fail=1
 fi
 
 [ "$fail" = "0" ] || exit 1
-echo "==> OK: $n_pass Node and $p_ran Python verifier regression tests ran and passed, none skipped."
+echo "==> OK: $n_pass Node and $p_ran Python verifier tests ran and passed, none skipped,"
+echo "    including both runners over the $cases-case shared contract corpus."

@@ -607,11 +607,40 @@ then compare `htm`, `htu`, `ath` and `iat`, keep `jti` in a store with a TTL,
 `cnf.jkt == proof.jkt`. Defects 2, 3, 4, 7, 8 and 9 cannot occur, because
 there is no cache. Defects 1, 5 and 6 still can.
 
-**One cross-implementation divergence, pinned by test.** The Node and Python
-verifiers reject `x5c` in the proof header alongside `jku`/`x5u`/`crit`;
-`broauth-token` does not list it. It is not exploitable — `x5c` is never read
-and the key always comes from `jwk` — but the three implementations disagree,
-and that is recorded here rather than discovered later.
+### Keeping the three implementations from drifting
+
+All three read one shared corpus, `tests/fixtures/dpop-contract.json`, derived
+case by case from [docs/DPOP_VERIFIER_CONTRACT.md](../../docs/DPOP_VERIFIER_CONTRACT.md).
+26 cases: the stateless validation every implementation must agree on exactly
+(Layer A), and the request-context checks only the verifiers can do (Layer B),
+where the corpus records that `broauth-token` *accepts* them — that difference
+is the crate boundary, encoded rather than hidden.
+
+A drift then fails the runner belonging to whichever implementation moved, and
+names the case. Falsified four ways: making Rust ignore `x5c`, making Rust
+ignore a private key in the JWK, making Node ignore `crit`, and making Python
+ignore a private key each reddened exactly one runner and named the case.
+
+Writing that contract found two divergences beyond the `x5c` one already
+known, and one was not benign:
+
+* **`broauth-token` did not enforce RFC 9449 §4.3 item 7** — *"The `jwk` JOSE
+  Header Parameter does not contain a private key"*, a normative MUST that both
+  other verifiers enforced. Not an attack anyone mounts on you: a proof
+  carrying `d` leaks the **client's own** key, which is exactly why refusing it
+  matters — a client that serialises its whole JWK has written its private key
+  into every request and thence into logs and proxies, and rejecting the proof
+  is how it finds out. Now enforced in all three.
+* **`x5c` is harmonised.** All three reject it now. It is hardening beyond the
+  RFC, not an RFC requirement — §4.3 mentions none of `jku`/`x5u`/`x5c`/`crit`
+  — but the three must agree, and they now do.
+* **ES256 remains a genuine capability difference**, and it is an interop trap
+  worth knowing before you hit it: `broauth-token` accepts ES256 because
+  mainstream DPoP client libraries default to it, while the Node and Python
+  verifiers here are Ed25519-only. **An ES256 client will authenticate against
+  BroAuth's own endpoints and then be refused by these example resource
+  servers.** The corpus encodes that as an expected difference so it cannot be
+  mistaken for a bug, and so that closing it later is a deliberate change.
 
 ## Adding a third language
 

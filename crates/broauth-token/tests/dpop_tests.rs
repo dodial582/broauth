@@ -524,16 +524,52 @@ mod crate_boundary {
         assert_eq!(verified.jkt.len(), 43, "a thumbprint, not an authorization");
     }
 
-    /// The one place the three implementations disagree. Node and Python
-    /// reject `x5c` alongside `jku`/`x5u`/`crit`; this crate does not list it.
-    /// Not exploitable - `x5c` is never read, the key always comes from
-    /// `jwk` - but the divergence is pinned so it is a known fact rather than
-    /// a surprise, and so that adding `x5c` here later fails this test loudly
-    /// rather than silently changing behaviour for the server too.
+    /// `x5c` used to be the one place the three implementations disagreed:
+    /// Node and Python rejected it, this crate ignored it. Not exploitable -
+    /// `x5c` was never read and the key always comes from `jwk` - but three
+    /// implementations disagreeing about what a valid proof looks like is
+    /// drift, and drift is what the shared corpus (`dpop_contract_tests.rs`)
+    /// exists to catch.
+    ///
+    /// Harmonised: all three now reject it. The previous version of this test
+    /// pinned the divergence and turned red the moment it closed, which is
+    /// what a pinned divergence is for.
     #[test]
-    fn x5c_is_ignored_here_though_the_node_and_python_verifiers_reject_it() {
-        let k = key();
-        let base = create_dpop_proof(&k, "GET", "/resource");
+    fn x5c_is_rejected_here_as_it_is_by_the_node_and_python_verifiers() {
+        let proof = reheadered(&key(), |h| {
+            h["x5c"] = serde_json::json!(["not-a-real-certificate"]);
+        });
+        assert!(
+            matches!(
+                verify_dpop_proof(&proof),
+                Err(VerifyError::DisallowedHeaderField("x5c")),
+            ),
+            "x5c must be refused, as it is by the other two verifiers",
+        );
+    }
+
+    /// RFC 9449 §4.3 item 7 is a normative MUST that this crate did not
+    /// enforce while both other verifiers did - found by deriving the contract
+    /// from the RFC rather than from any implementation.
+    #[test]
+    fn a_jwk_carrying_private_key_material_is_refused() {
+        let proof = reheadered(&key(), |h| {
+            h["jwk"]["d"] = serde_json::json!("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+        });
+        assert!(
+            matches!(
+                verify_dpop_proof(&proof),
+                Err(VerifyError::DisallowedHeaderField("jwk.d")),
+            ),
+            "a proof carrying the client's own private key must be refused - that is how a \
+             client finds out it has leaked one",
+        );
+    }
+
+    /// Rewrites the header of a freshly minted proof and re-signs it, so only
+    /// the header field under test differs from a valid proof.
+    fn reheadered(k: &SigningKey, edit: impl FnOnce(&mut serde_json::Value)) -> String {
+        let base = create_dpop_proof(k, "GET", "/resource");
         let mut parts = base.split('.');
         let header_b64 = parts.next().unwrap();
         let payload_b64 = parts.next().unwrap().to_string();
@@ -541,16 +577,10 @@ mod crate_boundary {
             .decode(header_b64)
             .unwrap();
         let mut header: serde_json::Value = serde_json::from_slice(&raw).unwrap();
-        header["x5c"] = serde_json::json!(["not-a-real-certificate"]);
+        edit(&mut header);
         let new_header = b64(serde_json::to_string(&header).unwrap().as_bytes());
         let signing_input = format!("{new_header}.{payload_b64}");
-        let sig = ed25519_dalek::Signer::sign(&k, signing_input.as_bytes());
-        let proof = format!("{signing_input}.{}", b64(&sig.to_bytes()));
-
-        assert!(
-            verify_dpop_proof(&proof).is_ok(),
-            "x5c is currently ignored here; if that changes, update the README's \
-             cross-implementation note in examples/protected-api/",
-        );
+        let sig = ed25519_dalek::Signer::sign(k, signing_input.as_bytes());
+        format!("{signing_input}.{}", b64(&sig.to_bytes()))
     }
 }

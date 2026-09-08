@@ -1,0 +1,371 @@
+{
+  "version": 1,
+  "contract": "docs/DPOP_VERIFIER_CONTRACT.md",
+  "generated_by": "tests/fixtures/generate-dpop-contract.mjs",
+  "note": "Committed, not generated at test time: all three runners must read identical bytes. Regenerating is a reviewable diff, never a silently different run.",
+  "request": {
+    "htm": "GET",
+    "htu": "https://rs.example/resource",
+    "access_token": "11111111-1111-4111-8111-111111111111",
+    "now": 1700000000
+  },
+  "key": {
+    "jwk": {
+      "crv": "Ed25519",
+      "kty": "OKP",
+      "x": "lu8vHKhV5PaAR-7ulIzu6K_dEZflIs2e4nTdaxStiUA"
+    },
+    "jkt": "mexYYE-pjcwjekwisf-cN5jz9NwCB7a1yziHwGKmtSo"
+  },
+  "cases": [
+    {
+      "max_age_seconds": 10000000000,
+      "id": "A0-valid-ed25519",
+      "layer": "A",
+      "applies_to": [
+        "rust",
+        "node",
+        "python"
+      ],
+      "expect": "accept",
+      "requirement": "A1,A3,A5,A9 - the baseline every runner must accept",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkMjU1MTkiLCJqd2siOnsiY3J2IjoiRWQyNTUxOSIsImt0eSI6Ik9LUCIsIngiOiJsdTh2SEtoVjVQYUFSLTd1bEl6dTZLX2RFWmZsSXMyZTRuVGRheFN0aVVBIn19.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6ImNvcnB1cy1qdGktMSIsImF0aCI6InZYWmlwZTYwRmhUbklOUjNxX3l5Snk0WnFLY0trN2ZqdklWZzFFclRKdWsifQ.58xz4GbsVlIQzSRVkD3BlnZX7sZXmJEe_QPvua7l3-5VawzSvONLvG4D8EJ9rTvj-ZGBbwzSaKPCff4FXEs2Bg",
+      "expect_jkt": "mexYYE-pjcwjekwisf-cN5jz9NwCB7a1yziHwGKmtSo"
+    },
+    {
+      "max_age_seconds": 10000000000,
+      "id": "A3-valid-eddsa-spelling",
+      "layer": "A",
+      "applies_to": [
+        "rust",
+        "node",
+        "python"
+      ],
+      "expect": "accept",
+      "requirement": "A3 - RFC 8037 'EdDSA' must be accepted alongside RFC 9864 'Ed25519'",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkRFNBIiwiandrIjp7ImNydiI6IkVkMjU1MTkiLCJrdHkiOiJPS1AiLCJ4IjoibHU4dkhLaFY1UGFBUi03dWxJenU2S19kRVpmbElzMmU0blRkYXhTdGlVQSJ9fQ.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6ImNvcnB1cy1qdGktMSIsImF0aCI6InZYWmlwZTYwRmhUbklOUjNxX3l5Snk0WnFLY0trN2ZqdklWZzFFclRKdWsifQ.-oNMBFfS71REJUuEomn3ng1W3wAf6jvGFFj2IV-Z8Wg1yX76NprW44eOACrkXai7DvZqRHwv6edqcGHoQi9TAQ",
+      "expect_jkt": "mexYYE-pjcwjekwisf-cN5jz9NwCB7a1yziHwGKmtSo"
+    },
+    {
+      "max_age_seconds": 10000000000,
+      "id": "A1-not-three-segments",
+      "layer": "A",
+      "applies_to": [
+        "rust",
+        "node",
+        "python"
+      ],
+      "expect": "reject",
+      "requirement": "A1 - a compact JWS has exactly three segments",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkMjU1MTkiLCJqd2siOnsiY3J2IjoiRWQyNTUxOSIsImt0eSI6Ik9LUCIsIngiOiJsdTh2SEtoVjVQYUFSLTd1bEl6dTZLX2RFWmZsSXMyZTRuVGRheFN0aVVBIn19.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6ImNvcnB1cy1qdGktMSIsImF0aCI6InZYWmlwZTYwRmhUbklOUjNxX3l5Snk0WnFLY0trN2ZqdklWZzFFclRKdWsifQ"
+    },
+    {
+      "max_age_seconds": 10000000000,
+      "id": "A1-header-not-json",
+      "layer": "A",
+      "applies_to": [
+        "rust",
+        "node",
+        "python"
+      ],
+      "expect": "reject",
+      "requirement": "A1 - the header must be valid JSON",
+      "proof": "bm90IGpzb24.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6ImNvcnB1cy1qdGktMSIsImF0aCI6InZYWmlwZTYwRmhUbklOUjNxX3l5Snk0WnFLY0trN2ZqdklWZzFFclRKdWsifQ.58xz4GbsVlIQzSRVkD3BlnZX7sZXmJEe_QPvua7l3-5VawzSvONLvG4D8EJ9rTvj-ZGBbwzSaKPCff4FXEs2Bg"
+    },
+    {
+      "max_age_seconds": 10000000000,
+      "id": "A2-typ-not-dpop",
+      "layer": "A",
+      "applies_to": [
+        "rust",
+        "node",
+        "python"
+      ],
+      "expect": "reject",
+      "requirement": "A2 - typ must be exactly dpop+jwt",
+      "proof": "eyJ0eXAiOiJqd3QiLCJhbGciOiJFZDI1NTE5IiwiandrIjp7ImNydiI6IkVkMjU1MTkiLCJrdHkiOiJPS1AiLCJ4IjoibHU4dkhLaFY1UGFBUi03dWxJenU2S19kRVpmbElzMmU0blRkYXhTdGlVQSJ9fQ.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6ImNvcnB1cy1qdGktMSIsImF0aCI6InZYWmlwZTYwRmhUbklOUjNxX3l5Snk0WnFLY0trN2ZqdklWZzFFclRKdWsifQ.e5oFQ9IVWcwGzHnz2kpz2LMmqExSyI7ghU3uhFRm-7fk85vqVIoMvMUnTcCz2MaRypVbMtCQNdUzMbeUWPN3AQ"
+    },
+    {
+      "max_age_seconds": 10000000000,
+      "id": "A3-alg-none",
+      "layer": "A",
+      "applies_to": [
+        "rust",
+        "node",
+        "python"
+      ],
+      "expect": "reject",
+      "requirement": "A3 - alg must not be none",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6Im5vbmUiLCJqd2siOnsiY3J2IjoiRWQyNTUxOSIsImt0eSI6Ik9LUCIsIngiOiJsdTh2SEtoVjVQYUFSLTd1bEl6dTZLX2RFWmZsSXMyZTRuVGRheFN0aVVBIn19.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6ImNvcnB1cy1qdGktMSIsImF0aCI6InZYWmlwZTYwRmhUbklOUjNxX3l5Snk0WnFLY0trN2ZqdklWZzFFclRKdWsifQ.QVb1w3kIRSwNQ3rfc6OGR_foFG-MDFartxB-5y4ftKAnJt79LYnq7ulYTxyYEdajKd3KGAHAME-TZa2Mq0EODA"
+    },
+    {
+      "max_age_seconds": 10000000000,
+      "id": "A3-alg-hs256-mac",
+      "layer": "A",
+      "applies_to": [
+        "rust",
+        "node",
+        "python"
+      ],
+      "expect": "reject",
+      "requirement": "A3 - alg must not be a MAC",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkhTMjU2IiwiandrIjp7ImNydiI6IkVkMjU1MTkiLCJrdHkiOiJPS1AiLCJ4IjoibHU4dkhLaFY1UGFBUi03dWxJenU2S19kRVpmbElzMmU0blRkYXhTdGlVQSJ9fQ.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6ImNvcnB1cy1qdGktMSIsImF0aCI6InZYWmlwZTYwRmhUbklOUjNxX3l5Snk0WnFLY0trN2ZqdklWZzFFclRKdWsifQ.-p5LQ7TGyY0YMNYWsqXpJIihNpLysLqojj4ot0QHh4sT8BYbD1JLoA54xhwLBrED9Azcx-W31pbc4jb8Gfq4Bw"
+    },
+    {
+      "max_age_seconds": 10000000000,
+      "id": "A4-alg-disagrees-with-key-type",
+      "layer": "A",
+      "applies_to": [
+        "rust",
+        "node",
+        "python"
+      ],
+      "expect": "reject",
+      "requirement": "A4 - alg is checked together with kty/crv, never alone",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7ImNydiI6IkVkMjU1MTkiLCJrdHkiOiJPS1AiLCJ4IjoibHU4dkhLaFY1UGFBUi03dWxJenU2S19kRVpmbElzMmU0blRkYXhTdGlVQSJ9fQ.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6ImNvcnB1cy1qdGktMSIsImF0aCI6InZYWmlwZTYwRmhUbklOUjNxX3l5Snk0WnFLY0trN2ZqdklWZzFFclRKdWsifQ.yF1jF4X3xFoh81B-ganfjuM8VE0KbdC3sPfwKuOxMv4kdnVO-_cqomS44pFGCxSK95ZNyw8zbTfhV1_nJfvzAw"
+    },
+    {
+      "max_age_seconds": 10000000000,
+      "id": "A5-tampered-signature",
+      "layer": "A",
+      "applies_to": [
+        "rust",
+        "node",
+        "python"
+      ],
+      "expect": "reject",
+      "requirement": "A5 - the signature must verify against the embedded key",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkMjU1MTkiLCJqd2siOnsiY3J2IjoiRWQyNTUxOSIsImt0eSI6Ik9LUCIsIngiOiJsdTh2SEtoVjVQYUFSLTd1bEl6dTZLX2RFWmZsSXMyZTRuVGRheFN0aVVBIn19.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6ImNvcnB1cy1qdGktMSIsImF0aCI6InZYWmlwZTYwRmhUbklOUjNxX3l5Snk0WnFLY0trN2ZqdklWZzFFclRKdWsifQ.GMxz4GbsVlIQzSRVkD3BlnZX7sZXmJEe_QPvua7l3-5VawzSvONLvG4D8EJ9rTvj-ZGBbwzSaKPCff4FXEs2Bg"
+    },
+    {
+      "max_age_seconds": 10000000000,
+      "id": "A6-jwk-contains-private-key",
+      "layer": "A",
+      "applies_to": [
+        "rust",
+        "node",
+        "python"
+      ],
+      "expect": "reject",
+      "requirement": "A6 - RFC 9449 4.3(7), a normative MUST: jwk must not contain a private key",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkMjU1MTkiLCJqd2siOnsiY3J2IjoiRWQyNTUxOSIsImt0eSI6Ik9LUCIsIngiOiJsdTh2SEtoVjVQYUFSLTd1bEl6dTZLX2RFWmZsSXMyZTRuVGRheFN0aVVBIiwiZCI6IlluSnZZWFYwYUMxa2NHOXdMV052Ym5SeVlXTjBMV052Y25CMWN5MXpaV1UifX0.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6ImNvcnB1cy1qdGktMSIsImF0aCI6InZYWmlwZTYwRmhUbklOUjNxX3l5Snk0WnFLY0trN2ZqdklWZzFFclRKdWsifQ.GL1l1Xd_k11buSiK3SlXbNxrjMGSmsv6KeFkK6VQjTinG8epdgqEwIFyrJ9F6AW9vTzquC7vnbAMTWYjfZ1YBg"
+    },
+    {
+      "max_age_seconds": 10000000000,
+      "id": "A7-missing-htm",
+      "layer": "A",
+      "applies_to": [
+        "rust",
+        "node",
+        "python"
+      ],
+      "expect": "reject",
+      "requirement": "A7 - required claim htm must be present",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkMjU1MTkiLCJqd2siOnsiY3J2IjoiRWQyNTUxOSIsImt0eSI6Ik9LUCIsIngiOiJsdTh2SEtoVjVQYUFSLTd1bEl6dTZLX2RFWmZsSXMyZTRuVGRheFN0aVVBIn19.eyJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6ImNvcnB1cy1qdGktMSIsImF0aCI6InZYWmlwZTYwRmhUbklOUjNxX3l5Snk0WnFLY0trN2ZqdklWZzFFclRKdWsifQ.Pjr01s8Z2qvP2T0TnVELb4xj_IiDullwvJPCbQoI_huVJOYgTgJ0ZKGhNdAkgZ6nKe6XGQ8b1OY93qLRLvxADw"
+    },
+    {
+      "max_age_seconds": 10000000000,
+      "id": "A7-missing-htu",
+      "layer": "A",
+      "applies_to": [
+        "rust",
+        "node",
+        "python"
+      ],
+      "expect": "reject",
+      "requirement": "A7 - required claim htu must be present",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkMjU1MTkiLCJqd2siOnsiY3J2IjoiRWQyNTUxOSIsImt0eSI6Ik9LUCIsIngiOiJsdTh2SEtoVjVQYUFSLTd1bEl6dTZLX2RFWmZsSXMyZTRuVGRheFN0aVVBIn19.eyJodG0iOiJHRVQiLCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6ImNvcnB1cy1qdGktMSIsImF0aCI6InZYWmlwZTYwRmhUbklOUjNxX3l5Snk0WnFLY0trN2ZqdklWZzFFclRKdWsifQ.lyu4XBw3eyTUyO0jV356eN4TVdN_QNMNxaLazHfJZpzUpgWealQBABqnam8vCR0ZRTSjZk2N_EdvNrET9vbbAA"
+    },
+    {
+      "max_age_seconds": 10000000000,
+      "id": "A7-missing-iat",
+      "layer": "A",
+      "applies_to": [
+        "rust",
+        "node",
+        "python"
+      ],
+      "expect": "reject",
+      "requirement": "A7 - required claim iat must be present",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkMjU1MTkiLCJqd2siOnsiY3J2IjoiRWQyNTUxOSIsImt0eSI6Ik9LUCIsIngiOiJsdTh2SEtoVjVQYUFSLTd1bEl6dTZLX2RFWmZsSXMyZTRuVGRheFN0aVVBIn19.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJqdGkiOiJjb3JwdXMtanRpLTEiLCJhdGgiOiJ2WFppcGU2MEZoVG5JTlIzcV95eUp5NFpxS2NLazdmanZJVmcxRXJUSnVrIn0.dnzLpL1vky6K2mefNQ9wWyFKHIcDIzCB1E_6BheJmBRJcJ_e9uc87eFIqILC8NwzcC3xI5vOP3tLQEkC9t6SAA"
+    },
+    {
+      "max_age_seconds": 10000000000,
+      "id": "A7-missing-jti",
+      "layer": "A",
+      "applies_to": [
+        "rust",
+        "node",
+        "python"
+      ],
+      "expect": "reject",
+      "requirement": "A7 - required claim jti must be present",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkMjU1MTkiLCJqd2siOnsiY3J2IjoiRWQyNTUxOSIsImt0eSI6Ik9LUCIsIngiOiJsdTh2SEtoVjVQYUFSLTd1bEl6dTZLX2RFWmZsSXMyZTRuVGRheFN0aVVBIn19.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE3MDAwMDAwMDAsImF0aCI6InZYWmlwZTYwRmhUbklOUjNxX3l5Snk0WnFLY0trN2ZqdklWZzFFclRKdWsifQ.4bWny46YflZoI7_3bSIS0tnbj1soh-j9tLcLfi8dt6ymCTSHCx6NSWEfOshuZN_jqXvYRG_pyTzCnMakzUp8Ag"
+    },
+    {
+      "max_age_seconds": 10000000000,
+      "id": "A8-header-jku",
+      "layer": "A",
+      "applies_to": [
+        "rust",
+        "node",
+        "python"
+      ],
+      "expect": "reject",
+      "requirement": "A8 - jku must be rejected (hardening beyond the RFC)",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkMjU1MTkiLCJqd2siOnsiY3J2IjoiRWQyNTUxOSIsImt0eSI6Ik9LUCIsIngiOiJsdTh2SEtoVjVQYUFSLTd1bEl6dTZLX2RFWmZsSXMyZTRuVGRheFN0aVVBIn0sImprdSI6IngifQ.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6ImNvcnB1cy1qdGktMSIsImF0aCI6InZYWmlwZTYwRmhUbklOUjNxX3l5Snk0WnFLY0trN2ZqdklWZzFFclRKdWsifQ.5ZclSPdeuLQ-8Ku7lXvMeoZeuoR0cyyX_ggv7AGolHJ1z-QnmmUPUARrQx7ygWuxInLCMkOalbfzMag70nsZCQ"
+    },
+    {
+      "max_age_seconds": 10000000000,
+      "id": "A8-header-x5u",
+      "layer": "A",
+      "applies_to": [
+        "rust",
+        "node",
+        "python"
+      ],
+      "expect": "reject",
+      "requirement": "A8 - x5u must be rejected (hardening beyond the RFC)",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkMjU1MTkiLCJqd2siOnsiY3J2IjoiRWQyNTUxOSIsImt0eSI6Ik9LUCIsIngiOiJsdTh2SEtoVjVQYUFSLTd1bEl6dTZLX2RFWmZsSXMyZTRuVGRheFN0aVVBIn0sIng1dSI6IngifQ.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6ImNvcnB1cy1qdGktMSIsImF0aCI6InZYWmlwZTYwRmhUbklOUjNxX3l5Snk0WnFLY0trN2ZqdklWZzFFclRKdWsifQ.ebGTK8JYd-iqQa_-JLLCploQrvc9P1xjoiix3n6S_1bVGbt-v7X6frOBwclnA1ocJBsxrHfowdun5dcB5VXRDA"
+    },
+    {
+      "max_age_seconds": 10000000000,
+      "id": "A8-header-x5c",
+      "layer": "A",
+      "applies_to": [
+        "rust",
+        "node",
+        "python"
+      ],
+      "expect": "reject",
+      "requirement": "A8 - x5c must be rejected (hardening beyond the RFC)",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkMjU1MTkiLCJqd2siOnsiY3J2IjoiRWQyNTUxOSIsImt0eSI6Ik9LUCIsIngiOiJsdTh2SEtoVjVQYUFSLTd1bEl6dTZLX2RFWmZsSXMyZTRuVGRheFN0aVVBIn0sIng1YyI6IngifQ.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6ImNvcnB1cy1qdGktMSIsImF0aCI6InZYWmlwZTYwRmhUbklOUjNxX3l5Snk0WnFLY0trN2ZqdklWZzFFclRKdWsifQ.jO-eOAB3zMxXSPGyxVvK_mEhrJnsx-M8FDOwqk5MYJ3cFBZriuqxiNY6ldYPb8XTHkuubTZ21AgNpZTR9O1KBQ"
+    },
+    {
+      "max_age_seconds": 10000000000,
+      "id": "A8-header-crit",
+      "layer": "A",
+      "applies_to": [
+        "rust",
+        "node",
+        "python"
+      ],
+      "expect": "reject",
+      "requirement": "A8 - crit must be rejected (hardening beyond the RFC)",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkMjU1MTkiLCJqd2siOnsiY3J2IjoiRWQyNTUxOSIsImt0eSI6Ik9LUCIsIngiOiJsdTh2SEtoVjVQYUFSLTd1bEl6dTZLX2RFWmZsSXMyZTRuVGRheFN0aVVBIn0sImNyaXQiOlsieCJdfQ.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6ImNvcnB1cy1qdGktMSIsImF0aCI6InZYWmlwZTYwRmhUbklOUjNxX3l5Snk0WnFLY0trN2ZqdklWZzFFclRKdWsifQ._2mfVp5zj_fggaTNMwyGLGM1Yq4e0EkjGLpAYY5rC0ZzW3DZbqrAUw2O9AHqH6a2PyHPJxBY11wEPR8y6YNPDw"
+    },
+    {
+      "max_age_seconds": 10000000000,
+      "id": "A3-es256-supported-by-crate-only",
+      "layer": "A",
+      "applies_to": [
+        "rust",
+        "node",
+        "python"
+      ],
+      "expect": "reject",
+      "rust_expect": "accept",
+      "requirement": "A3 - broauth-token supports ES256 because mainstream DPoP clients default to it. The example verifiers are Ed25519-only, so an ES256 client works against BroAuth's own endpoints and is refused by the example resource servers. A real interop gap, recorded here rather than discovered in production.",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7ImNydiI6IlAtMjU2Iiwia3R5IjoiRUMiLCJ4IjoieV9jVmU4eVNuZi1MaVpDS2V1dEZEMUQxQ1Z3bXVSYkhLYVdycTFYTlFJNCIsInkiOiJxaERGU2JYNEktbjExcWVYSTdmZGRBNExqbjFlMmFTN1BaVFRha0J2Y1VJIn19.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6ImNvcnB1cy1qdGktZXMyNTYiLCJhdGgiOiJ2WFppcGU2MEZoVG5JTlIzcV95eUp5NFpxS2NLazdmanZJVmcxRXJUSnVrIn0.y4mP3q8QGHgjyH8Z3gslc00mgroR7o-hAL6BUmX649JKpA9UNGQZKYtYXe4kmicUokpp7Fs_VisGJPUAkFLR5A"
+    },
+    {
+      "max_age_seconds": 10000000000,
+      "id": "B1-htm-mismatch",
+      "layer": "B",
+      "applies_to": [
+        "node",
+        "python"
+      ],
+      "expect": "reject",
+      "rust_expect": "accept",
+      "requirement": "B1 - htm must match the request method",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkMjU1MTkiLCJqd2siOnsiY3J2IjoiRWQyNTUxOSIsImt0eSI6Ik9LUCIsIngiOiJsdTh2SEtoVjVQYUFSLTd1bEl6dTZLX2RFWmZsSXMyZTRuVGRheFN0aVVBIn19.eyJodG0iOiJERUxFVEUiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6ImNvcnB1cy1qdGktMSIsImF0aCI6InZYWmlwZTYwRmhUbklOUjNxX3l5Snk0WnFLY0trN2ZqdklWZzFFclRKdWsifQ.aGzNRgdKU0ATzu4Ey861hqbZg4sgQxFhm56ojmsJCtg2vSguFVpUhptD_rorlBKtW_jXweoVXabKKM9kbaLQDQ"
+    },
+    {
+      "max_age_seconds": 10000000000,
+      "id": "B2-htu-mismatch",
+      "layer": "B",
+      "applies_to": [
+        "node",
+        "python"
+      ],
+      "expect": "reject",
+      "rust_expect": "accept",
+      "requirement": "B2 - htu must match the URL this server was reached at",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkMjU1MTkiLCJqd2siOnsiY3J2IjoiRWQyNTUxOSIsImt0eSI6Ik9LUCIsIngiOiJsdTh2SEtoVjVQYUFSLTd1bEl6dTZLX2RFWmZsSXMyZTRuVGRheFN0aVVBIn19.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL2V2aWwuZXhhbXBsZS9yZXNvdXJjZSIsImlhdCI6MTcwMDAwMDAwMCwianRpIjoiY29ycHVzLWp0aS0xIiwiYXRoIjoidlhaaXBlNjBGaFRuSU5SM3FfeXlKeTRacUtjS2s3Zmp2SVZnMUVyVEp1ayJ9.N9qv7l9gyWswcJf3LANIfo7hrGNh2vMoHGrRMvwHvlf971T9Vx9hzMGQR4QLpXqr183GYPq0O4Zzn8LHSeJ7BA"
+    },
+    {
+      "max_age_seconds": 60,
+      "id": "B3-iat-far-in-the-past",
+      "layer": "B",
+      "applies_to": [
+        "node",
+        "python"
+      ],
+      "expect": "reject",
+      "rust_expect": "accept",
+      "requirement": "B3 - iat must be within an acceptable window",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkMjU1MTkiLCJqd2siOnsiY3J2IjoiRWQyNTUxOSIsImt0eSI6Ik9LUCIsIngiOiJsdTh2SEtoVjVQYUFSLTd1bEl6dTZLX2RFWmZsSXMyZTRuVGRheFN0aVVBIn19.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE2OTk5MTM2MDAsImp0aSI6ImNvcnB1cy1qdGktMSIsImF0aCI6InZYWmlwZTYwRmhUbklOUjNxX3l5Snk0WnFLY0trN2ZqdklWZzFFclRKdWsifQ.05bAoG5CpAEqQVAzYz0pLY7dfia5ESc5KlFbJRIEE1YgcaAoeZDf4LwQyCzLhkRW1H8LeIAwKyXLDEu1Z3MgBg"
+    },
+    {
+      "max_age_seconds": 10000000000,
+      "id": "B5-ath-for-another-token",
+      "layer": "B",
+      "applies_to": [
+        "node",
+        "python"
+      ],
+      "expect": "reject",
+      "rust_expect": "accept",
+      "requirement": "B5 - ath must hash the token actually presented",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkMjU1MTkiLCJqd2siOnsiY3J2IjoiRWQyNTUxOSIsImt0eSI6Ik9LUCIsIngiOiJsdTh2SEtoVjVQYUFSLTd1bEl6dTZLX2RFWmZsSXMyZTRuVGRheFN0aVVBIn19.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6ImNvcnB1cy1qdGktMSIsImF0aCI6InRGVDRMRmhYNjZ2elFyY2xqbHozM3ZlTGZObDFnVUVaUmlsejNwbzQzeEEifQ.zYjtwcOZZDN-ncLzD9vP7k-z5PFJkPVLLPNpcDAMAWSZLXW8LAP2lWPZkPw8JkAikxQAujvDJj9OQsjsPsX9Cw"
+    },
+    {
+      "max_age_seconds": 10000000000,
+      "id": "B6-token-bound-to-another-key",
+      "layer": "B",
+      "applies_to": [
+        "node",
+        "python"
+      ],
+      "expect": "reject",
+      "rust_expect": "accept",
+      "requirement": "B6 - the token's cnf.jkt must equal the proof's jkt",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkMjU1MTkiLCJqd2siOnsiY3J2IjoiRWQyNTUxOSIsImt0eSI6Ik9LUCIsIngiOiJsdTh2SEtoVjVQYUFSLTd1bEl6dTZLX2RFWmZsSXMyZTRuVGRheFN0aVVBIn19.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6ImNvcnB1cy1qdGktMSIsImF0aCI6InZYWmlwZTYwRmhUbklOUjNxX3l5Snk0WnFLY0trN2ZqdklWZzFFclRKdWsifQ.58xz4GbsVlIQzSRVkD3BlnZX7sZXmJEe_QPvua7l3-5VawzSvONLvG4D8EJ9rTvj-ZGBbwzSaKPCff4FXEs2Bg",
+      "stub": {
+        "active": true,
+        "jkt": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      }
+    },
+    {
+      "max_age_seconds": 10000000000,
+      "id": "B6-token-inactive",
+      "layer": "B",
+      "applies_to": [
+        "node",
+        "python"
+      ],
+      "expect": "reject",
+      "rust_expect": "accept",
+      "requirement": "B6 - the token must introspect as active",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkMjU1MTkiLCJqd2siOnsiY3J2IjoiRWQyNTUxOSIsImt0eSI6Ik9LUCIsIngiOiJsdTh2SEtoVjVQYUFSLTd1bEl6dTZLX2RFWmZsSXMyZTRuVGRheFN0aVVBIn19.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6ImNvcnB1cy1qdGktaW5hY3RpdmUiLCJhdGgiOiJ2WFppcGU2MEZoVG5JTlIzcV95eUp5NFpxS2NLazdmanZJVmcxRXJUSnVrIn0.rCXweTnVjFv0rttG2-iGRGA_qZ0I2FmiVDZ6SuYW9L-6AdZvf4LrkB7L54si7BGNaVOfzTa_qT33MrvTX20mDQ",
+      "stub": {
+        "active": false
+      }
+    },
+    {
+      "max_age_seconds": 10000000000,
+      "id": "B4-replayed-jti",
+      "layer": "B",
+      "applies_to": [
+        "node",
+        "python"
+      ],
+      "expect": "reject",
+      "rust_expect": "accept",
+      "requirement": "B4 - a jti must not be accepted twice",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkMjU1MTkiLCJqd2siOnsiY3J2IjoiRWQyNTUxOSIsImt0eSI6Ik9LUCIsIngiOiJsdTh2SEtoVjVQYUFSLTd1bEl6dTZLX2RFWmZsSXMyZTRuVGRheFN0aVVBIn19.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6ImNvcnB1cy1qdGktcmVwbGF5IiwiYXRoIjoidlhaaXBlNjBGaFRuSU5SM3FfeXlKeTRacUtjS2s3Zmp2SVZnMUVyVEp1ayJ9.iTJ88AdgkiZdR-l9OcrYBk3Stv3tjArFYfCAfyxQatM6qBGx9JsfrwL1DhDfcxlzFf5-qZSfZadymidvIqBbBA",
+      "present_twice": true
+    }
+  ]
+}

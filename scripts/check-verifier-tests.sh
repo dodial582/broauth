@@ -104,8 +104,8 @@ corpus="tests/fixtures/dpop-contract.json"
 [ -f "$corpus" ] || { echo "FAIL: the shared DPoP corpus $corpus is missing." >&2; exit 1; }
 cases="$(python3 -c "import json;print(len(json.load(open('$corpus'))['cases']))")"
 echo "==> shared corpus: $cases cases (docs/DPOP_VERIFIER_CONTRACT.md)"
-if [ "$cases" -lt 26 ]; then
-    echo "FAIL: the shared corpus has only $cases cases, expected at least 26." >&2
+if [ "$cases" -lt 31 ]; then
+    echo "FAIL: the shared corpus has only $cases cases, expected at least 31." >&2
     fail=1
 fi
 

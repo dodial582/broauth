@@ -17,6 +17,15 @@
     },
     "jkt": "mexYYE-pjcwjekwisf-cN5jz9NwCB7a1yziHwGKmtSo"
   },
+  "ec_key": {
+    "jwk": {
+      "crv": "P-256",
+      "kty": "EC",
+      "x": "_jt0YQvGNnt9qNk7PRbldcymX8NUcIHucukErDmxde0",
+      "y": "YgzfgNmz_tjEyuIeOZLpPS6LSzfolvbt4mN4n1C-lvQ"
+    },
+    "jkt": "2415SwCuxV6ZYuUppfYAwtrWqvjY3v-wySmOhpW5PfY"
+  },
   "cases": [
     {
       "max_age_seconds": 10000000000,
@@ -256,7 +265,21 @@
     },
     {
       "max_age_seconds": 10000000000,
-      "id": "A3-es256-supported-by-crate-only",
+      "id": "A3-valid-es256",
+      "layer": "A",
+      "applies_to": [
+        "rust",
+        "node",
+        "python"
+      ],
+      "expect": "accept",
+      "requirement": "A3 - ES256 must be accepted by all three. openid-client's randomDPoPKeyPair() defaults to it (generateKeyPair(alg ?? 'ES256')) and does NOT consult the issuer's advertised algorithms, so a developer writing the natural one-liner gets an ES256 key. A verifier less capable than its issuer refuses a client the issuer just authenticated.",
+      "expect_jkt": "2415SwCuxV6ZYuUppfYAwtrWqvjY3v-wySmOhpW5PfY",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7ImNydiI6IlAtMjU2Iiwia3R5IjoiRUMiLCJ4IjoiX2p0MFlRdkdObnQ5cU5rN1BSYmxkY3ltWDhOVWNJSHVjdWtFckRteGRlMCIsInkiOiJZZ3pmZ05tel90akV5dUllT1pMcFBTNkxTemZvbHZidDRtTjRuMUMtbHZRIn19.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6ImNvcnB1cy1qdGktZXMyNTYiLCJhdGgiOiJ2WFppcGU2MEZoVG5JTlIzcV95eUp5NFpxS2NLazdmanZJVmcxRXJUSnVrIn0.oQ22murZA_kLU0CtOPJxUrfYobc_uK4xJgsMQgoAaoFqZILWAg_z8YXzwtRcjurMIhPF8CBt3P3pBAcjE9GwPw"
+    },
+    {
+      "max_age_seconds": 10000000000,
+      "id": "A4-es256-alg-with-okp-key",
       "layer": "A",
       "applies_to": [
         "rust",
@@ -264,9 +287,60 @@
         "python"
       ],
       "expect": "reject",
-      "rust_expect": "accept",
-      "requirement": "A3 - broauth-token supports ES256 because mainstream DPoP clients default to it. The example verifiers are Ed25519-only, so an ES256 client works against BroAuth's own endpoints and is refused by the example resource servers. A real interop gap, recorded here rather than discovered in production.",
-      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7ImNydiI6IlAtMjU2Iiwia3R5IjoiRUMiLCJ4IjoieV9jVmU4eVNuZi1MaVpDS2V1dEZEMUQxQ1Z3bXVSYkhLYVdycTFYTlFJNCIsInkiOiJxaERGU2JYNEktbjExcWVYSTdmZGRBNExqbjFlMmFTN1BaVFRha0J2Y1VJIn19.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6ImNvcnB1cy1qdGktZXMyNTYiLCJhdGgiOiJ2WFppcGU2MEZoVG5JTlIzcV95eUp5NFpxS2NLazdmanZJVmcxRXJUSnVrIn0.y4mP3q8QGHgjyH8Z3gslc00mgroR7o-hAL6BUmX649JKpA9UNGQZKYtYXe4kmicUokpp7Fs_VisGJPUAkFLR5A"
+      "requirement": "A4 - ES256 declared over an Ed25519 OKP key is alg confusion",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7ImNydiI6IkVkMjU1MTkiLCJrdHkiOiJPS1AiLCJ4IjoibHU4dkhLaFY1UGFBUi03dWxJenU2S19kRVpmbElzMmU0blRkYXhTdGlVQSJ9fQ.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6ImNvcnB1cy1qdGktMSIsImF0aCI6InZYWmlwZTYwRmhUbklOUjNxX3l5Snk0WnFLY0trN2ZqdklWZzFFclRKdWsifQ.yF1jF4X3xFoh81B-ganfjuM8VE0KbdC3sPfwKuOxMv4kdnVO-_cqomS44pFGCxSK95ZNyw8zbTfhV1_nJfvzAw"
+    },
+    {
+      "max_age_seconds": 10000000000,
+      "id": "A4-eddsa-alg-with-ec-key",
+      "layer": "A",
+      "applies_to": [
+        "rust",
+        "node",
+        "python"
+      ],
+      "expect": "reject",
+      "requirement": "A4 - EdDSA declared over a P-256 EC key is alg confusion",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkRFNBIiwiandrIjp7ImNydiI6IlAtMjU2Iiwia3R5IjoiRUMiLCJ4IjoiX2p0MFlRdkdObnQ5cU5rN1BSYmxkY3ltWDhOVWNJSHVjdWtFckRteGRlMCIsInkiOiJZZ3pmZ05tel90akV5dUllT1pMcFBTNkxTemZvbHZidDRtTjRuMUMtbHZRIn19.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6ImNvcnB1cy1qdGktZWMtZWRkc2EiLCJhdGgiOiJ2WFppcGU2MEZoVG5JTlIzcV95eUp5NFpxS2NLazdmanZJVmcxRXJUSnVrIn0.YrLYN5iEk-eRsHiIx96EzzB1Sixy7OAkv40L1zxvmXwPg1bXzB4TwNAkHk6Ui4xsnV4TyYFuUAco04qNnNS6Og"
+    },
+    {
+      "max_age_seconds": 10000000000,
+      "id": "A4-es256-wrong-curve",
+      "layer": "A",
+      "applies_to": [
+        "rust",
+        "node",
+        "python"
+      ],
+      "expect": "reject",
+      "requirement": "A4 - ES256 is P-256 only; another curve must not be accepted under it",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7ImNydiI6IlAtMzg0Iiwia3R5IjoiRUMiLCJ4IjoiX2p0MFlRdkdObnQ5cU5rN1BSYmxkY3ltWDhOVWNJSHVjdWtFckRteGRlMCIsInkiOiJZZ3pmZ05tel90akV5dUllT1pMcFBTNkxTemZvbHZidDRtTjRuMUMtbHZRIn19.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6ImNvcnB1cy1qdGktcDM4NCIsImF0aCI6InZYWmlwZTYwRmhUbklOUjNxX3l5Snk0WnFLY0trN2ZqdklWZzFFclRKdWsifQ.JnXXjXHo031HKlY0kZwjfVPg1LgRS_lhmG6T0O1dbEYvCs66P54Scxe_F2w37LEhTMP_HhUSB7MhK1p0YWd-cQ"
+    },
+    {
+      "max_age_seconds": 10000000000,
+      "id": "A5-es256-tampered-signature",
+      "layer": "A",
+      "applies_to": [
+        "rust",
+        "node",
+        "python"
+      ],
+      "expect": "reject",
+      "requirement": "A5 - an ES256 signature must verify, same as Ed25519",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7ImNydiI6IlAtMjU2Iiwia3R5IjoiRUMiLCJ4IjoiX2p0MFlRdkdObnQ5cU5rN1BSYmxkY3ltWDhOVWNJSHVjdWtFckRteGRlMCIsInkiOiJZZ3pmZ05tel90akV5dUllT1pMcFBTNkxTemZvbHZidDRtTjRuMUMtbHZRIn19.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6ImNvcnB1cy1qdGktZXMyNTYtdGFtcGVyIiwiYXRoIjoidlhaaXBlNjBGaFRuSU5SM3FfeXlKeTRacUtjS2s3Zmp2SVZnMUVyVEp1ayJ9.PUOlkI0A7xpcwpae9PwgTZbVrAMBHjqikNuRd9zoG7ppuZTVRFXqCCfEXNmuM7dBVjrSLxHvziVQgcn-prFQow"
+    },
+    {
+      "max_age_seconds": 10000000000,
+      "id": "A5-es256-missing-y",
+      "layer": "A",
+      "applies_to": [
+        "rust",
+        "node",
+        "python"
+      ],
+      "expect": "reject",
+      "requirement": "A5 - an EC jwk without y cannot name a point and must be refused",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7ImNydiI6IlAtMjU2Iiwia3R5IjoiRUMiLCJ4IjoiX2p0MFlRdkdObnQ5cU5rN1BSYmxkY3ltWDhOVWNJSHVjdWtFckRteGRlMCJ9fQ.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6ImNvcnB1cy1qdGktbm95IiwiYXRoIjoidlhaaXBlNjBGaFRuSU5SM3FfeXlKeTRacUtjS2s3Zmp2SVZnMUVyVEp1ayJ9.uGmEGMXq828Yudh4tWHQo0XRD7rs7JCsd_DHaI2HL3KyIh7czVqEV1_ioNAvfy-bmaTLuA79HNtVJujhD5K_mg"
     },
     {
       "max_age_seconds": 10000000000,

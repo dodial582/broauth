@@ -70,8 +70,15 @@ async function sha256(bytes) {
 }
 
 /** RFC 7638 thumbprint of an OKP JWK: canonical JSON, lexicographic keys. */
+/// RFC 7638: SHA-256 over canonical JSON of the REQUIRED members only, in
+/// lexicographic order, no whitespace. The member set differs per key type -
+/// OKP is {crv,kty,x}, EC is {crv,kty,x,y} - and getting that wrong yields a
+/// thumbprint that will never match the issuer's `cnf.jkt`.
 async function jwkThumbprint(jwk) {
-  const canonical = JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x });
+  const canonical =
+    jwk.kty === "EC"
+      ? JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y })
+      : JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x });
   return bytesToB64u(await sha256(Buffer.from(canonical, "utf8")));
 }
 
@@ -379,34 +386,72 @@ export function createVerifier({
       throw new DpopError("DPoP proof header or payload is not JSON");
     }
     if (header.typ !== "dpop+jwt") throw new DpopError(`unexpected typ ${header.typ}`);
-    // Both spellings are in the wild for Ed25519 JWS: "EdDSA" (RFC 8037) and
-    // the newer "Ed25519". openid-client emits the latter, BroAuth accepts
-    // both, and a verifier that takes only one of them rejects real clients.
-    if (header.alg !== "EdDSA" && header.alg !== "Ed25519") {
-      throw new DpopError(`unexpected alg ${header.alg}`);
-    }
     for (const forbidden of ["jku", "x5u", "x5c", "crit"]) {
       if (forbidden in header) throw new DpopError(`header must not carry ${forbidden}`);
     }
     const jwk = header.jwk;
-    if (!jwk || jwk.kty !== "OKP" || jwk.crv !== "Ed25519" || typeof jwk.x !== "string") {
-      throw new DpopError("DPoP proof must embed a public Ed25519 OKP jwk");
+    if (!jwk || typeof jwk.x !== "string") {
+      throw new DpopError("DPoP proof must embed a public jwk");
     }
     // A private key member in the header means the client leaked its own key;
-    // refuse rather than quietly proceed.
+    // refuse rather than quietly proceed. RFC 9449 §4.3 item 7.
     if ("d" in jwk) throw new DpopError("jwk must not contain private key material");
 
+    // `alg` is checked TOGETHER with `kty` and `crv`, never alone: an alg that
+    // disagrees with its own key type is rejected outright rather than
+    // reinterpreted as whichever branch happens to parse. That is the shape
+    // of an algorithm-confusion attack.
+    //
+    // Two families, because BroAuth accepts two and a verifier that accepts
+    // fewer than its issuer is a trap:
+    //
+    //   Ed25519 - "EdDSA" (RFC 8037) and "Ed25519" (RFC 9864, which deprecates
+    //   the polymorphic spelling). Real clients emit the latter.
+    //
+    //   ES256 - openid-client's `randomDPoPKeyPair()` DEFAULTS to it
+    //   (`generateKeyPair(alg ?? 'ES256')` in its own source), and it does so
+    //   without consulting the issuer's advertised algorithms. A developer who
+    //   writes the natural one-liner gets an ES256 key, authenticates against
+    //   BroAuth fine - the server accepts ES256 - and would then have been
+    //   refused by this file. That is the capability mismatch this verifier
+    //   used to have and no longer does.
+    let key;
+    let verifyParams;
+    if ((header.alg === "EdDSA" || header.alg === "Ed25519")
+        && jwk.kty === "OKP" && jwk.crv === "Ed25519") {
+      key = await webcrypto.subtle.importKey(
+        "jwk",
+        { kty: "OKP", crv: "Ed25519", x: jwk.x },
+        { name: "Ed25519" },
+        false,
+        ["verify"],
+      );
+      verifyParams = { name: "Ed25519" };
+    } else if (header.alg === "ES256" && jwk.kty === "EC" && jwk.crv === "P-256") {
+      if (typeof jwk.y !== "string") {
+        throw new DpopError("an EC jwk must carry both x and y");
+      }
+      key = await webcrypto.subtle.importKey(
+        "jwk",
+        { kty: "EC", crv: "P-256", x: jwk.x, y: jwk.y },
+        { name: "ECDSA", namedCurve: "P-256" },
+        false,
+        ["verify"],
+      );
+      // JWS ECDSA signatures are raw R||S (RFC 7515 §3.4), 64 bytes for
+      // P-256 - which is exactly what WebCrypto's ECDSA verify expects, so no
+      // DER conversion here. The Python verifier is not so lucky.
+      verifyParams = { name: "ECDSA", hash: "SHA-256" };
+    } else {
+      throw new DpopError(
+        `unsupported alg/key combination: alg=${header.alg} kty=${jwk.kty} crv=${jwk.crv}`,
+      );
+    }
+
     // --- 3. signature ----------------------------------------------------
-    const key = await webcrypto.subtle.importKey(
-      "jwk",
-      { kty: "OKP", crv: "Ed25519", x: jwk.x },
-      { name: "Ed25519" },
-      false,
-      ["verify"],
-    );
     const signed = Buffer.from(`${parts[0]}.${parts[1]}`, "utf8");
     const ok = await webcrypto.subtle.verify(
-      { name: "Ed25519" },
+      verifyParams,
       key,
       b64uToBytes(parts[2]),
       signed,

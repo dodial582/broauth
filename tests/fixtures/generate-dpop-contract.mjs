@@ -60,6 +60,7 @@ async function thumbprint(jwk) {
   return b64u(new Uint8Array(await webcrypto.subtle.digest("SHA-256", Buffer.from(canonical, "utf8"))));
 }
 const ED_JKT = await thumbprint(EDJWK);
+const EC_JKT = await thumbprint(ECJWK);
 
 const ath = (tok) =>
   webcrypto.subtle.digest("SHA-256", Buffer.from(tok, "utf8")).then((d) => b64u(new Uint8Array(d)));
@@ -153,17 +154,55 @@ for (const field of ["jku", "x5u", "x5c", "crit"]) {
     proof: await edProof({ header: { [field]: field === "crit" ? ["x"] : "x" } }) });
 }
 
-// A known, deliberate capability difference - encoded, not hidden.
-add({ id: "A3-es256-supported-by-crate-only", layer: "A", applies_to: ALL,
-  expect: "reject", rust_expect: "accept",
+// ES256 was a capability difference until the verifiers gained it. It is now
+// a case every runner must accept, plus the negatives that guard the new
+// surface the same way the Ed25519 surface is guarded.
+add({ id: "A3-valid-es256", layer: "A", applies_to: ALL, expect: "accept",
   requirement:
-    "A3 - broauth-token supports ES256 because mainstream DPoP clients default to it. " +
-    "The example verifiers are Ed25519-only, so an ES256 client works against BroAuth's own " +
-    "endpoints and is refused by the example resource servers. A real interop gap, recorded " +
-    "here rather than discovered in production.",
+    "A3 - ES256 must be accepted by all three. openid-client's randomDPoPKeyPair() " +
+    "defaults to it (generateKeyPair(alg ?? 'ES256')) and does NOT consult the issuer's " +
+    "advertised algorithms, so a developer writing the natural one-liner gets an ES256 key. " +
+    "A verifier less capable than its issuer refuses a client the issuer just authenticated.",
+  expect_jkt: EC_JKT,
   proof: await sign(
     { typ: "dpop+jwt", alg: "ES256", jwk: ECJWK },
     { htm: HTM, htu: HTU, iat: NOW, jti: "corpus-jti-es256", ath: await ath(TOKEN) },
+    { key: ec.privateKey, alg: "ec" },
+  ) });
+
+add({ id: "A4-es256-alg-with-okp-key", layer: "A", applies_to: ALL, expect: "reject",
+  requirement: "A4 - ES256 declared over an Ed25519 OKP key is alg confusion",
+  proof: await edProof({ header: { alg: "ES256" } }) });
+
+add({ id: "A4-eddsa-alg-with-ec-key", layer: "A", applies_to: ALL, expect: "reject",
+  requirement: "A4 - EdDSA declared over a P-256 EC key is alg confusion",
+  proof: await sign(
+    { typ: "dpop+jwt", alg: "EdDSA", jwk: ECJWK },
+    { htm: HTM, htu: HTU, iat: NOW, jti: "corpus-jti-ec-eddsa", ath: await ath(TOKEN) },
+    { key: ec.privateKey, alg: "ec" },
+  ) });
+
+add({ id: "A4-es256-wrong-curve", layer: "A", applies_to: ALL, expect: "reject",
+  requirement: "A4 - ES256 is P-256 only; another curve must not be accepted under it",
+  proof: await sign(
+    { typ: "dpop+jwt", alg: "ES256", jwk: { ...ECJWK, crv: "P-384" } },
+    { htm: HTM, htu: HTU, iat: NOW, jti: "corpus-jti-p384", ath: await ath(TOKEN) },
+    { key: ec.privateKey, alg: "ec" },
+  ) });
+
+add({ id: "A5-es256-tampered-signature", layer: "A", applies_to: ALL, expect: "reject",
+  requirement: "A5 - an ES256 signature must verify, same as Ed25519",
+  proof: await sign(
+    { typ: "dpop+jwt", alg: "ES256", jwk: ECJWK },
+    { htm: HTM, htu: HTU, iat: NOW, jti: "corpus-jti-es256-tamper", ath: await ath(TOKEN) },
+    { key: ec.privateKey, alg: "ec", tamper: true },
+  ) });
+
+add({ id: "A5-es256-missing-y", layer: "A", applies_to: ALL, expect: "reject",
+  requirement: "A5 - an EC jwk without y cannot name a point and must be refused",
+  proof: await sign(
+    { typ: "dpop+jwt", alg: "ES256", jwk: { crv: "P-256", kty: "EC", x: ECJWK.x } },
+    { htm: HTM, htu: HTU, iat: NOW, jti: "corpus-jti-noy", ath: await ath(TOKEN) },
     { key: ec.privateKey, alg: "ec" },
   ) });
 
@@ -200,6 +239,7 @@ const corpus = {
     "Regenerating is a reviewable diff, never a silently different run.",
   request: { htm: HTM, htu: HTU, access_token: TOKEN, now: NOW },
   key: { jwk: EDJWK, jkt: ED_JKT },
+  ec_key: { jwk: ECJWK, jkt: EC_JKT },
   cases,
 };
 const out = new URL("./dpop-contract.json", import.meta.url).pathname;

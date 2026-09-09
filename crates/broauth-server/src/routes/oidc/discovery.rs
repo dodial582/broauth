@@ -59,6 +59,12 @@ pub async fn discovery(State(state): State<AppState>) -> Json<Value> {
         "scopes_supported": ["openid"],
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none", "client_secret_post"],
-        "dpop_signing_alg_values_supported": ["EdDSA", "ES256"],
+        // All three spellings this server genuinely accepts, not a subset.
+        // `Ed25519` (RFC 9864) is the fully-specified identifier that
+        // deprecates the polymorphic `EdDSA` (RFC 8037), and it is what real
+        // clients emit - `oauth4webapi`, under `openid-client`, puts
+        // `alg: "Ed25519"` in the header even when asked for `EdDSA`.
+        // Advertising only `EdDSA` described this server inaccurately.
+        "dpop_signing_alg_values_supported": ["EdDSA", "Ed25519", "ES256"],
     }))
 }

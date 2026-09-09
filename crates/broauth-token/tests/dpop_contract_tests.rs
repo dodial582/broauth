@@ -125,8 +125,8 @@ fn every_corpus_case_matches_this_implementation() {
 fn the_corpus_is_present_and_covers_both_layers() {
     let corpus = load();
     assert!(
-        corpus.cases.len() >= 26,
-        "expected at least 26 corpus cases, found {} - has the corpus been truncated?",
+        corpus.cases.len() >= 31,
+        "expected at least 31 corpus cases, found {} - has the corpus been truncated?",
         corpus.cases.len(),
     );
 

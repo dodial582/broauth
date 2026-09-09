@@ -38,6 +38,8 @@ import urllib.parse
 import urllib.request
 
 from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec, utils as asym_utils
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 _SEEN: dict[str, float] = {}
@@ -254,12 +256,16 @@ def _b64u(b: bytes) -> str:
 
 
 def _thumbprint(jwk: dict) -> str:
-    """RFC 7638: canonical JSON, required members only, lexicographic order."""
-    canonical = json.dumps(
-        {"crv": jwk["crv"], "kty": jwk["kty"], "x": jwk["x"]},
-        separators=(",", ":"),
-        sort_keys=True,
-    )
+    """RFC 7638: canonical JSON, required members only, lexicographic order.
+
+    The required set differs per key type - OKP is {crv,kty,x}, EC is
+    {crv,kty,x,y}. Getting it wrong yields a thumbprint that can never match
+    the issuer's cnf.jkt.
+    """
+    members = {"crv": jwk["crv"], "kty": jwk["kty"], "x": jwk["x"]}
+    if jwk["kty"] == "EC":
+        members["y"] = jwk["y"]
+    canonical = json.dumps(members, separators=(",", ":"), sort_keys=True)
     return _b64u(hashlib.sha256(canonical.encode()).digest())
 
 
@@ -298,22 +304,54 @@ def verify(*, method, url, authorization, dpop, issuer, max_age_seconds=60):
 
     if header.get("typ") != "dpop+jwt":
         raise DpopError(f"unexpected typ {header.get('typ')}")
-    # Both spellings appear in the wild for Ed25519 JWS; accept either.
-    if header.get("alg") not in ("EdDSA", "Ed25519"):
-        raise DpopError(f"unexpected alg {header.get('alg')}")
     for forbidden in ("jku", "x5u", "x5c", "crit"):
         if forbidden in header:
             raise DpopError(f"header must not carry {forbidden}")
     jwk = header.get("jwk") or {}
-    if jwk.get("kty") != "OKP" or jwk.get("crv") != "Ed25519" or "x" not in jwk:
-        raise DpopError("DPoP proof must embed a public Ed25519 OKP jwk")
+    if "x" not in jwk:
+        raise DpopError("DPoP proof must embed a public jwk")
+    # RFC 9449 4.3 item 7.
     if "d" in jwk:
         raise DpopError("jwk must not contain private key material")
 
+    # alg is checked TOGETHER with kty and crv, never alone: an alg that
+    # disagrees with its own key type is rejected rather than reinterpreted as
+    # whichever branch parses. Two families, because BroAuth accepts two and a
+    # verifier less capable than its issuer is a trap - openid-client's
+    # randomDPoPKeyPair() defaults to ES256 without consulting discovery.
+    alg, kty, crv = header.get("alg"), jwk.get("kty"), jwk.get("crv")
+    signing_input = f"{parts[0]}.{parts[1]}".encode()
+    signature = _b64u_decode(parts[2])
     try:
-        Ed25519PublicKey.from_public_bytes(_b64u_decode(jwk["x"])).verify(
-            _b64u_decode(parts[2]), f"{parts[0]}.{parts[1]}".encode()
-        )
+        if alg in ("EdDSA", "Ed25519") and kty == "OKP" and crv == "Ed25519":
+            Ed25519PublicKey.from_public_bytes(_b64u_decode(jwk["x"])).verify(
+                signature, signing_input
+            )
+        elif alg == "ES256" and kty == "EC" and crv == "P-256":
+            if "y" not in jwk:
+                raise DpopError("an EC jwk must carry both x and y")
+            x = _b64u_decode(jwk["x"])
+            y = _b64u_decode(jwk["y"])
+            if len(x) != 32 or len(y) != 32:
+                raise DpopError("P-256 coordinates must be 32 bytes each")
+            pub = ec.EllipticCurvePublicNumbers(
+                int.from_bytes(x, "big"), int.from_bytes(y, "big"), ec.SECP256R1()
+            ).public_key()
+            # JWS ECDSA signatures are raw R||S (RFC 7515 3.4), 64 bytes for
+            # P-256. `cryptography` verifies DER-encoded signatures, so the
+            # two halves must be re-encoded. Skipping this conversion is the
+            # classic way an ES256 verifier rejects every valid proof.
+            if len(signature) != 64:
+                raise DpopError("an ES256 JWS signature is 64 bytes of raw R||S")
+            der = asym_utils.encode_dss_signature(
+                int.from_bytes(signature[:32], "big"),
+                int.from_bytes(signature[32:], "big"),
+            )
+            pub.verify(der, signing_input, ec.ECDSA(hashes.SHA256()))
+        else:
+            raise DpopError(
+                f"unsupported alg/key combination: alg={alg} kty={kty} crv={crv}"
+            )
     except InvalidSignature as e:
         raise DpopError("DPoP proof signature does not verify") from e
 

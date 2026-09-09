@@ -611,18 +611,19 @@ there is no cache. Defects 1, 5 and 6 still can.
 
 All three read one shared corpus, `tests/fixtures/dpop-contract.json`, derived
 case by case from [docs/DPOP_VERIFIER_CONTRACT.md](../../docs/DPOP_VERIFIER_CONTRACT.md).
-26 cases: the stateless validation every implementation must agree on exactly
+31 cases: the stateless validation every implementation must agree on exactly
 (Layer A), and the request-context checks only the verifiers can do (Layer B),
 where the corpus records that `broauth-token` *accepts* them — that difference
 is the crate boundary, encoded rather than hidden.
 
 A drift then fails the runner belonging to whichever implementation moved, and
-names the case. Falsified four ways: making Rust ignore `x5c`, making Rust
-ignore a private key in the JWK, making Node ignore `crit`, and making Python
-ignore a private key each reddened exactly one runner and named the case.
+names the case. Falsified six ways: making Rust ignore `x5c`, making Rust
+ignore a private key in the JWK, making Node ignore `crit`, making Python
+ignore a private key, disabling Node's ES256 branch, and removing Python's
+DER conversion each reddened exactly one runner and named the case.
 
 Writing that contract found two divergences beyond the `x5c` one already
-known, and one was not benign:
+known, and neither was benign:
 
 * **`broauth-token` did not enforce RFC 9449 §4.3 item 7** — *"The `jwk` JOSE
   Header Parameter does not contain a private key"*, a normative MUST that both
@@ -634,13 +635,35 @@ known, and one was not benign:
 * **`x5c` is harmonised.** All three reject it now. It is hardening beyond the
   RFC, not an RFC requirement — §4.3 mentions none of `jku`/`x5u`/`x5c`/`crit`
   — but the three must agree, and they now do.
-* **ES256 remains a genuine capability difference**, and it is an interop trap
-  worth knowing before you hit it: `broauth-token` accepts ES256 because
-  mainstream DPoP client libraries default to it, while the Node and Python
-  verifiers here are Ed25519-only. **An ES256 client will authenticate against
-  BroAuth's own endpoints and then be refused by these example resource
-  servers.** The corpus encodes that as an expected difference so it cannot be
-  mistaken for a bug, and so that closing it later is a deliberate change.
+* **ES256 was a capability difference, and it is now closed.** The server and
+  `broauth-token` accepted ES256; these two verifiers were Ed25519-only, so an
+  ES256 client authenticated against BroAuth successfully and was then refused
+  by the resource-server file it had just been told to copy.
+
+  The alternative was to narrow the server's advertised
+  `dpop_signing_alg_values_supported` instead. That does not work, for a
+  reason you can read in the library rather than argue about:
+  `openid-client`'s `randomDPoPKeyPair()` is `generateKeyPair(alg ?? 'ES256')`
+  — **ES256 is its default, and it is chosen without consulting the issuer's
+  advertised algorithms at all.** Narrowing discovery would have left the trap
+  fully armed for the most common client while advertising less than the
+  server genuinely does.
+
+  So both verifiers gained ES256, with the negatives that guard it (ES256 over
+  an OKP key, `EdDSA` over an EC key, a P-384 key, a tampered signature, an EC
+  `jwk` missing `y`), and the EC thumbprint variant — `{crv,kty,x,y}`, not
+  `{crv,kty,x}`. `examples/protected-api/es256-drill.mjs` proves it live:
+  `randomDPoPKeyPair()` called with **no argument**, so the default is what is
+  under test, giving `ECDSA`/`P-256`, `token_type: dpop`, and **200** from the
+  protected API. Discovery now advertises `["EdDSA", "Ed25519", "ES256"]` —
+  every spelling the server accepts, where it previously omitted `Ed25519`,
+  the one real clients emit.
+
+  Two library differences to expect if you port this. WebCrypto verifies the
+  raw R‖S signature JWS uses (RFC 7515 §3.4) directly; Python's `cryptography`
+  wants DER, so the Python verifier converts. And ES256 needs `y` from the JWK
+  and in the thumbprint — omitting it silently computes a different hash,
+  which fails `cnf.jkt` comparison with no clue why.
 
 ## Adding a third language
 
@@ -648,14 +671,30 @@ The recipe is mechanical, and nothing in it is BroAuth-specific except the
 introspection URL:
 
 1. base64url-decode the three JWS segments.
-2. Reject the header unless `typ` is `dpop+jwt`, `alg` is `EdDSA`/`Ed25519`,
-   and `jwk` is a public OKP Ed25519 key with no `jku`/`x5u`/`x5c`/`crit`.
-3. Verify the Ed25519 signature over `header.payload`.
+2. Reject the header unless `typ` is `dpop+jwt`, `jwk` carries no `d`, and the
+   header carries no `jku`/`x5u`/`x5c`/`crit`. Then accept exactly two
+   `alg`/key pairings, **checking `alg` together with `kty` and `crv`, never
+   alone**: `EdDSA` or `Ed25519` with an OKP `Ed25519` key, and `ES256` with an
+   EC `P-256` key. Anything else — including `ES256` over an OKP key, or a
+   P-384 key — is rejected outright, not reinterpreted as whichever branch
+   parses.
+3. Verify the signature over `header.payload` with that key. For ES256, the
+   JWS signature is 64 bytes of raw R‖S (RFC 7515 §3.4): WebCrypto takes that
+   directly, but OpenSSL-backed libraries — Python's `cryptography` among them
+   — need it converted to DER first.
 4. Compare `htm`, `htu`, `iat`, `jti`, `ath` as above.
 5. `POST` the token to `/v1/oidc/introspect`; require `active`.
-6. Compute the RFC 7638 thumbprint — `sha256` of
-   `{"crv":...,"kty":...,"x":...}` with keys in exactly that order, no spaces,
-   base64url without padding — and require it to equal `cnf.jkt`.
+6. Compute the RFC 7638 thumbprint — `sha256` of `{"crv":...,"kty":...,"x":...}`
+   for OKP keys and `{"crv":...,"kty":...,"x":...,"y":...}` for EC keys, with
+   keys in exactly that order, no spaces, base64url without padding — and
+   require it to equal `cnf.jkt`.
 
 Step 6 is the one people get wrong: the canonical JSON has no whitespace and
 its members are in lexicographic order, and any deviation changes the hash.
+For EC keys `y` is part of it; omit it and you compute a hash that is merely
+different, with nothing to tell you why `cnf.jkt` never matches.
+
+Skipping ES256 is a defensible choice for a private resource server whose
+clients you control — but if you do, say so where its callers will read it,
+because the issuer accepts ES256 and their client library probably defaults
+to it.

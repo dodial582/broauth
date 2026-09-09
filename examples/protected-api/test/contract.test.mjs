@@ -20,8 +20,8 @@ const corpus = JSON.parse(
 const mine = corpus.cases.filter((c) => c.applies_to.includes("node"));
 
 test("the corpus is present and this runner is in it", () => {
-  assert.ok(corpus.cases.length >= 26, `corpus has only ${corpus.cases.length} cases`);
-  assert.ok(mine.length >= 26, `only ${mine.length} cases apply to node - has applies_to drifted?`);
+  assert.ok(corpus.cases.length >= 31, `corpus has only ${corpus.cases.length} cases`);
+  assert.ok(mine.length >= 31, `only ${mine.length} cases apply to node - has applies_to drifted?`);
 });
 
 test("every corpus case matches this implementation", async (t) => {
@@ -34,8 +34,10 @@ test("every corpus case matches this implementation", async (t) => {
   for (const c of mine) {
     consumed++;
     // Each case says what the issuer should report. Default: the token is
-    // live and bound to the corpus key, so only the proof itself is on trial.
-    const jkt = c.stub?.jkt ?? corpus.key.jkt;
+    // live and bound to the key the case expects to be verified against - the
+    // Ed25519 corpus key, unless the case declares another (ES256 cases are
+    // bound to the EC key) - so only the proof itself is on trial.
+    const jkt = c.stub?.jkt ?? c.expect_jkt ?? corpus.key.jkt;
     stub.state.tokens.set(corpus.request.access_token, {
       active: c.stub?.active ?? true,
       sub: "corpus-subject",

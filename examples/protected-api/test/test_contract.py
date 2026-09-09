@@ -30,10 +30,10 @@ MINE = [c for c in CORPUS["cases"] if "python" in c["applies_to"]]
 class ContractTest(unittest.TestCase):
     def test_the_corpus_is_present_and_this_runner_is_in_it(self):
         self.assertGreaterEqual(
-            len(CORPUS["cases"]), 26, f"corpus has only {len(CORPUS['cases'])} cases"
+            len(CORPUS["cases"]), 31, f"corpus has only {len(CORPUS['cases'])} cases"
         )
         self.assertGreaterEqual(
-            len(MINE), 26, f"only {len(MINE)} cases apply to python - has applies_to drifted?"
+            len(MINE), 31, f"only {len(MINE)} cases apply to python - has applies_to drifted?"
         )
 
     def test_every_corpus_case_matches_this_implementation(self):
@@ -51,7 +51,7 @@ class ContractTest(unittest.TestCase):
             stub.tokens[token] = {
                 "active": s.get("active", True),
                 "sub": "corpus-subject",
-                "jkt": s.get("jkt", CORPUS["key"]["jkt"]),
+                "jkt": s.get("jkt", c.get("expect_jkt", CORPUS["key"]["jkt"])),
                 "exp": int(time.time()) + 3600,
             }
             # The replay store must not leak between cases; B4 needs one that

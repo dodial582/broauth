@@ -9,11 +9,13 @@ This project verifies DPoP proofs in three independent places:
 | `examples/protected-api/verify_dpop.py` | Python resource servers |
 
 Three independent implementations of the same security-critical check will
-drift. Two divergences have already been found — one by accident while writing
-unrelated tests, one by deriving this document — and only the second was a
-normative violation. This file is the contract they must agree on, and
-`tests/fixtures/dpop-contract.json` is that contract as executable cases,
-consumed by all three.
+drift. Three divergences have already been found — one by accident while
+writing unrelated tests, two by deriving this document — of which one was a
+violation of a normative MUST and one was an algorithm the server accepted and
+the verifiers refused. Each is recorded below **with its resolution**; the
+history of why they differed is worth more than a clean table. This file is the
+contract they must agree on, and `tests/fixtures/dpop-contract.json` is that
+contract as executable cases, consumed by all three.
 
 **This document is the source and the corpus is derived from it, not the other
 way round.** A case exists because a requirement below says so.
@@ -59,13 +61,59 @@ runner; a disagreement is drift, never a boundary.
 |---|---|---|
 | A1 | The proof is a compact JWS of exactly three segments, each base64url, header and payload valid JSON. | §4.3 (2) |
 | A2 | `typ` is exactly `dpop+jwt`. | §4.3 (4) |
-| A3 | `alg` is asymmetric and supported. Ed25519 is accepted under **both** `EdDSA` (RFC 8037) and `Ed25519` (RFC 9864, which deprecates the polymorphic spelling); ES256 is accepted. `none`, and any MAC algorithm, is rejected. | §4.3 (5) |
+| A3 | `alg` is asymmetric and supported. Ed25519 is accepted under **both** `EdDSA` (RFC 8037) and `Ed25519` (RFC 9864, which deprecates the polymorphic spelling), and **ES256** is accepted. `none`, and any MAC algorithm, is rejected. | §4.3 (5) |
 | A4 | `alg` is checked **together with** `kty` and `crv`, never alone. An `alg` that disagrees with its own key type or curve is rejected outright, not reinterpreted as whichever branch parses. | §4.3 (5), and alg-confusion hardening |
 | A5 | The signature verifies against the key embedded in `jwk`. | §4.3 (6) |
 | A6 | `jwk` does not contain a private key (`d`). | §4.3 (7) — **normative MUST** |
 | A7 | The required claims `htm`, `htu`, `iat`, `jti` are present. | §4.3 (3) |
 | A8 | The header carries none of `jku`, `x5u`, `x5c`, `crit`. | **Hardening beyond the RFC.** §4.3 does not require this. These are the parameters that point a verifier at externally-fetched or attacker-supplied key material; none has any legitimate place in a DPoP proof, and refusing them keeps a future change from turning an ignored field into a key-selection channel. |
 | A9 | The returned `jkt` is the RFC 7638 thumbprint of the embedded key: SHA-256 over canonical JSON with members in lexicographic order and no whitespace, base64url unpadded. | RFC 7638, required by §6.1 for `cnf.jkt` comparison |
+
+### Divergences found, and how each was resolved
+
+Kept rather than tidied away: why three implementations differed is worth more
+than a clean table, and each entry says what the resolution cost.
+
+| Divergence | Found by | Resolution |
+|---|---|---|
+| `broauth-token` did not reject `x5c`, Node and Python did | accident, while writing unrelated boundary tests | **Harmonised** — all three reject it. Not an RFC requirement (§4.3 lists none of `jku`/`x5u`/`x5c`/`crit`) and not exploitable, since `x5c` was never read and the key always comes from `jwk`. Harmonised anyway: three implementations disagreeing about what a valid proof looks like is the drift the corpus exists to stop. |
+| `broauth-token` did not enforce §4.3 item 7 — a `jwk` carrying a private key | deriving this document from the RFC | **Fixed in the crate.** A normative MUST the other two already enforced. Not an attack anyone mounts on you: a proof carrying `d` leaks the **client's own** key, which is exactly why refusing it matters — a client that serialises its whole JWK has written its private key into every request and thence into logs and proxies, and the rejection is how it finds out. |
+| ES256 accepted by the server and the crate, refused by both verifiers | deriving this document | **Closed by adding ES256 to both verifiers**, not by narrowing the server. See below — this one deserved a decision, not a preference. |
+
+#### Why ES256 was added rather than dropped
+
+The options were to teach the verifiers ES256, or to keep them Ed25519-only
+and narrow the server's advertised `dpop_signing_alg_values_supported` to
+match.
+
+The second does not work, and the reason is measurable rather than
+aesthetic. `openid-client`'s `randomDPoPKeyPair()` is
+`generateKeyPair(alg ?? 'ES256')` in its own source: **ES256 is the default,
+and it is chosen client-side without consulting the issuer's advertised
+algorithms at all.** So narrowing discovery would not have stopped a single
+developer from generating an ES256 key. It would only have made this
+project's documentation self-consistent while leaving the failure armed — and
+it would have advertised *less* than the server genuinely supports, which
+penalises clients that never touch these examples.
+
+What the adopter experienced before: write the natural one-liner, get an
+ES256 key, authenticate against BroAuth successfully — the server accepts
+ES256 — and then be refused by the resource-server file they were told to
+copy. Capability mismatch between issuer and resource server is the same
+class of bug that already bit this project once, when a verifier accepted
+only `EdDSA` while `openid-client` emitted `Ed25519`.
+
+Proven closed live, with `randomDPoPKeyPair()` called with **no argument** so
+the default is what is under test (`examples/protected-api/es256-drill.mjs`):
+openid-client chose `ECDSA` / `P-256`, the token exchange returned
+`token_type: dpop`, and the protected API returned **200**.
+
+Two related corrections came with it. Discovery now advertises
+`["EdDSA", "Ed25519", "ES256"]` — every spelling the server actually accepts,
+where it previously omitted `Ed25519`, the one real clients emit. And the
+corpus gained the negatives that guard the new surface the way the Ed25519
+surface is guarded: ES256 over an OKP key, `EdDSA` over an EC key, a wrong
+curve, a tampered ES256 signature, and an EC `jwk` missing `y`.
 
 ## Layer B — request-context and issuer state. Verifiers only.
 
@@ -113,6 +161,6 @@ cargo test -p broauth-token --test dpop_contract_tests    # Layer A + B-exemptio
 ```
 
 The corpus is `tests/fixtures/dpop-contract.json` at the repository root, read
-by all three. Adding a case there without teaching every runner about it fails
+by all three. The corpus is 31 cases. Adding one without teaching every runner about it fails
 the run-shape guards, which assert each runner consumed the whole corpus rather
 than silently skipping what it did not recognise.

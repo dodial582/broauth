@@ -528,6 +528,16 @@ hatch. Drop that escape hatch against a real HTTPS deployment.
   because pretending the incident did not happen would leave the weaker
   evidence standing in its place. The cause was dev-environment hygiene, not a
   product defect; `scripts/clean-workspaces.sh` now reclaims those directories.
+
+  **A second, independent instance, 2026-09-09.** The host rebooted with the
+  stack running; every container exited 255 at once, Postgres among them, with
+  no shutdown sequence. It replayed its WAL again — `redo done at 7/788086F0`,
+  end-of-recovery checkpoint, `database system is ready to accept connections`
+  — and came back with **7,489 users, 1,088,159 sessions and 30 revocation
+  events**, again with nothing lost. Two uncontrolled crashes, two clean
+  recoveries, from different causes. Also dev-environment hygiene rather than
+  product evidence about *scheduled* shutdown, which the drill covers
+  separately.
 - Rollback to the prior image and roll-forward, each serving its own bundle.
 - Secrets absent from logs, by grep against real traffic (§3 closing note).
 

@@ -44,7 +44,11 @@ x-patroni-node: &patroni-node
   build:
     context: .
     dockerfile: docker/patroni/Dockerfile
-  image: broauth-patroni:dev
+  # The released image, with no local build: set BROAUTH_PATRONI_IMAGE to
+  # ghcr.io/<owner>/broauth-patroni:<version> and run `up --no-build`, together
+  # with docker-compose.release.yml for the BroAuth services. Unset, this builds
+  # docker/patroni/Dockerfile locally as before.
+  image: ${BROAUTH_PATRONI_IMAGE:-broauth-patroni:dev}
   restart: unless-stopped
   healthcheck:
     test:

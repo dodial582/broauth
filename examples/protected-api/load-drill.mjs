@@ -76,7 +76,7 @@ async function mint(count, out) {
     const s2 = await postJson(
       "/v1/auth/login/finish",
       { login_id: s1.login_id, opaque_message3: lf.message3 },
-      { DPoP: key.create_proof("POST", "/v1/auth/login/finish") },
+      { DPoP: key.create_proof("POST", `${ISSUER}/v1/auth/login/finish`) },
       true,
     );
     pool.push({ seed, token: s2.session_id });

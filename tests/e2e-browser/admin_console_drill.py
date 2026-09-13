@@ -155,11 +155,14 @@ def dpop_proof(seed, method, path):
     """A REAL DPoP proof signed by the admin key, via the same wasm the
     console uses. Needed so a forged-credential probe fails on the credential
     check rather than earlier on a missing proof."""
+    # RFC 9449 htu: the absolute request URL without its query. The server
+    # rejects a bare path, which would bind the proof to no host.
+    htu = BASE + path.split("?", 1)[0]
     return node(f"""
         const {{readFile}} = await import('node:fs/promises');
         const m = await import('{WASM}/broauth_web.js');
         await m.default({{module_or_path: await readFile('{WASM}/broauth_web_bg.wasm')}});
-        console.log(m.DpopKey.fromSeed('{seed}').create_proof('{method}','{path}'));
+        console.log(m.DpopKey.fromSeed('{seed}').create_proof('{method}','{htu}'));
     """)
 
 

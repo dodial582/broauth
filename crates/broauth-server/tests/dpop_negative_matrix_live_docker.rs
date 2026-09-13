@@ -155,7 +155,7 @@ async fn real_session(client: &reqwest::Client, email: &str) -> (String, Signing
     let proof = build_proof(
         &dpop_key,
         "POST",
-        "/v1/auth/login/finish",
+        &format!("{BASE}/v1/auth/login/finish"),
         now(),
         &random_jti(),
         None,
@@ -220,7 +220,7 @@ async fn dpop_negative_matrix_against_live_docker_server() {
     let proof = build_proof(
         &real_key,
         "GET",
-        "/v1/me",
+        &format!("{BASE}/v1/me"),
         now(),
         &random_jti(),
         Some(&real_ath),
@@ -237,7 +237,7 @@ async fn dpop_negative_matrix_against_live_docker_server() {
     let proof = build_proof(
         &real_key,
         "POST",
-        "/v1/me",
+        &format!("{BASE}/v1/me"),
         now(),
         &random_jti(),
         Some(&real_ath),
@@ -252,7 +252,7 @@ async fn dpop_negative_matrix_against_live_docker_server() {
     let proof = build_proof(
         &real_key,
         "GET",
-        "/v1/oidc/userinfo",
+        &format!("{BASE}/v1/oidc/userinfo"),
         now(),
         &random_jti(),
         Some(&real_ath),
@@ -268,7 +268,7 @@ async fn dpop_negative_matrix_against_live_docker_server() {
     let proof = build_proof(
         &other_key,
         "GET",
-        "/v1/me",
+        &format!("{BASE}/v1/me"),
         now(),
         &random_jti(),
         Some(&real_ath),
@@ -283,7 +283,7 @@ async fn dpop_negative_matrix_against_live_docker_server() {
     let proof = build_proof(
         &real_key,
         "GET",
-        "/v1/me",
+        &format!("{BASE}/v1/me"),
         now(),
         &fixed_jti,
         Some(&real_ath),
@@ -305,7 +305,7 @@ async fn dpop_negative_matrix_against_live_docker_server() {
     let proof = build_proof(
         &real_key,
         "GET",
-        "/v1/me",
+        &format!("{BASE}/v1/me"),
         stale_iat,
         &random_jti(),
         Some(&real_ath),
@@ -321,7 +321,7 @@ async fn dpop_negative_matrix_against_live_docker_server() {
     let proof = build_proof(
         &real_key,
         "GET",
-        "/v1/me",
+        &format!("{BASE}/v1/me"),
         future_iat,
         &random_jti(),
         Some(&real_ath),
@@ -335,7 +335,7 @@ async fn dpop_negative_matrix_against_live_docker_server() {
     let real_proof = build_proof(
         &real_key,
         "GET",
-        "/v1/me",
+        &format!("{BASE}/v1/me"),
         now(),
         &random_jti(),
         Some(&real_ath),
@@ -362,7 +362,7 @@ async fn dpop_negative_matrix_against_live_docker_server() {
     let proof = build_proof(
         &mismatched_key,
         "GET",
-        "/v1/me",
+        &format!("{BASE}/v1/me"),
         now(),
         &random_jti(),
         Some(&real_ath),
@@ -385,7 +385,7 @@ async fn dpop_negative_matrix_against_live_docker_server() {
     let proof = build_proof(
         &real_key,
         "GET",
-        "/v1/me",
+        &format!("{BASE}/v1/me"),
         now(),
         &random_jti(),
         Some(&real_ath),
@@ -404,7 +404,7 @@ async fn dpop_negative_matrix_against_live_docker_server() {
     let proof = build_proof(
         &real_key,
         "GET",
-        "/v1/me",
+        &format!("{BASE}/v1/me"),
         now(),
         &random_jti(),
         Some(&bogus_ath),
@@ -421,7 +421,7 @@ async fn dpop_negative_matrix_against_live_docker_server() {
     let proof = build_proof(
         &real_key,
         "GET",
-        "/v1/me",
+        &format!("{BASE}/v1/me"),
         now(),
         &random_jti(),
         Some(&access_token_hash("a-completely-different-token-value")),
@@ -433,7 +433,14 @@ async fn dpop_negative_matrix_against_live_docker_server() {
 
     // 11. Right token, no ath claim at all: proof omits ath entirely while
     // Authorization presents the real, valid token.
-    let proof = build_proof(&real_key, "GET", "/v1/me", now(), &random_jti(), None);
+    let proof = build_proof(
+        &real_key,
+        "GET",
+        &format!("{BASE}/v1/me"),
+        now(),
+        &random_jti(),
+        None,
+    );
     results.push((
         "right_token_missing_ath",
         get_me(&client, &proof, Some(&session_id)).await,

@@ -9,6 +9,7 @@ repository.workspace = true
 age = { version = "0.12.1", default-features = false }
 axum = "0.8.9"
 base64 = "0.23.1"
+broauth-durable-file = { version = "0.1.0", path = "../broauth-durable-file" }
 broauth-frost = { version = "0.1.0", path = "../broauth-frost" }
 rand = { version = "0.8", features = ["getrandom"] }
 serde = { version = "1.0.229", features = ["derive"] }

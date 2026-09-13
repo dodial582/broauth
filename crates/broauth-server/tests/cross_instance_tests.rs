@@ -211,7 +211,7 @@ async fn dpop_jti_seen_by_instance_a_is_rejected_by_instance_b(pool: PgPool) -> 
     let instance_b = router(state.clone());
 
     let key = random_signing_key();
-    let proof = create_dpop_proof(&key, "GET", "/v1/admin/users");
+    let proof = create_dpop_proof(&key, "GET", "https://broauth.test/v1/admin/users");
 
     let (status_a, body_a) = send(
         &instance_a,
@@ -402,7 +402,11 @@ async fn account_lockout_state_started_on_instance_a_is_visible_on_instance_b(
     // - `server_login_finish` rejects it, incrementing the account's
     // failed-attempt counter via instance A.
     let dpop_key = random_signing_key();
-    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/auth/login/finish");
+    let proof = create_dpop_proof(
+        &dpop_key,
+        "POST",
+        "https://broauth.test/v1/auth/login/finish",
+    );
     let mut tampered = msg3.clone();
     tampered[0] ^= 0xFF;
     let (status, _) = send(
@@ -448,7 +452,11 @@ async fn account_lockout_state_started_on_instance_a_is_visible_on_instance_b(
     let (msg3_b, ..) = client_login_finish(&mut rng, client_state_b, password, &msg2_b).unwrap();
     let mut tampered_b = msg3_b.clone();
     tampered_b[0] ^= 0xFF;
-    let proof_b = create_dpop_proof(&random_signing_key(), "POST", "/v1/auth/login/finish");
+    let proof_b = create_dpop_proof(
+        &random_signing_key(),
+        "POST",
+        "https://broauth.test/v1/auth/login/finish",
+    );
     let (status, _) = send(
         &instance_b,
         "POST",
@@ -516,7 +524,11 @@ async fn login_flow_started_on_instance_a_completes_on_instance_b(
     // login/finish runs on instance B - a Router that never itself called
     // login/start and has no in-process record of `login_id` at all.
     let dpop_key = random_signing_key();
-    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/auth/login/finish");
+    let proof = create_dpop_proof(
+        &dpop_key,
+        "POST",
+        "https://broauth.test/v1/auth/login/finish",
+    );
     let (status, body) = send(
         &instance_b,
         "POST",
@@ -537,7 +549,11 @@ async fn login_flow_started_on_instance_a_completes_on_instance_b(
     // to instance B, is rejected - the shared table enforces a real
     // one-time correlation, it does not just let any id through.
     let unknown_login_id = Uuid::new_v4();
-    let stray_proof = create_dpop_proof(&random_signing_key(), "POST", "/v1/auth/login/finish");
+    let stray_proof = create_dpop_proof(
+        &random_signing_key(),
+        "POST",
+        "https://broauth.test/v1/auth/login/finish",
+    );
     let (status, body) = send(
         &instance_b,
         "POST",

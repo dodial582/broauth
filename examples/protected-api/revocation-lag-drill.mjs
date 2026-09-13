@@ -59,7 +59,7 @@ async function newSession() {
   const s2 = await postJson(
     "/v1/auth/login/finish",
     { login_id: s1.login_id, opaque_message3: lf.message3 },
-    { DPoP: key.create_proof("POST", "/v1/auth/login/finish") },
+    { DPoP: key.create_proof("POST", `${ISSUER}/v1/auth/login/finish`) },
   );
   return { key, token: s2.session_id };
 }
@@ -81,7 +81,7 @@ async function revokeAtIssuer({ key, token }) {
     method: "POST",
     headers: {
       Authorization: `DPoP ${token}`,
-      DPoP: key.create_proof_with_ath("POST", "/v1/token/revoke", token),
+      DPoP: key.create_proof_with_ath("POST", `${ISSUER}/v1/token/revoke`, token),
     },
   });
   if (r.status !== 204) throw new Error(`revoke -> ${r.status} ${await r.text()}`);

@@ -445,6 +445,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "broauth-durable-file"
+version = "0.1.0"
+dependencies = [
+ "uuid",
+]
+
+[[package]]
 name = "broauth-frost"
 version = "0.1.0"
 dependencies = [
@@ -487,6 +494,7 @@ dependencies = [
  "axum",
  "axum-extra",
  "base64 0.23.1",
+ "broauth-durable-file",
  "broauth-frost",
  "broauth-opaque",
  "broauth-policy-host",
@@ -524,6 +532,7 @@ dependencies = [
  "age",
  "axum",
  "base64 0.23.1",
+ "broauth-durable-file",
  "broauth-frost",
  "http-body-util",
  "rand 0.8.8",

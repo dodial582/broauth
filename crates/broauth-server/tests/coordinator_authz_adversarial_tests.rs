@@ -186,7 +186,8 @@ async fn credential_grants_admin_access(
     device_key: &SigningKey,
 ) -> bool {
     let header = URL_SAFE_NO_PAD.encode(serde_json::to_vec(credential).unwrap());
-    let proof = broauth_token::create_dpop_proof(device_key, "GET", "/v1/admin/users");
+    let proof =
+        broauth_token::create_dpop_proof(device_key, "GET", "https://broauth.test/v1/admin/users");
     let (status, _) = send(
         app,
         "GET",
@@ -393,62 +394,70 @@ async fn recovery_redeem_role_and_key_variants_never_grant_admin(pool: PgPool) -
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body:?}");
 
-    let (login_msg1, login_state) = client_login_start(&mut rng, password).unwrap();
-    let (status, body) = send(
-        &app,
-        "POST",
-        "/v1/auth/login/start",
-        None,
-        None,
-        Some(json!({ "email": email, "opaque_message1": b64(&login_msg1) })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body:?}");
-    let login_id = body["login_id"].as_str().unwrap().to_string();
-    let login_msg2 = URL_SAFE_NO_PAD
-        .decode(body["opaque_message2"].as_str().unwrap())
-        .unwrap();
-    let (login_msg3, _session_key, _export_key) =
-        client_login_finish(&mut rng, login_state, password, &login_msg2).unwrap();
-    let session_key = random_key();
-    let proof = broauth_token::create_dpop_proof(&session_key, "POST", "/v1/auth/login/finish");
-    let (status, body) = send(
-        &app,
-        "POST",
-        "/v1/auth/login/finish",
-        Some(&proof),
-        None,
-        Some(json!({ "login_id": login_id, "opaque_message3": b64(&login_msg3) })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let session_id = body["session_id"].as_str().unwrap().to_string();
-
-    let recovery_proof = broauth_token::create_dpop_proof_with_ath(
-        &session_key,
-        "POST",
-        "/v1/auth/recovery/register",
-        &session_id,
-    );
-    let (status, body) = send_bearer(
-        &app,
-        "POST",
-        "/v1/auth/recovery/register",
-        Some(&recovery_proof),
-        None,
-        Some(&session_id),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body:?}");
-    let recovery_secret = body["recovery_secret"].as_str().unwrap().to_string();
-
     for (variant, label) in [
         ("Admin", "capital"),
         ("ADMIN", "allcaps"),
         ("admin\u{200b}", "zwsp"),
     ] {
         let device_key = random_key();
+        // Recovery secrets are single-use, and a successful redeem revokes
+        // every session. So each variant gets its own login and its own
+        // freshly registered secret - otherwise only the first variant is
+        // ever really attempted and the rest fail on a consumed secret,
+        // proving nothing about their claims.
+        let (login_msg1, login_state) = client_login_start(&mut rng, password).unwrap();
+        let (status, body) = send(
+            &app,
+            "POST",
+            "/v1/auth/login/start",
+            None,
+            None,
+            Some(json!({ "email": email, "opaque_message1": b64(&login_msg1) })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body:?}");
+        let login_id = body["login_id"].as_str().unwrap().to_string();
+        let login_msg2 = URL_SAFE_NO_PAD
+            .decode(body["opaque_message2"].as_str().unwrap())
+            .unwrap();
+        let (login_msg3, _session_key, _export_key) =
+            client_login_finish(&mut rng, login_state, password, &login_msg2).unwrap();
+        let session_key = random_key();
+        let proof = broauth_token::create_dpop_proof(
+            &session_key,
+            "POST",
+            "https://broauth.test/v1/auth/login/finish",
+        );
+        let (status, body) = send(
+            &app,
+            "POST",
+            "/v1/auth/login/finish",
+            Some(&proof),
+            None,
+            Some(json!({ "login_id": login_id, "opaque_message3": b64(&login_msg3) })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let session_id = body["session_id"].as_str().unwrap().to_string();
+
+        let recovery_proof = broauth_token::create_dpop_proof_with_ath(
+            &session_key,
+            "POST",
+            "https://broauth.test/v1/auth/recovery/register",
+            &session_id,
+        );
+        let (status, body) = send_bearer(
+            &app,
+            "POST",
+            "/v1/auth/recovery/register",
+            Some(&recovery_proof),
+            None,
+            Some(&session_id),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body:?}");
+        let recovery_secret = body["recovery_secret"].as_str().unwrap().to_string();
         let (status, body) = send(
             &app,
             "POST",

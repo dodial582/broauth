@@ -20,6 +20,7 @@ sqlx = { version = "0.9.0", default-features = false, features = ["postgres", "r
 thiserror = "2.0.20"
 tokio = { version = "1.53.1", features = ["full"] }
 uuid = { version = "1.25.0", features = ["v4", "serde"] }
+broauth-durable-file = { version = "0.1.0", path = "../broauth-durable-file" }
 broauth-frost = { version = "0.1.0", path = "../broauth-frost" }
 broauth-opaque = { version = "0.1.0", path = "../broauth-opaque" }
 broauth-signing-input = { version = "0.1.0", path = "../broauth-signing-input" }

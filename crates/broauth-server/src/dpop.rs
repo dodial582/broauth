@@ -48,24 +48,29 @@ pub(crate) async fn verify_fresh_dpop_proof(
         return Err(ServerError::DpopInvalid);
     }
 
-    // RFC 9449 finding (docs/PROTOCOL_CONFORMANCE.md), Phase 11's fix:
-    // `htu` is scheme+authority+path, no query/fragment. This used to
-    // accept *any* scheme+authority as long as the value ended with the
-    // right path (`.ends_with(path)`) - a proof crafted with
-    // `htu: "https://evil.example.com/v1/me"` passed as long as this
-    // server's own path matched, a real host-confusion gap across any
-    // topology where more than one hostname routes to the same backend.
-    // Real clients (this project's own WASM login page included, and
-    // every existing test in this workspace) send a bare path, not a
-    // full URL - narrowing to "must exactly equal the configured issuer's
-    // own scheme+authority+path" would break all of them for no real
-    // gain, since a bare path can't be confused with another host in the
-    // first place. So: a bare path is still accepted unchanged (no
-    // regression), and a full URL is now checked against *this
-    // deployment's own configured `issuer_url`* specifically, not
-    // accepted for an arbitrary host.
-    let issuer_prefixed = format!("{issuer_url}{path}");
-    if verified.htu != path && verified.htu != issuer_prefixed {
+    // RFC 9449 §4.3 item 9: `htu` is the URI of *this* request - scheme,
+    // authority and path, no query or fragment. It must equal this
+    // deployment's configured `issuer_url` followed by the request path,
+    // exactly, and nothing else is accepted:
+    //
+    // - Any other host (`https://evil.example.com/v1/me`) - rejected since
+    //   the Phase 11 fix (docs/PROTOCOL_CONFORMANCE.md).
+    // - A bare path (`/v1/me`) - rejected. It used to be accepted because
+    //   this project's own clients sent one, but a bare path names no host,
+    //   so a proof minted for a *different* server exposing the same path
+    //   (a malicious resource server the client was lured to, or just a
+    //   separate one) verified here too: exactly the host confusion this
+    //   check exists to stop. Every client now sends the absolute URL.
+    // - A host that merely begins with the issuer's
+    //   (`https://broauth.test.evil.example/v1/me`) - rejected, because the
+    //   remainder after the issuer must be the path itself.
+    //
+    // `strip_prefix` compares without building `issuer_url + path` on the
+    // heap for every authenticated request. A trailing `/` on the
+    // configured issuer is ignored so `ISSUER_URL=https://id.example/`
+    // cannot silently reject every proof.
+    let issuer = issuer_url.trim_end_matches('/');
+    if verified.htu.strip_prefix(issuer) != Some(path) {
         return Err(ServerError::DpopInvalid);
     }
 

@@ -79,7 +79,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?,
         issuer_key_version,
     };
-    std::fs::write(&issuer_path, serde_json::to_vec_pretty(&issuer_file)?)?;
+    // Crash-durable and atomic. A torn or vanished `issuer-frost.json` would
+    // leave a stack whose DKG ran but whose coordinator cannot start - and
+    // the existence check above would then refuse to repair it. The file is
+    // public data, so 0644, the same bits it was always created with.
+    broauth_durable_file::write_durably(
+        &issuer_path,
+        &serde_json::to_vec_pretty(&issuer_file)?,
+        0o644,
+    )?;
 
     println!("DKG ceremony complete. Wrote {}", issuer_path.display());
     Ok(())

@@ -215,7 +215,11 @@ async fn full_oidc_authorize_to_userinfo_flow_against_live_docker_server() {
         client_login_finish(&mut rng, login_state, password, &login_msg2).unwrap();
 
     let login_dpop_key = random_key();
-    let login_proof = build_proof(&login_dpop_key, "POST", "/v1/auth/login/finish");
+    let login_proof = build_proof(
+        &login_dpop_key,
+        "POST",
+        &format!("{BASE}/v1/auth/login/finish"),
+    );
     let login_finish = client
         .post(format!("{BASE}/v1/auth/login/finish"))
         .header("DPoP", login_proof)
@@ -239,7 +243,7 @@ async fn full_oidc_authorize_to_userinfo_flow_against_live_docker_server() {
     let complete_proof = build_proof_with_ath(
         &login_dpop_key,
         "POST",
-        "/v1/oidc/authorize/complete",
+        &format!("{BASE}/v1/oidc/authorize/complete"),
         &session_id,
     );
     let complete = no_redirect
@@ -309,7 +313,7 @@ async fn full_oidc_authorize_to_userinfo_flow_against_live_docker_server() {
     // docs/DESIGN_DELTA.md item 34 - the token-request key need not match
     // the login-step key).
     let token_dpop_key = random_key();
-    let token_proof = build_proof(&token_dpop_key, "POST", "/v1/oidc/token");
+    let token_proof = build_proof(&token_dpop_key, "POST", &format!("{BASE}/v1/oidc/token"));
     let form_body = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("grant_type", "authorization_code")
         .append_pair("code", &code)
@@ -395,8 +399,12 @@ async fn full_oidc_authorize_to_userinfo_flow_against_live_docker_server() {
     // Step 8: GET /userinfo with the access token's DPoP binding (same key
     // used at /token, since that request created the session jkt is bound
     // to).
-    let userinfo_proof =
-        build_proof_with_ath(&token_dpop_key, "GET", "/v1/oidc/userinfo", &access_token);
+    let userinfo_proof = build_proof_with_ath(
+        &token_dpop_key,
+        "GET",
+        &format!("{BASE}/v1/oidc/userinfo"),
+        &access_token,
+    );
     let userinfo: serde_json::Value = client
         .get(format!("{BASE}/v1/oidc/userinfo"))
         .header("DPoP", userinfo_proof)

@@ -62,7 +62,7 @@ const loginKey = DpopKey.fromSeed(b64u(randomBytes(32)));
 const { session_id } = await pj(
   "/v1/auth/login/finish",
   { login_id: s1.login_id, opaque_message3: lf.message3 },
-  { DPoP: loginKey.create_proof("POST", "/v1/auth/login/finish") },
+  { DPoP: loginKey.create_proof("POST", `${ISSUER}/v1/auth/login/finish`) },
 );
 
 // --- the code flow, with openid-client's DEFAULT DPoP key ------------------
@@ -96,7 +96,7 @@ const complete = await fetch(`${ISSUER}/v1/oidc/authorize/complete?${q}`, {
   redirect: "manual",
   headers: {
     Authorization: `DPoP ${session_id}`,
-    DPoP: loginKey.create_proof_with_ath("POST", "/v1/oidc/authorize/complete", session_id),
+    DPoP: loginKey.create_proof_with_ath("POST", `${ISSUER}/v1/oidc/authorize/complete`, session_id),
   },
 });
 const cookie = complete.headers.get("set-cookie")?.split(";")[0];

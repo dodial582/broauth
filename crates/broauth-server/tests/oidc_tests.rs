@@ -239,7 +239,11 @@ async fn login_user(app: &Router, email: &str, password: &[u8]) -> (String, Sign
         client_login_finish(&mut rng, client_state, password, &msg2).unwrap();
 
     let dpop_key = random_signing_key();
-    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/auth/login/finish");
+    let proof = create_dpop_proof(
+        &dpop_key,
+        "POST",
+        "https://broauth.test/v1/auth/login/finish",
+    );
     let ((status, body), _) = send(
         app,
         "POST",
@@ -279,7 +283,7 @@ async fn oidc_authorize_complete_sets_cookie_and_completes_the_flow(
     let complete_proof = create_dpop_proof_with_ath(
         &dpop_key,
         "POST",
-        "/v1/oidc/authorize/complete",
+        "https://broauth.test/v1/oidc/authorize/complete",
         &session_id,
     );
     let request = Request::builder()
@@ -338,7 +342,7 @@ async fn oidc_authorize_complete_sets_cookie_and_completes_the_flow(
     // `sessions.dpop_jkt` (the same key is already bound to the native
     // login session created above).
     let rp_dpop_key = random_signing_key();
-    let token_proof = create_dpop_proof(&rp_dpop_key, "POST", "/v1/oidc/token");
+    let token_proof = create_dpop_proof(&rp_dpop_key, "POST", "https://broauth.test/v1/oidc/token");
     let (status, body) = send_form(
         &app,
         "/v1/oidc/token",
@@ -394,7 +398,7 @@ async fn oidc_authorization_code_flow_with_pkce_succeeds(pool: PgPool) -> sqlx::
         .expect("redirect must include a code");
 
     let dpop_key = random_signing_key();
-    let token_proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let token_proof = create_dpop_proof(&dpop_key, "POST", "https://broauth.test/v1/oidc/token");
     let (status, body) = send_form(
         &app,
         "/v1/oidc/token",
@@ -413,8 +417,12 @@ async fn oidc_authorization_code_flow_with_pkce_succeeds(pool: PgPool) -> sqlx::
     let access_token = body["access_token"].as_str().unwrap().to_string();
     assert!(body["id_token"].as_str().is_some());
 
-    let userinfo_proof =
-        create_dpop_proof_with_ath(&dpop_key, "GET", "/v1/oidc/userinfo", &access_token);
+    let userinfo_proof = create_dpop_proof_with_ath(
+        &dpop_key,
+        "GET",
+        "https://broauth.test/v1/oidc/userinfo",
+        &access_token,
+    );
     let ((status, body), _) = send(
         &app,
         "GET",
@@ -520,7 +528,7 @@ async fn token_rejects_reused_authorization_code(pool: PgPool) -> sqlx::Result<(
     let (code, verifier, _user_id) = setup_valid_code(&app, &state).await;
 
     let dpop_key = random_signing_key();
-    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let proof = create_dpop_proof(&dpop_key, "POST", "https://broauth.test/v1/oidc/token");
     let form = [
         ("grant_type", "authorization_code"),
         ("code", code.as_str()),
@@ -532,7 +540,7 @@ async fn token_rejects_reused_authorization_code(pool: PgPool) -> sqlx::Result<(
     let (status_first, _) = send_form(&app, "/v1/oidc/token", &form, &[("DPoP", &proof)]).await;
     assert_eq!(status_first, StatusCode::OK);
 
-    let proof2 = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let proof2 = create_dpop_proof(&dpop_key, "POST", "https://broauth.test/v1/oidc/token");
     let (status_second, body_second) =
         send_form(&app, "/v1/oidc/token", &form, &[("DPoP", &proof2)]).await;
     assert_eq!(status_second, StatusCode::BAD_REQUEST);
@@ -548,7 +556,7 @@ async fn token_rejects_wrong_code_verifier(pool: PgPool) -> sqlx::Result<()> {
     let (code, _verifier, _user_id) = setup_valid_code(&app, &state).await;
 
     let dpop_key = random_signing_key();
-    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let proof = create_dpop_proof(&dpop_key, "POST", "https://broauth.test/v1/oidc/token");
     let (status, body) = send_form(
         &app,
         "/v1/oidc/token",
@@ -584,7 +592,7 @@ async fn token_response_includes_a_refresh_token_that_redeems_a_new_access_token
     let (code, verifier, user_id) = setup_valid_code(&app, &state).await;
 
     let dpop_key = random_signing_key();
-    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let proof = create_dpop_proof(&dpop_key, "POST", "https://broauth.test/v1/oidc/token");
     let (status, body) = send_form(
         &app,
         "/v1/oidc/token",
@@ -606,7 +614,7 @@ async fn token_response_includes_a_refresh_token_that_redeems_a_new_access_token
     let first_access_token = body["access_token"].as_str().unwrap().to_string();
 
     // Redeem it - same DPoP key, per RFC 9449 §5's own MUST.
-    let refresh_proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let refresh_proof = create_dpop_proof(&dpop_key, "POST", "https://broauth.test/v1/oidc/token");
     let (status, body) = send_form(
         &app,
         "/v1/oidc/token",
@@ -633,8 +641,12 @@ async fn token_response_includes_a_refresh_token_that_redeems_a_new_access_token
     );
 
     // The new access token actually works.
-    let userinfo_proof =
-        create_dpop_proof_with_ath(&dpop_key, "GET", "/v1/oidc/userinfo", &new_access_token);
+    let userinfo_proof = create_dpop_proof_with_ath(
+        &dpop_key,
+        "GET",
+        "https://broauth.test/v1/oidc/userinfo",
+        &new_access_token,
+    );
     let ((status, body), _) = send(
         &app,
         "GET",
@@ -673,7 +685,7 @@ async fn refresh_token_grant_succeeds_on_a_second_sequential_refresh_with_the_sa
     let (code, verifier, user_id) = setup_valid_code(&app, &state).await;
 
     let dpop_key = random_signing_key();
-    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let proof = create_dpop_proof(&dpop_key, "POST", "https://broauth.test/v1/oidc/token");
     let (status, body) = send_form(
         &app,
         "/v1/oidc/token",
@@ -692,7 +704,8 @@ async fn refresh_token_grant_succeeds_on_a_second_sequential_refresh_with_the_sa
     let first_access_token = body["access_token"].as_str().unwrap().to_string();
 
     // First refresh - same persisted key.
-    let refresh_proof_1 = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let refresh_proof_1 =
+        create_dpop_proof(&dpop_key, "POST", "https://broauth.test/v1/oidc/token");
     let (status, body) = send_form(
         &app,
         "/v1/oidc/token",
@@ -711,7 +724,8 @@ async fn refresh_token_grant_succeeds_on_a_second_sequential_refresh_with_the_sa
     // Second, SEQUENTIAL refresh - same persisted key again. This is the
     // real regression: the revoke-then-insert fix must not behave any
     // differently the second time a session already exists for this jkt.
-    let refresh_proof_2 = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let refresh_proof_2 =
+        create_dpop_proof(&dpop_key, "POST", "https://broauth.test/v1/oidc/token");
     let (status, body) = send_form(
         &app,
         "/v1/oidc/token",
@@ -740,8 +754,12 @@ async fn refresh_token_grant_succeeds_on_a_second_sequential_refresh_with_the_sa
 
     // The same original refresh token is what redeemed both times - proves
     // it stays valid across repeated legitimate use, not single-use.
-    let userinfo_proof =
-        create_dpop_proof_with_ath(&dpop_key, "GET", "/v1/oidc/userinfo", &third_access_token);
+    let userinfo_proof = create_dpop_proof_with_ath(
+        &dpop_key,
+        "GET",
+        "https://broauth.test/v1/oidc/userinfo",
+        &third_access_token,
+    );
     let ((status, body), _) = send(
         &app,
         "GET",
@@ -764,7 +782,8 @@ async fn refresh_token_grant_succeeds_on_a_second_sequential_refresh_with_the_sa
     // reuse - the sender-constraint that makes no-rotation RFC-legal isn't
     // weakened by how many times the real key has refreshed already.
     let attacker_key = random_signing_key();
-    let attacker_proof = create_dpop_proof(&attacker_key, "POST", "/v1/oidc/token");
+    let attacker_proof =
+        create_dpop_proof(&attacker_key, "POST", "https://broauth.test/v1/oidc/token");
     let (status, body) = send_form(
         &app,
         "/v1/oidc/token",
@@ -808,7 +827,7 @@ async fn refresh_token_grant_survives_truly_concurrent_refreshes_of_the_same_per
     let (code, verifier, _user_id) = setup_valid_code(&app, &state).await;
 
     let dpop_key = random_signing_key();
-    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let proof = create_dpop_proof(&dpop_key, "POST", "https://broauth.test/v1/oidc/token");
     let (status, body) = send_form(
         &app,
         "/v1/oidc/token",
@@ -832,7 +851,7 @@ async fn refresh_token_grant_survives_truly_concurrent_refreshes_of_the_same_per
         let dpop_key = dpop_key.clone();
         let refresh_token = refresh_token.clone();
         set.spawn(async move {
-            let proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+            let proof = create_dpop_proof(&dpop_key, "POST", "https://broauth.test/v1/oidc/token");
             send_form(
                 &app,
                 "/v1/oidc/token",
@@ -878,7 +897,7 @@ async fn refresh_token_grant_rejects_a_different_dpop_key_than_the_one_it_was_is
     let (code, verifier, _user_id) = setup_valid_code(&app, &state).await;
 
     let issuing_key = random_signing_key();
-    let proof = create_dpop_proof(&issuing_key, "POST", "/v1/oidc/token");
+    let proof = create_dpop_proof(&issuing_key, "POST", "https://broauth.test/v1/oidc/token");
     let (_, body) = send_form(
         &app,
         "/v1/oidc/token",
@@ -896,7 +915,8 @@ async fn refresh_token_grant_rejects_a_different_dpop_key_than_the_one_it_was_is
 
     // A genuinely different key - not the one this refresh token is bound to.
     let attacker_key = random_signing_key();
-    let refresh_proof = create_dpop_proof(&attacker_key, "POST", "/v1/oidc/token");
+    let refresh_proof =
+        create_dpop_proof(&attacker_key, "POST", "https://broauth.test/v1/oidc/token");
     let (status, body) = send_form(
         &app,
         "/v1/oidc/token",
@@ -922,7 +942,7 @@ async fn refresh_token_grant_rejects_a_mismatched_client_id(pool: PgPool) -> sql
     let (code, verifier, _user_id) = setup_valid_code(&app, &state).await;
 
     let dpop_key = random_signing_key();
-    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let proof = create_dpop_proof(&dpop_key, "POST", "https://broauth.test/v1/oidc/token");
     let (_, body) = send_form(
         &app,
         "/v1/oidc/token",
@@ -938,7 +958,7 @@ async fn refresh_token_grant_rejects_a_mismatched_client_id(pool: PgPool) -> sql
     .await;
     let refresh_token = body["refresh_token"].as_str().unwrap().to_string();
 
-    let refresh_proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let refresh_proof = create_dpop_proof(&dpop_key, "POST", "https://broauth.test/v1/oidc/token");
     let (status, body) = send_form(
         &app,
         "/v1/oidc/token",
@@ -963,7 +983,7 @@ async fn refresh_token_grant_rejects_a_malformed_token_value(pool: PgPool) -> sq
     seed_client(&state, "test-client", "https://rp.example.com/callback").await;
 
     let dpop_key = random_signing_key();
-    let refresh_proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let refresh_proof = create_dpop_proof(&dpop_key, "POST", "https://broauth.test/v1/oidc/token");
     let (status, body) = send_form(
         &app,
         "/v1/oidc/token",
@@ -988,7 +1008,7 @@ async fn disabling_the_account_revokes_its_refresh_token_too(pool: PgPool) -> sq
     let (code, verifier, user_id) = setup_valid_code(&app, &state).await;
 
     let dpop_key = random_signing_key();
-    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let proof = create_dpop_proof(&dpop_key, "POST", "https://broauth.test/v1/oidc/token");
     let (_, body) = send_form(
         &app,
         "/v1/oidc/token",
@@ -1009,7 +1029,7 @@ async fn disabling_the_account_revokes_its_refresh_token_too(pool: PgPool) -> sq
         .await
         .unwrap();
 
-    let refresh_proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let refresh_proof = create_dpop_proof(&dpop_key, "POST", "https://broauth.test/v1/oidc/token");
     let (status, body) = send_form(
         &app,
         "/v1/oidc/token",
@@ -1090,7 +1110,7 @@ async fn register_client_succeeds_and_is_usable_in_the_full_authorize_to_token_f
         .unwrap();
 
     let dpop_key = random_signing_key();
-    let token_proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let token_proof = create_dpop_proof(&dpop_key, "POST", "https://broauth.test/v1/oidc/token");
     let (status, body) = send_form(
         &app,
         "/v1/oidc/token",
@@ -1218,7 +1238,7 @@ async fn register_confidential_client_issues_a_secret_usable_at_the_token_endpoi
 
     // Wrong secret is rejected.
     let dpop_key = random_signing_key();
-    let bad_proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let bad_proof = create_dpop_proof(&dpop_key, "POST", "https://broauth.test/v1/oidc/token");
     let (status, body) = send_form(
         &app,
         "/v1/oidc/token",
@@ -1241,7 +1261,7 @@ async fn register_confidential_client_issues_a_secret_usable_at_the_token_endpoi
 
     // The real secret works, and the code is still unconsumed (the
     // rejected attempt above must not have burned it).
-    let good_proof = create_dpop_proof(&dpop_key, "POST", "/v1/oidc/token");
+    let good_proof = create_dpop_proof(&dpop_key, "POST", "https://broauth.test/v1/oidc/token");
     let (status, body) = send_form(
         &app,
         "/v1/oidc/token",
@@ -1280,10 +1300,13 @@ async fn introspection_reports_the_key_an_access_token_is_bound_to(pool: PgPool)
 
     // The thumbprint of the key that session is bound to, derived the same
     // way a resource server would derive it from a proof it received.
-    let expected_jkt =
-        broauth_token::verify_dpop_proof(&create_dpop_proof(&dpop_key, "GET", "/v1/me"))
-            .unwrap()
-            .jkt;
+    let expected_jkt = broauth_token::verify_dpop_proof(&create_dpop_proof(
+        &dpop_key,
+        "GET",
+        "https://broauth.test/v1/me",
+    ))
+    .unwrap()
+    .jkt;
 
     let (status, body) =
         send_form(&app, "/v1/oidc/introspect", &[("token", &session_id)], &[]).await;

@@ -185,7 +185,11 @@ async fn attempt_login(
     }
 
     let dpop_key = random_signing_key();
-    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/auth/login/finish");
+    let proof = create_dpop_proof(
+        &dpop_key,
+        "POST",
+        "https://broauth.test/v1/auth/login/finish",
+    );
     send(
         app,
         "POST",
@@ -218,7 +222,11 @@ async fn login_and_get_dpop_key(
     let (msg3, _, _) = client_login_finish(&mut rng, client_state, password, &msg2).unwrap();
 
     let dpop_key = random_signing_key();
-    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/auth/login/finish");
+    let proof = create_dpop_proof(
+        &dpop_key,
+        "POST",
+        "https://broauth.test/v1/auth/login/finish",
+    );
     let (status, body) = send(
         app,
         "POST",
@@ -242,7 +250,12 @@ async fn enroll_pending_totp(
     session_id: &str,
     dpop_key: &SigningKey,
 ) -> totp_rs::Totp {
-    let proof = create_dpop_proof_with_ath(dpop_key, "POST", "/v1/auth/totp/enroll", session_id);
+    let proof = create_dpop_proof_with_ath(
+        dpop_key,
+        "POST",
+        "https://broauth.test/v1/auth/totp/enroll",
+        session_id,
+    );
     let (status, body) = send_bearer(
         app,
         "POST",
@@ -276,7 +289,12 @@ async fn confirm_totp(
     totp: &totp_rs::Totp,
 ) -> (StatusCode, Value) {
     let code = totp.generate_current().to_string();
-    let proof = create_dpop_proof_with_ath(dpop_key, "POST", "/v1/auth/totp/confirm", session_id);
+    let proof = create_dpop_proof_with_ath(
+        dpop_key,
+        "POST",
+        "https://broauth.test/v1/auth/totp/confirm",
+        session_id,
+    );
     send_bearer(
         app,
         "POST",
@@ -391,7 +409,12 @@ async fn invalid_code_rejects_confirmation_and_leaves_pending_state(
     let (session_id, dpop_key) = login_and_get_dpop_key(&app, email, password).await;
     let totp = enroll_pending_totp(&app, &session_id, &dpop_key).await;
 
-    let proof = create_dpop_proof_with_ath(&dpop_key, "POST", "/v1/auth/totp/confirm", &session_id);
+    let proof = create_dpop_proof_with_ath(
+        &dpop_key,
+        "POST",
+        "https://broauth.test/v1/auth/totp/confirm",
+        &session_id,
+    );
     let (status, body) = send_bearer(
         &app,
         "POST",

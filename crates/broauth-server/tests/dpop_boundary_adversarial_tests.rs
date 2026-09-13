@@ -214,7 +214,7 @@ async fn real_session(app: &Router, email: &str) -> (String, SigningKey) {
     let proof = build_proof(
         &dpop_key,
         "POST",
-        "/v1/auth/login/finish",
+        "https://broauth.test/v1/auth/login/finish",
         now(),
         &random_jti(),
         "",
@@ -242,7 +242,14 @@ async fn dpop_proof_with_future_iat_is_rejected(pool: PgPool) -> sqlx::Result<()
     // 1 hour in the future - unambiguously not "fresh", the opposite edge
     // from the already-covered "too old" case.
     let future_iat = now() + 3600;
-    let proof = build_proof(&key, "GET", "/v1/me", future_iat, &random_jti(), &ath);
+    let proof = build_proof(
+        &key,
+        "GET",
+        "https://broauth.test/v1/me",
+        future_iat,
+        &random_jti(),
+        &ath,
+    );
     let (status, _) =
         send_bearer(&app, "GET", "/v1/me", Some(&proof), Some(&session_id), None).await;
     assert_eq!(
@@ -261,7 +268,7 @@ async fn dpop_proof_on_wrong_curve_is_rejected(pool: PgPool) -> sqlx::Result<()>
     let ath = broauth_token::access_token_hash(&session_id);
 
     for crv in ["X25519", "P-256", "secp256k1", ""] {
-        let proof = build_proof_wrong_curve(&key, "GET", "/v1/me", crv, &ath);
+        let proof = build_proof_wrong_curve(&key, "GET", "https://broauth.test/v1/me", crv, &ath);
         let (status, _) =
             send_bearer(&app, "GET", "/v1/me", Some(&proof), Some(&session_id), None).await;
         assert_eq!(
@@ -291,7 +298,14 @@ async fn jti_reuse_across_different_users_is_rejected(pool: PgPool) -> sqlx::Res
 
     // User A legitimately uses this jti first.
     let ath_a = broauth_token::access_token_hash(&session_id_a);
-    let proof_a = build_proof(&key_a, "GET", "/v1/me", now(), &shared_jti, &ath_a);
+    let proof_a = build_proof(
+        &key_a,
+        "GET",
+        "https://broauth.test/v1/me",
+        now(),
+        &shared_jti,
+        &ath_a,
+    );
     let (status_a, _) = send_bearer(
         &app,
         "GET",
@@ -313,7 +327,14 @@ async fn jti_reuse_across_different_users_is_rejected(pool: PgPool) -> sqlx::Res
     // key and carrying B's own correct `ath`, everything valid except the
     // jti collides with A's.
     let ath_b = broauth_token::access_token_hash(&session_id_b);
-    let proof_b = build_proof(&key_b, "GET", "/v1/me", now(), &shared_jti, &ath_b);
+    let proof_b = build_proof(
+        &key_b,
+        "GET",
+        "https://broauth.test/v1/me",
+        now(),
+        &shared_jti,
+        &ath_b,
+    );
     let (status_b, _) = send_bearer(
         &app,
         "GET",

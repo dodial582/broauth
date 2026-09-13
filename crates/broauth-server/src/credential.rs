@@ -157,6 +157,32 @@ struct SignRound2Reply {
     signature_share: String,
 }
 
+/// Hard ceiling on every coordinator-to-signer HTTP request, end to end:
+/// connect, send, and reading the whole response.
+///
+/// `reqwest::Client::new()` has no timeout at all. A signer that accepts the
+/// TCP connection and then never answers - a hung process, a black-holed
+/// route, or a hostile signer - held every request that needed a signature
+/// forever: registration, login-adjacent credential issuance, recovery, and
+/// every token and ID token. Those requests pile up without bound, which is a
+/// denial of service needing no credentials.
+///
+/// With the ceiling, a hung signer costs one request at most this long, and
+/// in round 1 that is recoverable: `frost_sign_ceremony` treats the timeout
+/// like any unreachable signer and fails over to a spare. Round 1 and round 2
+/// are single small JSON exchanges measured in milliseconds, so five seconds
+/// is generous for a healthy signer and short for a dead one. Requests that
+/// set their own `RequestBuilder::timeout` (the signer health check) keep it.
+pub const SIGNER_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The HTTP client the coordinator uses for every signer call, bounded by
+/// [`SIGNER_REQUEST_TIMEOUT`]. Build this once at startup and share it.
+pub fn signer_http_client() -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(SIGNER_REQUEST_TIMEOUT)
+        .build()
+}
+
 /// Orchestrates a real, two-round FROST signing ceremony against real,
 /// separate `broauth-signer` processes over HTTP - `min_signers` of
 /// whichever configured signers actually answer round1, tried in list

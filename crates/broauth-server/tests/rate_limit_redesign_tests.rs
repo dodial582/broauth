@@ -279,7 +279,11 @@ async fn finish_with_message3_from(
     let login_id = body["login_id"].as_str().unwrap().to_string();
 
     let dpop_key = random_signing_key();
-    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/auth/login/finish");
+    let proof = create_dpop_proof(
+        &dpop_key,
+        "POST",
+        "https://broauth.test/v1/auth/login/finish",
+    );
     send_from(
         app,
         "POST",
@@ -313,7 +317,11 @@ async fn login_finish_only_from(
     let (msg3, ..) = client_login_finish(&mut rng, client_state, password, &msg2).unwrap();
 
     let dpop_key = random_signing_key();
-    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/auth/login/finish");
+    let proof = create_dpop_proof(
+        &dpop_key,
+        "POST",
+        "https://broauth.test/v1/auth/login/finish",
+    );
     send_from(
         app,
         "POST",
@@ -470,7 +478,11 @@ async fn login_user_from_real(
     let (msg3, ..) = client_login_finish(&mut rng, client_state, password, &msg2).unwrap();
 
     let dpop_key = random_signing_key();
-    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/auth/login/finish");
+    let proof = create_dpop_proof(
+        &dpop_key,
+        "POST",
+        "https://broauth.test/v1/auth/login/finish",
+    );
     let (status, body) = send_from(
         app,
         "POST",
@@ -491,8 +503,12 @@ async fn register_recovery_secret_from(
     dpop_key: &SigningKey,
     ip: IpAddr,
 ) -> String {
-    let proof =
-        create_dpop_proof_with_ath(dpop_key, "POST", "/v1/auth/recovery/register", session_id);
+    let proof = create_dpop_proof_with_ath(
+        dpop_key,
+        "POST",
+        "https://broauth.test/v1/auth/recovery/register",
+        session_id,
+    );
     let (status, body) = send_from_bearer(
         app,
         "POST",

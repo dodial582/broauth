@@ -205,7 +205,11 @@ async fn login_user(
     }
 
     let dpop_key = random_signing_key();
-    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/auth/login/finish");
+    let proof = create_dpop_proof(
+        &dpop_key,
+        "POST",
+        "https://broauth.test/v1/auth/login/finish",
+    );
     let (status, body) = send(
         app,
         "POST",
@@ -219,8 +223,12 @@ async fn login_user(
 }
 
 async fn register_recovery_secret(app: &Router, session_id: &str, dpop_key: &SigningKey) -> String {
-    let proof =
-        create_dpop_proof_with_ath(dpop_key, "POST", "/v1/auth/recovery/register", session_id);
+    let proof = create_dpop_proof_with_ath(
+        dpop_key,
+        "POST",
+        "https://broauth.test/v1/auth/recovery/register",
+        session_id,
+    );
     let (status, body) = send_bearer(
         app,
         "POST",
@@ -248,7 +256,12 @@ async fn enroll_pending_totp(
     session_id: &str,
     dpop_key: &SigningKey,
 ) -> totp_rs::Totp {
-    let proof = create_dpop_proof_with_ath(dpop_key, "POST", "/v1/auth/totp/enroll", session_id);
+    let proof = create_dpop_proof_with_ath(
+        dpop_key,
+        "POST",
+        "https://broauth.test/v1/auth/totp/enroll",
+        session_id,
+    );
     let (status, body) = send_bearer(
         app,
         "POST",
@@ -282,7 +295,12 @@ async fn enroll_and_confirm_totp(
 ) -> totp_rs::Totp {
     let totp = enroll_pending_totp(app, session_id, dpop_key).await;
     let code = totp.generate_current().to_string();
-    let proof = create_dpop_proof_with_ath(dpop_key, "POST", "/v1/auth/totp/confirm", session_id);
+    let proof = create_dpop_proof_with_ath(
+        dpop_key,
+        "POST",
+        "https://broauth.test/v1/auth/totp/confirm",
+        session_id,
+    );
     let (status, body) = send_bearer(
         app,
         "POST",
@@ -298,11 +316,12 @@ async fn enroll_and_confirm_totp(
 
 /// **Test A** - a genuine Postgres unique-constraint violation
 /// (`device_keys.device_pk` is `UNIQUE`, `migrations/0002_device_keys.sql`)
-/// forces `redeem`'s very first write inside its transaction to fail,
-/// before the session-revocation write ever runs. Proves the recovery
-/// secret is never consumed (a second, uncolliding redeem attempt still
-/// succeeds) and that the failed attempt left no orphaned rows and did
-/// not revoke a pre-existing active session.
+/// forces `redeem`'s `INSERT INTO device_keys` to fail - after the
+/// transaction has already consumed the secret, before the
+/// session-revocation write runs. Proves the rollback restores the secret
+/// untouched (a second, uncolliding redeem still succeeds, and consumes it),
+/// and that the failed attempt left no orphaned rows and did not revoke a
+/// pre-existing active session.
 #[sqlx::test]
 async fn recovery_redeem_db_fault_leaves_secret_usable_and_no_partial_state(
     pool: PgPool,
@@ -396,8 +415,16 @@ async fn recovery_redeem_db_fault_leaves_secret_usable_and_no_partial_state(
         "the failed transaction must not have revoked the pre-existing session"
     );
 
-    // Recovery secret is not consumed - a fresh, non-colliding attempt
-    // with the *same* secret still succeeds.
+    // The failed attempt's consume rolled back with everything else: the
+    // secret is still there, with no failed attempt recorded against it.
+    let row = RecoverySecretRepository::new(&pool)
+        .find_by_user_id(user_id)
+        .await?
+        .expect("a failed redeem must not consume the recovery secret");
+    assert_eq!(row.failed_attempts, 0);
+    assert!(row.locked_until.is_none());
+
+    // So a fresh, non-colliding attempt with the *same* secret succeeds.
     let fresh_device_pk = random_signing_key().verifying_key().to_bytes();
     let (status, body) = send(
         &app,
@@ -417,14 +444,14 @@ async fn recovery_redeem_db_fault_leaves_secret_usable_and_no_partial_state(
         "recovery secret must still be valid: {body:?}"
     );
 
-    // The failed attempt never touched recovery_secrets at all - the
-    // repository has no "consume" concept by design.
+    // ...and, being successful, consumes it: recovery secrets are single-use.
     let row = RecoverySecretRepository::new(&pool)
         .find_by_user_id(user_id)
-        .await?
-        .expect("recovery secret row must still exist");
-    assert_eq!(row.failed_attempts, 0);
-    assert!(row.locked_until.is_none());
+        .await?;
+    assert!(
+        row.is_none(),
+        "a successful redeem must consume the recovery secret"
+    );
 
     Ok(())
 }
@@ -659,5 +686,62 @@ async fn register_finish_leaves_no_orphaned_user_on_quorum_loss(pool: PgPool) ->
         "a failed registration must leave no device_keys row behind either"
     );
 
+    Ok(())
+}
+
+/// **Test D** - a signer that accepts the connection and then never answers.
+///
+/// Test C's unreachable signer refuses the connection, which fails in
+/// microseconds and says nothing about a signer that hangs. This one is the
+/// black hole: a listener that accepts and holds the socket open forever. With
+/// the coordinator's old `reqwest::Client::new()` (no timeout) the ceremony
+/// waited on it indefinitely, so every request needing a signature hung with
+/// it. With `credential::signer_http_client`, the round-1 request to it times
+/// out after `SIGNER_REQUEST_TIMEOUT` and the ceremony fails over to the two
+/// responsive signers.
+///
+/// The elapsed-time floor proves the hang was really exercised (the silent
+/// signer is tried first and waited out, not refused); the outer deadline is
+/// what fails this test if the client is ever unbounded again.
+#[sqlx::test]
+async fn signing_ceremony_fails_over_a_hung_signer_within_the_request_timeout(
+    _pool: PgPool,
+) -> sqlx::Result<()> {
+    let (mut issuer, _harness_client, _signers) =
+        common::spawn_issuer_with(common::MAX_SIGNERS, common::MIN_SIGNERS).await;
+
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let silent_addr = silent.local_addr().unwrap();
+    let _black_hole = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = silent.accept().await {
+            held.push(socket);
+        }
+    });
+    issuer.signers[0].base_url = format!("http://{silent_addr}");
+
+    let http_client = broauth_server::credential::signer_http_client().unwrap();
+    let timeout = broauth_server::credential::SIGNER_REQUEST_TIMEOUT;
+    let mut claims = BTreeMap::new();
+    claims.insert("role".to_string(), json!("user"));
+    let device_pk = random_signing_key().verifying_key().to_bytes();
+
+    let started = std::time::Instant::now();
+    let credential = tokio::time::timeout(
+        timeout * 4,
+        issue_credential(&issuer, &http_client, device_pk, claims),
+    )
+    .await
+    .expect("the ceremony hung on a silent signer - the signer HTTP client is unbounded")
+    .expect("the ceremony must fail over to the two responsive signers");
+    let elapsed = started.elapsed();
+
+    assert!(
+        elapsed >= timeout,
+        "finished in {elapsed:?}, before the {timeout:?} request timeout - the silent signer \
+         was not actually waited on, so this run did not exercise a hang"
+    );
+    verify_credential(&issuer, &credential)
+        .expect("the failed-over credential must verify against the real DKG group key");
     Ok(())
 }

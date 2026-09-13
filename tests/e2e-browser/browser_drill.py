@@ -164,7 +164,7 @@ def main():
                                               serialization.PublicFormat.Raw)
             hdr = b64u(json.dumps({"alg": "EdDSA", "typ": "dpop+jwt",
                                    "jwk": {"kty": "OKP", "crv": "Ed25519", "x": b64u(pub)}}).encode())
-            pay = b64u(json.dumps({"htm": "POST", "htu": "/v1/oidc/token",
+            pay = b64u(json.dumps({"htm": "POST", "htu": BASE + "/v1/oidc/token",
                                    "iat": int(time.time()), "jti": secrets.token_hex(16)}).encode())
             sig = b64u(k.sign(f"{hdr}.{pay}".encode()))
             body = urllib.parse.urlencode({
@@ -176,7 +176,7 @@ def main():
                 BASE + "/v1/oidc/token", data=body,
                 headers={"content-type": "application/x-www-form-urlencoded",
                          "DPoP": f"{hdr}.{pay}.{sig}"})
-            pay2 = b64u(json.dumps({"htm": "POST", "htu": "/v1/oidc/token",
+            pay2 = b64u(json.dumps({"htm": "POST", "htu": BASE + "/v1/oidc/token",
                                     "iat": int(time.time()), "jti": secrets.token_hex(16)}).encode())
             sig2 = b64u(k.sign(f"{hdr}.{pay2}".encode()))
             with urllib.request.urlopen(req, context=CTX) as r:

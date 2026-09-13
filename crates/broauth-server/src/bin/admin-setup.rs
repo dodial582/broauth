@@ -12,6 +12,7 @@ use std::path::PathBuf;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use broauth_durable_file::write_durably;
 use broauth_server::credential::issue_credential_with_lifetime;
 use broauth_server::{age_identity, config};
 use ed25519_dalek::SigningKey;
@@ -90,9 +91,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let header_path = secrets_dir.join(format!("admin-credential-{admin_id}.header"));
     let private_key_path = secrets_dir.join(format!("admin-private-key-{admin_id}"));
 
-    std::fs::write(&credential_path, &credential_json)?;
-    std::fs::write(&header_path, &credential_header_value)?;
-    std::fs::write(&private_key_path, &private_key_b64)?;
+    // Crash-durable, atomic, and owner-only from the first byte. The private
+    // key file is the admin's Ed25519 seed: `std::fs::write` created it 0644
+    // under the container's 0022 umask and wrote it in place, so it was
+    // readable by any other local user and a crash could leave a torn key
+    // beside a credential that still looked valid.
+    write_durably(&credential_path, &credential_json, 0o600)?;
+    write_durably(&header_path, credential_header_value.as_bytes(), 0o600)?;
+    write_durably(&private_key_path, private_key_b64.as_bytes(), 0o600)?;
 
     println!(
         "Wrote {} (the credential, for reference)",

@@ -255,7 +255,7 @@ export async function createBroauthClient(
     if (totpCode) body.totp_code = totpCode;
 
     const s2 = await postJson("/v1/auth/login/finish", body, {
-      DPoP: dpopKey.create_proof("POST", "/v1/auth/login/finish"),
+      DPoP: dpopKey.create_proof("POST", `${issuer}/v1/auth/login/finish`),
     });
     storage.set(s2.session_id);
   }
@@ -267,9 +267,9 @@ export async function createBroauthClient(
     }
     const url = path.startsWith("http") ? new URL(path) : new URL(issuer + path);
     const method = (requestInit.method ?? "GET").toUpperCase();
-    // `htu` is the bare path: the server accepts that form deliberately, and
-    // it keeps the proof valid behind a proxy that rewrites the origin.
-    const proof = dpopKey.create_proof_with_ath(method, url.pathname, sessionId);
+    // RFC 9449 `htu`: the absolute request URL without query or fragment. The
+    // server rejects a bare path, which would bind the proof to no host.
+    const proof = dpopKey.create_proof_with_ath(method, url.origin + url.pathname, sessionId);
     const headers = new Headers(requestInit.headers);
     headers.set("DPoP", proof);
     headers.set("Authorization", `DPoP ${sessionId}`);
@@ -313,7 +313,7 @@ export async function createBroauthClient(
       headers: {
         DPoP: dpopKey.create_proof_with_ath(
           "POST",
-          "/v1/oidc/authorize/complete",
+          `${issuer}/v1/oidc/authorize/complete`,
           sessionId,
         ),
         Authorization: `DPoP ${sessionId}`,
@@ -377,7 +377,7 @@ export async function createBroauthClient(
       method: "POST",
       headers: {
         "content-type": "application/x-www-form-urlencoded",
-        DPoP: tokenKey.create_proof("POST", "/v1/oidc/token"),
+        DPoP: tokenKey.create_proof("POST", `${issuer}/v1/oidc/token`),
       },
       body,
     });

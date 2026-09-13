@@ -172,7 +172,11 @@ async fn login_user(app: &Router, email: &str, password: &[u8]) -> (String, Sign
         broauth_opaque::client_login_finish(&mut rng, client_state, password, &msg2).unwrap();
 
     let dpop_key = random_signing_key();
-    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/auth/login/finish");
+    let proof = create_dpop_proof(
+        &dpop_key,
+        "POST",
+        "https://broauth.test/v1/auth/login/finish",
+    );
     let (status, body) = send(
         app,
         "POST",
@@ -190,8 +194,12 @@ async fn login_user(app: &Router, email: &str, password: &[u8]) -> (String, Sign
 /// returns the plaintext secret - the one and only time it's ever visible,
 /// mirroring `routes::recovery::register`'s own doc comment.
 async fn register_recovery_secret(app: &Router, session_id: &str, dpop_key: &SigningKey) -> String {
-    let proof =
-        create_dpop_proof_with_ath(dpop_key, "POST", "/v1/auth/recovery/register", session_id);
+    let proof = create_dpop_proof_with_ath(
+        dpop_key,
+        "POST",
+        "https://broauth.test/v1/auth/recovery/register",
+        session_id,
+    );
     let (status, body) = send_bearer(
         app,
         "POST",
@@ -237,7 +245,8 @@ async fn recovery_redeem_succeeds_and_revokes_existing_sessions(pool: PgPool) ->
     let recovery_secret = register_recovery_secret(&app, &session_id, &dpop_key).await;
 
     // The pre-recovery session is genuinely active before redemption.
-    let me_proof = create_dpop_proof_with_ath(&dpop_key, "GET", "/v1/me", &session_id);
+    let me_proof =
+        create_dpop_proof_with_ath(&dpop_key, "GET", "https://broauth.test/v1/me", &session_id);
     let (status, _) = send_bearer(
         &app,
         "GET",
@@ -269,7 +278,8 @@ async fn recovery_redeem_succeeds_and_revokes_existing_sessions(pool: PgPool) ->
     // Recovery revokes every pre-existing session - the old DPoP key's
     // session no longer authenticates anything, even with a fresh proof
     // presenting the same (now-revoked) token.
-    let me_proof_again = create_dpop_proof_with_ath(&dpop_key, "GET", "/v1/me", &session_id);
+    let me_proof_again =
+        create_dpop_proof_with_ath(&dpop_key, "GET", "https://broauth.test/v1/me", &session_id);
     let (status, _) = send_bearer(
         &app,
         "GET",
@@ -280,6 +290,23 @@ async fn recovery_redeem_succeeds_and_revokes_existing_sessions(pool: PgPool) ->
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Single-use: the secret that just recovered the account is gone.
+    // Replaying it is answered exactly like any wrong or unregistered secret.
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/v1/auth/recovery/redeem",
+        Some(redeem_body(email, &recovery_secret)),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "a redeemed secret must not redeem again: {body:?}"
+    );
+    assert_eq!(body["error_code"], "recovery_invalid");
     Ok(())
 }
 
@@ -414,5 +441,103 @@ async fn recovery_redeem_indistinguishable_for_every_non_success_case(
     assert_eq!(body_a["error_code"], "recovery_invalid");
     assert_eq!(body_a["error_code"], body_b["error_code"]);
     assert_eq!(body_a["message"], body_b["message"]);
+    Ok(())
+}
+
+/// One recovery secret, two concurrent redeems: exactly one credential.
+///
+/// The interleaving is forced, not hoped for, and nothing in production
+/// code bends to make it happen. This test holds a row lock on the secret
+/// while both requests are in flight. `redeem` verifies the secret against
+/// an unlocked read, so both requests pass verification and then queue on
+/// that lock at their first write to the row. Two backends waiting on a
+/// lock is the proof that both are past the check before either can
+/// consume; only then is the lock released.
+///
+/// Without the atomic, hash-conditioned DELETE in `redeem`, both requests
+/// go on to return 201 - the time-of-check/time-of-use bug this pins.
+#[sqlx::test]
+async fn concurrent_redeems_of_one_secret_yield_exactly_one_credential(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool.clone()).await;
+    let app = router(state);
+    let email = "recovery-race@example.com";
+    let password = b"correct horse battery staple";
+
+    let user_id: uuid::Uuid = register_user(&app, email, password).await.parse().unwrap();
+    let (session_id, dpop_key) = login_user(&app, email, password).await;
+    let secret = register_recovery_secret(&app, &session_id, &dpop_key).await;
+
+    let mut row_lock = pool.begin().await?;
+    sqlx::query("SELECT 1 FROM recovery_secrets WHERE user_id = $1 FOR UPDATE")
+        .bind(user_id)
+        .execute(&mut *row_lock)
+        .await?;
+
+    let spawn_redeem = |app: Router| {
+        let body = redeem_body(email, &secret);
+        tokio::spawn(async move {
+            send(&app, "POST", "/v1/auth/recovery/redeem", Some(body), None).await
+        })
+    };
+    let first = spawn_redeem(app.clone());
+    let second = spawn_redeem(app.clone());
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity \
+             WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        if waiting >= 2 || (first.is_finished() && second.is_finished()) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "both redeems never reached the held row lock (waiting={waiting})"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    row_lock.commit().await?;
+
+    let (status_1, body_1) = first.await.unwrap();
+    let (status_2, body_2) = second.await.unwrap();
+    let created = [status_1, status_2]
+        .iter()
+        .filter(|s| **s == StatusCode::CREATED)
+        .count();
+    assert_eq!(
+        created, 1,
+        "one secret must mint exactly one credential: {status_1} {body_1:?} / {status_2} {body_2:?}"
+    );
+    let (loser_status, loser_body) = if status_1 == StatusCode::CREATED {
+        (status_2, body_2)
+    } else {
+        (status_1, body_1)
+    };
+    assert_eq!(loser_status, StatusCode::UNAUTHORIZED, "{loser_body:?}");
+    assert_eq!(loser_body["error_code"], "recovery_invalid");
+
+    let remaining: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM recovery_secrets WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(remaining, 0, "the winning redeem must consume the secret");
+
+    // Registration issued one credential and recovery exactly one more: the
+    // losing request left nothing behind.
+    let credentials: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM credentials WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        credentials, 2,
+        "the losing redeem must not persist a credential"
+    );
     Ok(())
 }

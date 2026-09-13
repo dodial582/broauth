@@ -67,7 +67,7 @@ const loginKey = DpopKey.fromSeed(b64u(randomBytes(32)));
 const { session_id: loginSession } = await postJson(
   "/v1/auth/login/finish",
   { login_id: s1.login_id, opaque_message3: lf.message3 },
-  { DPoP: loginKey.create_proof("POST", "/v1/auth/login/finish") },
+  { DPoP: loginKey.create_proof("POST", `${ISSUER}/v1/auth/login/finish`) },
 );
 
 // --- authorization_code, exactly as the SDK drives it ----------------------
@@ -85,7 +85,7 @@ const complete = await fetch(`${ISSUER}/v1/oidc/authorize/complete?${query}`, {
   redirect: "manual",
   headers: {
     Authorization: `DPoP ${loginSession}`,
-    DPoP: loginKey.create_proof_with_ath("POST", "/v1/oidc/authorize/complete", loginSession),
+    DPoP: loginKey.create_proof_with_ath("POST", `${ISSUER}/v1/oidc/authorize/complete`, loginSession),
   },
 });
 const cookie = complete.headers.get("set-cookie")?.split(";")[0];
@@ -105,7 +105,7 @@ const exchange = await fetch(`${ISSUER}/v1/oidc/token`, {
   method: "POST",
   headers: {
     "content-type": "application/x-www-form-urlencoded",
-    DPoP: tokenKey.create_proof("POST", "/v1/oidc/token"),
+    DPoP: tokenKey.create_proof("POST", `${ISSUER}/v1/oidc/token`),
   },
   body: new URLSearchParams({
     grant_type: "authorization_code",
@@ -144,7 +144,7 @@ const refreshed = await fetch(`${ISSUER}/v1/oidc/token`, {
   method: "POST",
   headers: {
     "content-type": "application/x-www-form-urlencoded",
-    DPoP: tokenKey.create_proof("POST", "/v1/oidc/token"),
+    DPoP: tokenKey.create_proof("POST", `${ISSUER}/v1/oidc/token`),
   },
   body: new URLSearchParams({
     grant_type: "refresh_token",

@@ -188,7 +188,11 @@ async fn attempt_recovery_redeem_with_claims(
         rand_core::OsRng.fill_bytes(&mut s);
         s
     });
-    let proof = broauth_token::create_dpop_proof(&dpop_key, "POST", "/v1/auth/login/finish");
+    let proof = broauth_token::create_dpop_proof(
+        &dpop_key,
+        "POST",
+        "https://broauth.test/v1/auth/login/finish",
+    );
     let request = Request::builder()
         .method("POST")
         .uri("/v1/auth/login/finish")
@@ -214,7 +218,7 @@ async fn attempt_recovery_redeem_with_claims(
     let recovery_proof = broauth_token::create_dpop_proof_with_ath(
         &dpop_key,
         "POST",
-        "/v1/auth/recovery/register",
+        "https://broauth.test/v1/auth/recovery/register",
         &session_id,
     );
     let request = Request::builder()

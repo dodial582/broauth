@@ -266,7 +266,11 @@ async fn full_oidc_flow_through_real_tls_reverse_proxy() {
         client_login_finish(&mut rng, login_state, password, &login_msg2).unwrap();
 
     let login_dpop_key = random_key();
-    let login_proof = build_proof(&login_dpop_key, "POST", "/v1/auth/login/finish");
+    let login_proof = build_proof(
+        &login_dpop_key,
+        "POST",
+        &format!("{BASE}/v1/auth/login/finish"),
+    );
     let login_finish = client
         .post(format!("{BASE}/v1/auth/login/finish"))
         .header("DPoP", login_proof)
@@ -290,7 +294,7 @@ async fn full_oidc_flow_through_real_tls_reverse_proxy() {
     let complete_proof = build_proof_with_ath(
         &login_dpop_key,
         "POST",
-        "/v1/oidc/authorize/complete",
+        &format!("{BASE}/v1/oidc/authorize/complete"),
         &session_id,
     );
     let complete = no_redirect
@@ -373,7 +377,7 @@ async fn full_oidc_flow_through_real_tls_reverse_proxy() {
     // docs/DESIGN_DELTA.md item 34 - the token-request key need not match
     // the login-step key).
     let token_dpop_key = random_key();
-    let token_proof = build_proof(&token_dpop_key, "POST", "/v1/oidc/token");
+    let token_proof = build_proof(&token_dpop_key, "POST", &format!("{BASE}/v1/oidc/token"));
     let form_body = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("grant_type", "authorization_code")
         .append_pair("code", &code)
@@ -459,8 +463,12 @@ async fn full_oidc_flow_through_real_tls_reverse_proxy() {
     // Step 8: GET /userinfo with the access token's DPoP binding (same key
     // used at /token, since that request created the session jkt is bound
     // to).
-    let userinfo_proof =
-        build_proof_with_ath(&token_dpop_key, "GET", "/v1/oidc/userinfo", &access_token);
+    let userinfo_proof = build_proof_with_ath(
+        &token_dpop_key,
+        "GET",
+        &format!("{BASE}/v1/oidc/userinfo"),
+        &access_token,
+    );
     let userinfo: serde_json::Value = client
         .get(format!("{BASE}/v1/oidc/userinfo"))
         .header("DPoP", userinfo_proof)
@@ -559,7 +567,7 @@ async fn repro_login_page_omits_authorization_header_on_complete() {
         client_login_finish(&mut rng, login_state, password, &login_msg2).unwrap();
 
     let dpop_key = random_key();
-    let login_proof = build_proof(&dpop_key, "POST", "/v1/auth/login/finish");
+    let login_proof = build_proof(&dpop_key, "POST", &format!("{BASE}/v1/auth/login/finish"));
     let login_finish: serde_json::Value = client
         .post(format!("{BASE}/v1/auth/login/finish"))
         .header("DPoP", login_proof)
@@ -573,7 +581,11 @@ async fn repro_login_page_omits_authorization_header_on_complete() {
     let session_id = login_finish["session_id"].as_str().unwrap();
 
     // Exactly what index.html sends: DPoP header, NO Authorization header.
-    let complete_proof = build_proof(&dpop_key, "POST", "/v1/oidc/authorize/complete");
+    let complete_proof = build_proof(
+        &dpop_key,
+        "POST",
+        &format!("{BASE}/v1/oidc/authorize/complete"),
+    );
     let complete = client
         .post(format!(
             "{BASE}/v1/oidc/authorize/complete?response_type=code&client_id=x&redirect_uri=http%3A%2F%2Flocalhost%3A9999%2Fx&scope=openid&code_challenge=x&code_challenge_method=S256"

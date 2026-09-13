@@ -81,6 +81,15 @@
 
   await init();
 
+  // RFC 9449 `htu`: the absolute URL a request is sent to, without query or
+  // fragment. The server accepts exactly its configured issuer URL followed
+  // by the request path - a bare path is rejected, because it names no host
+  // - so a proof must carry the origin this page was served from.
+  function htuFor(path) {
+    const url = new URL(path, window.location.href);
+    return url.origin + url.pathname;
+  }
+
   // Every admin call goes through here, so there is exactly one place where
   // the two required headers are attached and none where they can be omitted.
   async function adminFetch(path, options = {}) {
@@ -92,7 +101,7 @@
       headers: {
         ...(options.headers ?? {}),
         // A fresh proof per request: proofs are single-use server-side.
-        "DPoP": key.create_proof(method, path),
+        "DPoP": key.create_proof(method, htuFor(path)),
         "X-Admin-Credential": credential,
       },
     });

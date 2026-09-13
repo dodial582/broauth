@@ -18,9 +18,12 @@
   "scripts": {
     "vendor": "cp ../../crates/broauth-web/static/pkg/broauth_web.js ../../crates/broauth-web/static/pkg/broauth_web_bg.wasm ../../crates/broauth-web/static/pkg/broauth_web.d.ts vendor/",
     "build": "npm run vendor && tsc -p tsconfig.json",
-    "test": "node --test test/"
+    "test": "node --test \"test/*.test.mjs\""
   },
   "license": "MIT OR Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  },
   "devDependencies": {
     "@types/node": "^26.4.1",
     "typescript": "^5"

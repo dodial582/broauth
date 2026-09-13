@@ -64,6 +64,15 @@
     document.getElementById("auth-form").style.display = "block";
   }
 
+  // RFC 9449 `htu`: the absolute URL a request is sent to, without query or
+  // fragment. The server accepts exactly its configured issuer URL followed
+  // by the request path - a bare path is rejected, because it names no host
+  // - so a proof must carry the origin this page was served from.
+  function htuFor(path) {
+    const url = new URL(path, window.location.href);
+    return url.origin + url.pathname;
+  }
+
   async function postJson(path, body, extraHeaders) {
     const res = await fetch(path, {
       method: "POST",
@@ -120,7 +129,7 @@
       `login_finish (includes Argon2 envelope open): ${(t2 - t1).toFixed(1)}ms`;
 
     const dpopKey = new DpopKey();
-    const finishProof = dpopKey.create_proof("POST", "/v1/auth/login/finish");
+    const finishProof = dpopKey.create_proof("POST", htuFor("/v1/auth/login/finish"));
     const finishBody = { login_id: startResp.login_id, opaque_message3: finish.message3 };
     // Only present when the caller already knows a code is needed (the
     // TOTP-form retry path below) - omitted entirely on a plain first
@@ -146,7 +155,7 @@
     const sessionId = loginFinishResp.session_id;
     const completeProof = dpopKey.create_proof_with_ath(
       "POST",
-      "/v1/oidc/authorize/complete",
+      htuFor("/v1/oidc/authorize/complete"),
       sessionId,
     );
     const completeResp = await fetch("/v1/oidc/authorize/complete?" + params.toString(), {

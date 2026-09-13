@@ -7,6 +7,7 @@
 //! already-minted credential to use), unlike the two files it names.
 use std::env;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -31,13 +32,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|_| "private key seed must be exactly 32 bytes")?;
     let admin_key = SigningKey::from_bytes(&seed);
 
-    // htu is the request PATH only, matching AdminSession's own
-    // `parts.uri.path()` check (crates/broauth-server/src/admin.rs) - not
-    // the full URL.
-    let path = format!("/v1/admin/users/{user_id}/disable");
-    let proof = broauth_token::create_dpop_proof(&admin_key, "POST", &path);
+    let http_client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()?;
 
-    let http_client = reqwest::Client::new();
+    // `htu` must be the server's public issuer URL followed by the path -
+    // exactly what `dpop::verify_fresh_dpop_proof` compares against - not
+    // the internal address this container connects to (`SERVER_BASE_URL`,
+    // typically `http://broauth-server:8080`). `ISSUER_URL` when set;
+    // otherwise the issuer the server itself advertises, which is the one
+    // value guaranteed to match.
+    let issuer = match env::var("ISSUER_URL") {
+        Ok(issuer) => issuer,
+        Err(_) => http_client
+            .get(format!("{server_base}/.well-known/openid-configuration"))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<serde_json::Value>()
+            .await?["issuer"]
+            .as_str()
+            .ok_or("the discovery document has no issuer")?
+            .to_string(),
+    };
+    let path = format!("/v1/admin/users/{user_id}/disable");
+    let htu = format!("{}{path}", issuer.trim_end_matches('/'));
+    let proof = broauth_token::create_dpop_proof(&admin_key, "POST", &htu);
+
     let resp = http_client
         .post(format!("{server_base}{path}"))
         .header("DPoP", proof)

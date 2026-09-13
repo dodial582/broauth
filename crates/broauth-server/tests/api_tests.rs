@@ -201,7 +201,11 @@ async fn login_user(app: &Router, email: &str, password: &[u8]) -> (String, Sign
         client_login_finish(&mut rng, client_state, password, &msg2).unwrap();
 
     let dpop_key = random_signing_key();
-    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/auth/login/finish");
+    let proof = create_dpop_proof(
+        &dpop_key,
+        "POST",
+        "https://broauth.test/v1/auth/login/finish",
+    );
     let (status, body) = send(
         app,
         "POST",
@@ -258,7 +262,11 @@ async fn finish_with_message3(app: &Router, email: &str, message3: &[u8]) -> (St
     let login_id = body["login_id"].as_str().unwrap().to_string();
 
     let dpop_key = random_signing_key();
-    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/auth/login/finish");
+    let proof = create_dpop_proof(
+        &dpop_key,
+        "POST",
+        "https://broauth.test/v1/auth/login/finish",
+    );
     send(
         app,
         "POST",
@@ -279,7 +287,8 @@ async fn full_register_login_me_revoke_flow_succeeds(pool: PgPool) -> sqlx::Resu
     let user_id = register_user(&app, email, password).await;
     let (session_id, dpop_key) = login_user(&app, email, password).await;
 
-    let me_proof = create_dpop_proof_with_ath(&dpop_key, "GET", "/v1/me", &session_id);
+    let me_proof =
+        create_dpop_proof_with_ath(&dpop_key, "GET", "https://broauth.test/v1/me", &session_id);
     let (status, body) = send_bearer(
         &app,
         "GET",
@@ -293,8 +302,12 @@ async fn full_register_login_me_revoke_flow_succeeds(pool: PgPool) -> sqlx::Resu
     assert_eq!(body["user_id"], user_id);
     assert_eq!(body["email"], email);
 
-    let revoke_proof =
-        create_dpop_proof_with_ath(&dpop_key, "POST", "/v1/token/revoke", &session_id);
+    let revoke_proof = create_dpop_proof_with_ath(
+        &dpop_key,
+        "POST",
+        "https://broauth.test/v1/token/revoke",
+        &session_id,
+    );
     let (status, _) = send_bearer(
         &app,
         "POST",
@@ -309,7 +322,8 @@ async fn full_register_login_me_revoke_flow_succeeds(pool: PgPool) -> sqlx::Resu
     // The just-revoked session can no longer authenticate anything, even
     // with a syntactically fresh, correctly-signed DPoP proof presenting
     // the same (now-revoked) token.
-    let me_proof_again = create_dpop_proof_with_ath(&dpop_key, "GET", "/v1/me", &session_id);
+    let me_proof_again =
+        create_dpop_proof_with_ath(&dpop_key, "GET", "https://broauth.test/v1/me", &session_id);
     let (status, _) = send_bearer(
         &app,
         "GET",
@@ -566,7 +580,8 @@ async fn dpop_proof_cannot_be_replayed(pool: PgPool) -> sqlx::Result<()> {
     register_user(&app, email, password).await;
     let (session_id, dpop_key) = login_user(&app, email, password).await;
 
-    let proof = create_dpop_proof_with_ath(&dpop_key, "GET", "/v1/me", &session_id);
+    let proof =
+        create_dpop_proof_with_ath(&dpop_key, "GET", "https://broauth.test/v1/me", &session_id);
     let (status_first, _) =
         send_bearer(&app, "GET", "/v1/me", None, Some(&proof), Some(&session_id)).await;
     let (status_replayed, _) =
@@ -581,12 +596,11 @@ async fn dpop_proof_cannot_be_replayed(pool: PgPool) -> sqlx::Result<()> {
 /// Real finding (`docs/PROTOCOL_CONFORMANCE.md`), Phase 11's fix. `htu`
 /// used to accept *any* scheme+authority as long as the value ended with
 /// the right path - a proof crafted for a completely different host still
-/// verified. This proves the actual security property now holds (a
-/// wrong-host `htu` is rejected) while confirming the fix didn't break
-/// real clients, which send a bare path (`test_dpop_bare_path_htu_still_accepted`
-/// - implicitly covered by every other test in this file already using
-/// bare paths, e.g. `dpop_proof_cannot_be_replayed` above) or this
-/// deployment's own configured issuer authority.
+/// verified. This proves the security property holds: a wrong-host `htu`
+/// is rejected, and so are the two shapes that slip past a looser
+/// comparison - a bare path, which names no host at all, and a host that
+/// merely begins with the issuer's. Only this deployment's configured
+/// issuer URL followed by the request path is accepted.
 #[sqlx::test]
 async fn dpop_htu_rejects_a_different_host_but_accepts_the_configured_issuer_authority(
     pool: PgPool,
@@ -617,6 +631,46 @@ async fn dpop_htu_rejects_a_different_host_but_accepts_the_configured_issuer_aut
         wrong_host_status,
         StatusCode::UNAUTHORIZED,
         "a DPoP proof crafted for a different host must be rejected, not accepted just because the path matches"
+    );
+
+    // A bare path names no host, so it cannot say which server the proof was
+    // minted for - the same host confusion in another shape.
+    let bare_path_proof = create_dpop_proof_with_ath(&dpop_key, "GET", "/v1/me", &session_id);
+    let (bare_path_status, _) = send_bearer(
+        &app,
+        "GET",
+        "/v1/me",
+        None,
+        Some(&bare_path_proof),
+        Some(&session_id),
+    )
+    .await;
+    assert_eq!(
+        bare_path_status,
+        StatusCode::UNAUTHORIZED,
+        "a bare-path htu must be rejected: it binds the proof to no host"
+    );
+
+    // A host that starts with the issuer's string is a different host.
+    let lookalike_proof = create_dpop_proof_with_ath(
+        &dpop_key,
+        "GET",
+        "https://broauth.test.evil.example/v1/me",
+        &session_id,
+    );
+    let (lookalike_status, _) = send_bearer(
+        &app,
+        "GET",
+        "/v1/me",
+        None,
+        Some(&lookalike_proof),
+        Some(&session_id),
+    )
+    .await;
+    assert_eq!(
+        lookalike_status,
+        StatusCode::UNAUTHORIZED,
+        "a host that merely begins with the issuer's must be rejected"
     );
 
     let correct_host_proof =
@@ -730,7 +784,12 @@ async fn delete_me_disables_account_revokes_session_and_blocks_future_login(
     register_user(&app, email, password).await;
     let (session_id, dpop_key) = login_user(&app, email, password).await;
 
-    let delete_proof = create_dpop_proof_with_ath(&dpop_key, "DELETE", "/v1/me", &session_id);
+    let delete_proof = create_dpop_proof_with_ath(
+        &dpop_key,
+        "DELETE",
+        "https://broauth.test/v1/me",
+        &session_id,
+    );
     let (status, _) = send_bearer(
         &app,
         "DELETE",
@@ -742,7 +801,8 @@ async fn delete_me_disables_account_revokes_session_and_blocks_future_login(
     .await;
     assert_eq!(status, StatusCode::ACCEPTED);
 
-    let me_proof = create_dpop_proof_with_ath(&dpop_key, "GET", "/v1/me", &session_id);
+    let me_proof =
+        create_dpop_proof_with_ath(&dpop_key, "GET", "https://broauth.test/v1/me", &session_id);
     let (status, _) = send_bearer(
         &app,
         "GET",
@@ -784,7 +844,11 @@ async fn login_finish_only(app: &Router, email: &str, password: &[u8]) -> (Statu
     let (msg3, _, _) = client_login_finish(&mut rng, client_state, password, &msg2).unwrap();
 
     let dpop_key = random_signing_key();
-    let proof = create_dpop_proof(&dpop_key, "POST", "/v1/auth/login/finish");
+    let proof = create_dpop_proof(
+        &dpop_key,
+        "POST",
+        "https://broauth.test/v1/auth/login/finish",
+    );
     send(
         app,
         "POST",

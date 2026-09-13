@@ -98,6 +98,12 @@ pub struct RedeemRecoveryResponse {
 /// resorting to the recovery path (a lost device, a suspected compromise)
 /// makes "force every existing session to re-authenticate" the safer
 /// default, not an optional extra.
+///
+/// The secret is single-use. A successful redeem deletes it in the same
+/// transaction that persists the new credential, so it can never be
+/// replayed - not by a racing duplicate request, and not by anyone who
+/// learns it afterwards. The user registers a fresh one (`register`) once
+/// signed back in.
 pub async fn redeem(
     State(state): State<AppState>,
     Json(req): Json<RedeemRecoveryRequest>,
@@ -161,25 +167,46 @@ pub async fn redeem(
     let credential = issue_credential(&state.issuer, &state.http_client, device_pk, claims).await?;
     let claims_json = serde_json::to_value(&credential.claims)?;
 
-    // Atomicity fix (docs/DESIGN_DELTA_DRAFT_B3.md): the four writes below
-    // - new device key, new credential row, revoking every existing
-    // session, and the audit-log revocation event - used to run as four
-    // independent, separately-committed statements. A failure between any
-    // two of them (a dropped connection, a statement timeout, a
-    // constraint violation) left real partial state behind: an orphaned
-    // `device_keys` row with no matching credential, or a credential
-    // issued and persisted but never returned to the caller because a
-    // later write in the sequence failed. None of that partial state ever
-    // touched `recovery_secrets` (nothing here ever "consumes" the
-    // secret - `RecoverySecretRepository` has no such concept, by
-    // design), so a failed attempt was always harmlessly retryable, but
-    // the orphaned rows were still a real correctness gap. Wrapping all
-    // four in one transaction - the same `pool.begin()` / `&mut *tx` /
-    // `tx.commit()` shape `OAuthClientRepository::create` already
-    // established for its own multi-row atomicity requirement - makes
-    // this genuinely all-or-nothing: any failure below leaves the
-    // database exactly as it was before this call started.
+    // Atomicity fix (docs/DESIGN_DELTA_DRAFT_B3.md): every write below -
+    // consuming the secret, the new device key, the new credential row,
+    // revoking existing sessions and refresh tokens, clearing TOTP, and the
+    // audit-log revocation event - commits or rolls back as one. They used
+    // to be separately-committed statements, and a failure between two of
+    // them (a dropped connection, a statement timeout, a constraint
+    // violation) left real partial state behind: an orphaned `device_keys`
+    // row with no matching credential, or a credential persisted but never
+    // returned. Any failure below now leaves the database exactly as it
+    // was, the secret included, so a failed attempt is harmlessly retryable.
     let mut tx = state.pool.begin().await?;
+
+    // Single-use, and atomic with the writes it authorizes. The secret was
+    // verified above against a row read without a lock, so two concurrent
+    // redeems carrying the same correct secret can both reach this point -
+    // a time-of-check/time-of-use gap that let one secret mint two
+    // credentials. Consuming it here closes the gap:
+    //
+    // - It is this transaction's first write, so Postgres row-locks the
+    //   secret for whichever request arrives first. A racing duplicate
+    //   blocks on that lock until the first commits, then deletes nothing.
+    // - The DELETE is conditioned on the exact hash verified above, so a
+    //   secret rotated in between by `register` does not match either.
+    //
+    // No row back means this attempt lost: it is answered exactly like a
+    // wrong secret, and the early return drops `tx`, rolling it back. The
+    // FROST ceremony above ran deliberately outside this transaction, so no
+    // pooled connection or row lock is held across signer network I/O.
+    let consumed = sqlx::query_scalar!(
+        r#"DELETE FROM recovery_secrets
+           WHERE user_id = $1 AND secret_hash = $2
+           RETURNING id"#,
+        user.id,
+        secret_row.secret_hash.as_str(),
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    if consumed.is_none() {
+        return Err(ServerError::RecoveryInvalid);
+    }
 
     let device_key_id = sqlx::query!(
         r#"INSERT INTO device_keys (user_id, device_pk) VALUES ($1, $2) RETURNING id"#,

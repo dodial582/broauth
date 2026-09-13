@@ -211,7 +211,7 @@ async fn admin_endpoints_reject_a_user_role_credential(pool: PgPool) -> sqlx::Re
             .unwrap();
     let header = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&credential).unwrap());
 
-    let proof = create_dpop_proof(&device_key, "GET", "/v1/admin/users");
+    let proof = create_dpop_proof(&device_key, "GET", "https://broauth.test/v1/admin/users");
     let (status, _) = send(
         &app,
         "GET",
@@ -233,7 +233,7 @@ async fn admin_credential_without_matching_dpop_key_is_rejected(pool: PgPool) ->
 
     // A different key than the one the credential's `jkt` claim names.
     let attacker_key = random_signing_key();
-    let proof = create_dpop_proof(&attacker_key, "GET", "/v1/admin/users");
+    let proof = create_dpop_proof(&attacker_key, "GET", "https://broauth.test/v1/admin/users");
     let (status, _) = send(
         &app,
         "GET",
@@ -256,7 +256,7 @@ async fn admin_can_list_users_disable_account_and_view_audit_log(pool: PgPool) -
     let alice_id = register_user(&app, "alice-admin-test@example.com", b"password1").await;
     let _bob_id = register_user(&app, "bob-admin-test@example.com", b"password2").await;
 
-    let list_proof = create_dpop_proof(&admin_key, "GET", "/v1/admin/users");
+    let list_proof = create_dpop_proof(&admin_key, "GET", "https://broauth.test/v1/admin/users");
     let (status, body) = send(
         &app,
         "GET",
@@ -276,7 +276,11 @@ async fn admin_can_list_users_disable_account_and_view_audit_log(pool: PgPool) -
     );
 
     let disable_path = format!("/v1/admin/users/{alice_id}/disable");
-    let disable_proof = create_dpop_proof(&admin_key, "POST", &disable_path);
+    let disable_proof = create_dpop_proof(
+        &admin_key,
+        "POST",
+        &format!("https://broauth.test{disable_path}"),
+    );
     let (status, body) = send(
         &app,
         "POST",
@@ -288,7 +292,8 @@ async fn admin_can_list_users_disable_account_and_view_audit_log(pool: PgPool) -
     .await;
     assert_eq!(status, StatusCode::ACCEPTED, "admin disable user: {body:?}");
 
-    let audit_proof = create_dpop_proof(&admin_key, "GET", "/v1/admin/audit-log");
+    let audit_proof =
+        create_dpop_proof(&admin_key, "GET", "https://broauth.test/v1/admin/audit-log");
     let (status, body) = send(
         &app,
         "GET",
@@ -327,7 +332,7 @@ async fn revoked_admin_credential_is_rejected_immediately_not_at_expiry(
     // The credential is genuinely valid before revocation - proves the
     // rejection below is really caused by revocation, not some unrelated
     // misconfiguration.
-    let list_proof = create_dpop_proof(&victim_key, "GET", "/v1/admin/users");
+    let list_proof = create_dpop_proof(&victim_key, "GET", "https://broauth.test/v1/admin/users");
     let (status, body) = send(
         &app,
         "GET",
@@ -340,7 +345,11 @@ async fn revoked_admin_credential_is_rejected_immediately_not_at_expiry(
     assert_eq!(status, StatusCode::OK, "before revocation: {body:?}");
 
     let revoke_path = format!("/v1/admin/credentials/{victim_admin_id}/revoke");
-    let revoke_proof = create_dpop_proof(&revoker_key, "POST", &revoke_path);
+    let revoke_proof = create_dpop_proof(
+        &revoker_key,
+        "POST",
+        &format!("https://broauth.test{revoke_path}"),
+    );
     let (status, body) = send(
         &app,
         "POST",
@@ -354,7 +363,8 @@ async fn revoked_admin_credential_is_rejected_immediately_not_at_expiry(
 
     // Immediately rejected - the credential's own `expires_at` is still
     // 30 days out; nothing about its signature, role, or jkt changed.
-    let list_proof_again = create_dpop_proof(&victim_key, "GET", "/v1/admin/users");
+    let list_proof_again =
+        create_dpop_proof(&victim_key, "GET", "https://broauth.test/v1/admin/users");
     let (status, body) = send(
         &app,
         "GET",

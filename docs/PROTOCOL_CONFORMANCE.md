@@ -9,6 +9,16 @@ documentation convention. Current status:
   `docs/DESIGN_DELTA.md` #112 — a bare path is still accepted (no
   regression) and a full URL is checked against this deployment's own
   configured `issuer_url`, not accepted for an arbitrary host.
+  **Correction, 2026-09-13:** the bare-path allowance is removed. A bare
+  path names no host, so a proof minted for a different server exposing the
+  same path verified here too - the host confusion the check exists to stop.
+  `htu` must now equal the configured `issuer_url` (trailing `/` ignored)
+  followed by the request path, exactly (`crates/broauth-server/src/dpop.rs`,
+  `strip_prefix`, no allocation). The login page, admin console, SDK,
+  `admin-disable-user`, drills and every test now send absolute URLs.
+  Remaining deliberate strictness: no RFC 3986 normalization is applied, so a
+  client that changes the scheme/host case or adds a default port is
+  rejected - a false negative, never a false accept.
 - **`alg` identifier currency (§ "RFC 9864" below)**: fixed
   `docs/DESIGN_DELTA.md` #112 — both `"EdDSA"` and `"Ed25519"` accepted.
 - **`ath`/`Authorization` binding (§7, the two FAIL rows below)**: fixed

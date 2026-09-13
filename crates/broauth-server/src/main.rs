@@ -151,13 +151,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing::info!("revocation feed enabled at GET /v1/oidc/revocations");
     }
 
+    // Every signer request is bounded - see `credential::SIGNER_REQUEST_TIMEOUT`.
+    let http_client = broauth_server::credential::signer_http_client()?;
+
     let state = AppState {
         pool,
         policy,
         issuer: Arc::new(issuer),
         issuer_url,
         revocation_feed_token,
-        http_client: reqwest::Client::new(),
+        http_client,
         at_rest_identity: Arc::new(at_rest_identity),
         dpop_validity_seconds,
         dpop_prune_interval_seconds,

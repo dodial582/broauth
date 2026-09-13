@@ -14,7 +14,11 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 
-use crate::repository::{JtiReplayRepository, RevocationEventRepository};
+use crate::rate_limit::RATE_LIMIT_COUNTER_RETENTION_SECONDS;
+use crate::repository::flow_correlation::FLOW_CORRELATION_TTL_SECONDS;
+use crate::repository::{
+    FlowCorrelationRepository, JtiReplayRepository, RateLimitRepository, RevocationEventRepository,
+};
 
 /// Spawns a detached `tokio` task that sweeps `dpop_jti_replay` every
 /// `interval_seconds`, deleting rows older than `retention_seconds`, for
@@ -77,6 +81,44 @@ pub fn spawn_revocation_event_prune_task(
                 Ok(0) => tracing::debug!("revocation_events prune: 0 rows deleted"),
                 Ok(deleted) => tracing::info!("revocation_events prune: {deleted} rows deleted"),
                 Err(e) => tracing::error!("revocation_events prune failed: {e}"),
+            }
+        }
+    })
+}
+
+/// Sweeps the rows that unauthenticated traffic creates and nothing else ever
+/// removed: expired OPAQUE start/finish correlation rows, and rate-limit
+/// counters for long-finished windows. Without it, anyone could grow
+/// `login_flow_correlation` and `registration_flow_correlation` by calling
+/// `start` and never finishing, and ordinary traffic grew `rate_limit_counters`
+/// by one row per client, per route, per minute, forever.
+///
+/// Both sweeps are indexed range deletes (`migrations/0025`), and each is safe
+/// against live use: `take_*` already refuse flows past the same TTL, and
+/// counter retention outlives every window.
+pub fn spawn_ephemeral_state_prune_task(
+    pool: PgPool,
+    interval_seconds: u64,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(interval_seconds));
+        loop {
+            ticker.tick().await;
+            match FlowCorrelationRepository::new(&pool)
+                .prune_older_than(FLOW_CORRELATION_TTL_SECONDS)
+                .await
+            {
+                Ok(0) => tracing::debug!("flow_correlation prune: 0 rows deleted"),
+                Ok(deleted) => tracing::info!("flow_correlation prune: {deleted} rows deleted"),
+                Err(e) => tracing::error!("flow_correlation prune failed: {e}"),
+            }
+            match RateLimitRepository::new(&pool)
+                .prune_windows_older_than(RATE_LIMIT_COUNTER_RETENTION_SECONDS)
+                .await
+            {
+                Ok(0) => tracing::debug!("rate_limit_counters prune: 0 rows deleted"),
+                Ok(deleted) => tracing::info!("rate_limit_counters prune: {deleted} rows deleted"),
+                Err(e) => tracing::error!("rate_limit_counters prune failed: {e}"),
             }
         }
     })

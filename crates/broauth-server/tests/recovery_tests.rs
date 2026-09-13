@@ -541,3 +541,82 @@ async fn concurrent_redeems_of_one_secret_yield_exactly_one_credential(
     );
     Ok(())
 }
+
+/// A wrong guess that races the lock must be answered `recovery_locked`, never
+/// a 500.
+///
+/// `redeem` reads the secret without a lock, checks `locked_until`, and only
+/// then records the failed attempt with a conditional
+/// `UPDATE ... WHERE locked_until IS NULL OR locked_until <= now()`. If another
+/// request locks the row in between, that UPDATE matches nothing.
+///
+/// Forced, not hoped for: this test writes the lock in a transaction it holds
+/// open. The wrong guess reads the last committed row - still unlocked -
+/// passes the lock check, and queues on the row at its UPDATE. Only once
+/// Postgres shows it waiting does the test commit the lock, so the UPDATE
+/// re-evaluates against a locked row.
+#[sqlx::test]
+async fn a_wrong_guess_that_races_a_lock_is_answered_locked_not_500(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    const EMAIL: &str = "lock-race@example.com";
+    let (state, _secrets) = test_state(pool.clone()).await;
+    let app = router(state);
+    let password = b"correct horse battery staple";
+
+    let user_id: uuid::Uuid = register_user(&app, EMAIL, password).await.parse().unwrap();
+    let (session_id, dpop_key) = login_user(&app, EMAIL, password).await;
+    register_recovery_secret(&app, &session_id, &dpop_key).await;
+
+    let mut concurrent_lock = pool.begin().await?;
+    sqlx::query(
+        "UPDATE recovery_secrets \
+         SET failed_attempts = 5, locked_until = now() + interval '15 minutes' \
+         WHERE user_id = $1",
+    )
+    .bind(user_id)
+    .execute(&mut *concurrent_lock)
+    .await?;
+
+    let guess = {
+        let app = app.clone();
+        tokio::spawn(async move {
+            send(
+                &app,
+                "POST",
+                "/v1/auth/recovery/redeem",
+                Some(redeem_body(EMAIL, "definitely-the-wrong-secret")),
+                None,
+            )
+            .await
+        })
+    };
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity \
+             WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        if waiting >= 1 || guess.is_finished() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the wrong guess never queued on the locked row"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    concurrent_lock.commit().await?;
+
+    let (status, body) = guess.await.unwrap();
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a wrong guess that lost the race to a lock must be answered as locked: {body:?}"
+    );
+    assert_eq!(body["error_code"], "recovery_locked");
+    Ok(())
+}

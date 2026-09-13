@@ -1,5 +1,5 @@
 use std::env;
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -191,20 +191,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.dpop_prune_interval_seconds,
         revocation_retention_seconds,
     );
+    broauth_server::prune::spawn_ephemeral_state_prune_task(
+        state.pool.clone(),
+        state.dpop_prune_interval_seconds,
+    );
 
     let app = router(state);
     let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
     println!("broauth-server listening on {bind_addr}");
-    // `with_connect_info` is what makes `ConnectInfo<SocketAddr>` extractable
-    // in `rate_limit`'s middleware at all - without it the real peer address
-    // is never in a request's extensions and that extractor rejects every
-    // request with a 500 (`docs/DESIGN_DELTA.md`'s rate-limiting entry).
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown_signal())
-    .await?;
+    // Attaches `ConnectInfo<SocketAddr>` (the rate limiter needs the real peer
+    // address) and drains in-flight requests on shutdown - see `serve::run`.
+    broauth_server::serve::run(listener, app, shutdown_signal()).await?;
 
     Ok(())
 }
@@ -217,8 +214,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// forced `SIGKILL` (confirmed live: `docker stop -t 15` took the full 15s,
 /// exit code 137). Standard axum shutdown-signal pattern: race SIGTERM
 /// (the real signal a container orchestrator sends) against Ctrl+C/SIGINT
-/// (a local `cargo run`), whichever comes first triggers `axum::serve`'s
-/// own graceful drain of in-flight requests before it returns.
+/// (a local `cargo run`), whichever comes first triggers `serve::run`'s
+/// graceful drain of in-flight requests before it returns.
 // Infallible-in-practice idiom this codebase already uses elsewhere
 // (`metrics.rs`'s own doc comment names the same pattern): installing a
 // signal handler can only fail from a genuine OS-level resource

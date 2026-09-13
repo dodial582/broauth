@@ -193,6 +193,14 @@ pub const EXPENSIVE_RATE_WINDOW_SECONDS: i64 = 60;
 
 pub const CLIENT_RATE_WINDOW_SECONDS: i64 = 60;
 
+/// How long a rate-limit counter row is kept after its window started, before
+/// `prune::spawn_ephemeral_state_prune_task` deletes it. It must outlive every
+/// window above, or a counter still in use could be swept mid-window and a
+/// client's budget silently reset (`retention_outlives_every_window` pins
+/// this). Ten minutes is ten times the longest window, and short enough that
+/// the table tracks recent traffic rather than all traffic ever.
+pub const RATE_LIMIT_COUNTER_RETENTION_SECONDS: i64 = 600;
+
 /// **Deployment-scale parameters**: the service-protection layer's two
 /// resource-class buckets (docs/RATE_LIMITING_DECISIONS.md §2/§3) and the
 /// RL-001 per-`client_id` ceiling (§3).
@@ -718,6 +726,24 @@ mod tests {
         let a = SocketAddr::new(ip(203, 0, 113, 5), 51000);
         let b = SocketAddr::new(ip(203, 0, 113, 5), 51999);
         assert_eq!(a.ip(), b.ip());
+    }
+
+    #[test]
+    fn retention_outlives_every_window() {
+        for window in [
+            super::LOGIN_RATE_WINDOW_SECONDS,
+            super::ADMIN_RATE_WINDOW_SECONDS,
+            super::DEFAULT_RATE_WINDOW_SECONDS,
+            super::MACHINE_RATE_WINDOW_SECONDS,
+            super::EXPENSIVE_RATE_WINDOW_SECONDS,
+            super::CLIENT_RATE_WINDOW_SECONDS,
+        ] {
+            assert!(
+                super::RATE_LIMIT_COUNTER_RETENTION_SECONDS > window,
+                "counter retention must exceed the {window}s window, or a live window \
+                 could be pruned and a client's budget reset"
+            );
+        }
     }
 
     #[test]

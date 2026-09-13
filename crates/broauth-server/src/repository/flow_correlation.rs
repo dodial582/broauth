@@ -12,6 +12,20 @@ use crate::error::ServerError;
 /// correlation id is usable exactly once) are unchanged from the original
 /// in-process design, just now atomic across instances via a real
 /// `DELETE ... RETURNING` instead of a single process's mutex.
+/// How long an OPAQUE `start`/`finish` pair may take, in seconds.
+///
+/// Both `start` endpoints are unauthenticated and each leaves a correlation
+/// row that only its `finish` removed. Without a limit, an abandoned flow
+/// stayed finishable forever - an hour-old `login_id` still produced a
+/// session - and every abandoned flow stayed in the table forever, so anyone
+/// could grow it without bound.
+///
+/// Five minutes is generous. A flow is one client-side OPAQUE computation
+/// between two requests, and a retry (a wrong TOTP code, a typo) starts over
+/// from `start` in both the login page and the SDK. `take_*` refuse expired
+/// rows exactly like unknown ones, and `prune_older_than` removes them.
+pub const FLOW_CORRELATION_TTL_SECONDS: i64 = 300;
+
 pub struct FlowCorrelationRepository<'a> {
     pool: &'a PgPool,
 }
@@ -33,8 +47,11 @@ impl<'a> FlowCorrelationRepository<'a> {
 
     pub async fn take_registration(&self, id: Uuid) -> Result<Option<String>, sqlx::Error> {
         let row = sqlx::query!(
-            r#"DELETE FROM registration_flow_correlation WHERE id = $1 RETURNING email"#,
+            r#"DELETE FROM registration_flow_correlation
+               WHERE id = $1 AND created_at >= now() - (interval '1 second' * $2::float8)
+               RETURNING email"#,
             id,
+            FLOW_CORRELATION_TTL_SECONDS as f64,
         )
         .fetch_optional(self.pool)
         .await?;
@@ -74,9 +91,11 @@ impl<'a> FlowCorrelationRepository<'a> {
         id: Uuid,
     ) -> Result<Option<(Option<Uuid>, ServerLoginState)>, ServerError> {
         let row = sqlx::query!(
-            r#"DELETE FROM login_flow_correlation WHERE id = $1
+            r#"DELETE FROM login_flow_correlation
+               WHERE id = $1 AND created_at >= now() - (interval '1 second' * $2::float8)
                RETURNING user_id, server_login_state"#,
             id,
+            FLOW_CORRELATION_TTL_SECONDS as f64,
         )
         .fetch_optional(self.pool)
         .await?;
@@ -89,5 +108,30 @@ impl<'a> FlowCorrelationRepository<'a> {
             ))
         })?;
         Ok(Some((row.user_id, state)))
+    }
+
+    /// Deletes correlation rows older than `ttl_seconds` from both tables and
+    /// returns how many went. `take_*` already refuse such rows; this is what
+    /// stops abandoned flows accumulating. The cutoff is the exact complement
+    /// of the one `take_*` accept, so no row is ever both finishable and
+    /// prunable.
+    pub async fn prune_older_than(&self, ttl_seconds: i64) -> Result<u64, sqlx::Error> {
+        let registrations = sqlx::query!(
+            r#"DELETE FROM registration_flow_correlation
+               WHERE created_at < now() - (interval '1 second' * $1::float8)"#,
+            ttl_seconds as f64,
+        )
+        .execute(self.pool)
+        .await?
+        .rows_affected();
+        let logins = sqlx::query!(
+            r#"DELETE FROM login_flow_correlation
+               WHERE created_at < now() - (interval '1 second' * $1::float8)"#,
+            ttl_seconds as f64,
+        )
+        .execute(self.pool)
+        .await?
+        .rows_affected();
+        Ok(registrations + logins)
     }
 }

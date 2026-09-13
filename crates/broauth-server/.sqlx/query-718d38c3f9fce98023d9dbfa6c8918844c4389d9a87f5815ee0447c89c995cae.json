@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "DELETE FROM login_flow_correlation WHERE id = $1\n               RETURNING user_id, server_login_state",
+  "query": "DELETE FROM login_flow_correlation\n               WHERE id = $1 AND created_at >= now() - (interval '1 second' * $2::float8)\n               RETURNING user_id, server_login_state",
   "describe": {
     "columns": [
       {
@@ -28,7 +28,8 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid"
+        "Uuid",
+        "Float8"
       ]
     },
     "nullable": [
@@ -36,5 +37,5 @@
       false
     ]
   },
-  "hash": "b4854bf6a7981e17c65696e116bf686f65dc1ecc36cea57c21b57c358f608295"
+  "hash": "718d38c3f9fce98023d9dbfa6c8918844c4389d9a87f5815ee0447c89c995cae"
 }

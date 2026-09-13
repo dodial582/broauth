@@ -15,6 +15,7 @@ pub mod repository;
 pub mod request_context;
 pub mod routes;
 pub mod rsa_signing;
+pub mod serve;
 pub mod state;
 pub mod totp;
 mod util;

@@ -8,6 +8,12 @@ repository.workspace = true
 [dependencies]
 broauth-policy-host = { path = "../broauth-policy-host" }
 axum = "0.8.9"
+# `serve::run`'s accept loop: hyper's HTTP/1 connection builder with a real
+# timer, so header-read and idle limits take effect (axum::serve gives none).
+hyper = { version = "1.11.1", features = ["server", "http1"] }
+hyper-util = { version = "0.1.20", features = ["tokio", "server-graceful", "http1"] }
+http-body = "1"
+tower = { version = "0.5.2", features = ["util"] }
 axum-extra = { version = "0.12.6", features = ["cookie"] }
 base64 = "0.23.1"
 chrono = { version = "0.4.45", features = ["serde"] }

@@ -85,10 +85,15 @@ impl<'a> RecoverySecretRepository<'a> {
     /// row has nothing new to record; the caller (`routes::recovery::redeem`)
     /// checks the row's current lock state up front and never reaches
     /// this call for a currently-locked row.
+    /// Records one wrong guess and returns the updated row - or `None` when
+    /// the conditional UPDATE matched nothing. That happens under concurrency:
+    /// between the caller's unlocked read and this write, another request
+    /// locked the row, or a successful redeem consumed it. It used to be
+    /// `fetch_one`, which turned that race into `RowNotFound` and a 500.
     pub async fn record_failed_attempt(
         &self,
         user_id: Uuid,
-    ) -> Result<RecoverySecretRow, sqlx::Error> {
+    ) -> Result<Option<RecoverySecretRow>, sqlx::Error> {
         let candidate_locked_until =
             Utc::now() + chrono::Duration::seconds(LOCKOUT_DURATION_SECONDS);
         sqlx::query_as!(
@@ -106,7 +111,7 @@ impl<'a> RecoverySecretRepository<'a> {
             MAX_RECOVERY_ATTEMPTS,
             candidate_locked_until,
         )
-        .fetch_one(self.pool)
+        .fetch_optional(self.pool)
         .await
     }
 

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM rate_limit_counters\n               WHERE window_start < now() - (interval '1 second' * $1::float8)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c408a38e511a655f8fdf5396dbab6acdebb0b64b92fb8064cd747cf4aa609acb"
+}

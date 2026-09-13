@@ -142,7 +142,23 @@ pub async fn redeem(
         {
             return Err(ServerError::RecoveryLocked);
         }
-        let updated = recovery.record_failed_attempt(user.id).await?;
+        let Some(updated) = recovery.record_failed_attempt(user.id).await? else {
+            // The conditional UPDATE matched nothing: between this request's
+            // unlocked read and its write, a concurrent request locked the row
+            // or consumed the secret. This guess is already known to be wrong,
+            // so the only question is which failure to report - re-read and
+            // answer truthfully instead of surfacing the race as a 500.
+            let locked = recovery
+                .find_by_user_id(user.id)
+                .await?
+                .and_then(|row| row.locked_until)
+                .is_some_and(|until| until > chrono::Utc::now());
+            return Err(if locked {
+                ServerError::RecoveryLocked
+            } else {
+                ServerError::RecoveryInvalid
+            });
+        };
         if let Some(locked_until) = updated.locked_until
             && locked_until > chrono::Utc::now()
         {

@@ -43,4 +43,25 @@ impl<'a> RateLimitRepository<'a> {
         .await?;
         Ok(row.count)
     }
+
+    /// Deletes counters whose window started more than `retention_seconds`
+    /// ago and returns how many went. `increment_and_get` only ever touches
+    /// the current window, so a finished window's row is never read again -
+    /// but nothing removed them, and every client on every rate-limited route
+    /// adds one per window, legitimate traffic included. `retention_seconds`
+    /// must exceed the longest window in use, or a live window could be cut
+    /// short (see `rate_limit::RATE_LIMIT_COUNTER_RETENTION_SECONDS`).
+    pub async fn prune_windows_older_than(
+        &self,
+        retention_seconds: i64,
+    ) -> Result<u64, sqlx::Error> {
+        let result = sqlx::query!(
+            r#"DELETE FROM rate_limit_counters
+               WHERE window_start < now() - (interval '1 second' * $1::float8)"#,
+            retention_seconds as f64,
+        )
+        .execute(self.pool)
+        .await?;
+        Ok(result.rows_affected())
+    }
 }

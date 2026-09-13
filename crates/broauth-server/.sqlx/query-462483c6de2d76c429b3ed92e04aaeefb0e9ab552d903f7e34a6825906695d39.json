@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "DELETE FROM registration_flow_correlation WHERE id = $1 RETURNING email",
+  "query": "DELETE FROM registration_flow_correlation\n               WHERE id = $1 AND created_at >= now() - (interval '1 second' * $2::float8)\n               RETURNING email",
   "describe": {
     "columns": [
       {
@@ -17,12 +17,13 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid"
+        "Uuid",
+        "Float8"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "7c5071a5d2962b03669142d1cd76080521744a218cd663bebb535a1282577df6"
+  "hash": "462483c6de2d76c429b3ed92e04aaeefb0e9ab552d903f7e34a6825906695d39"
 }

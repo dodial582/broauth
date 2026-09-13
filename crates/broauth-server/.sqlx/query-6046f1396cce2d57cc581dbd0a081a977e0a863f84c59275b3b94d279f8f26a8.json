@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM login_flow_correlation\n               WHERE created_at < now() - (interval '1 second' * $1::float8)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6046f1396cce2d57cc581dbd0a081a977e0a863f84c59275b3b94d279f8f26a8"
+}

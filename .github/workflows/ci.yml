@@ -163,6 +163,10 @@ jobs:
     # actually run in CI either. This job builds and runs the real compose
     # stack and drives both live-server test files against it.
     runs-on: ubuntu-latest
+    # A cold build of every image is the slow part (the first real run spent
+    # 29+ minutes in it). The bound turns a stack that never becomes healthy
+    # into a failure, not a job left running until GitHub's 6-hour limit.
+    timeout-minutes: 90
     env:
       # No debug info and no incremental caches: they are most of target/'s size
       # and nothing in CI reads them. Debug assertions stay on, so the tests
@@ -184,7 +188,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: docker compose up --wait --build
-        run: docker compose up --wait --build
+        run: docker compose up --wait --wait-timeout 600 --build
       - name: DPoP negative matrix against the live container
         run: cargo test -p broauth-server --test dpop_negative_matrix_live_docker -- --ignored --nocapture
       - name: full OIDC authorize -> token -> userinfo flow against the live container

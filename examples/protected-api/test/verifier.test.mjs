@@ -14,7 +14,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createVerifier, DpopError } from "../dpop-verifier.mjs";
-import { startStubIssuer, makeKey, mintProof, sleep, b64u } from "./stub-issuer.mjs";
+import { startStubIssuer, makeKey, mintProof, sleep, b64u, STUB_AUDIENCE } from "./stub-issuer.mjs";
 
 const URL_ = "http://rs.example/notes";
 const TOKEN = "11111111-1111-4111-8111-111111111111";
@@ -29,6 +29,7 @@ async function fixture(t, cacheOpts = null, verifierOpts = {}) {
   const key = await makeKey();
   stub.addToken(TOKEN, key);
   const verify = createVerifier({
+    audience: STUB_AUDIENCE,
     issuer: stub.issuer,
     ...(cacheOpts ? { cache: { feedToken: "t", ...cacheOpts } } : {}),
     ...verifierOpts,
@@ -58,7 +59,8 @@ test("rejects a proof signed by a key the token is NOT bound to", async (t) => {
   const bound = await makeKey();
   const attacker = await makeKey();
   stub.addToken(TOKEN, bound); // token is bound to `bound`
-  const verify = createVerifier({ issuer: stub.issuer });
+  const verify = createVerifier({
+    audience: STUB_AUDIENCE, issuer: stub.issuer });
   await assert.rejects(
     verify({
       method: "GET",
@@ -229,7 +231,8 @@ test("feed staleness is measured from the last SUCCESS, not the last failure", a
 test("an unreachable issuer raises DpopError 503, not a generic error", async (t) => {
   const key = await makeKey();
   // Port 1 is reserved and never listening.
-  const verify = createVerifier({ issuer: "http://127.0.0.1:1" });
+  const verify = createVerifier({
+    audience: STUB_AUDIENCE, issuer: "http://127.0.0.1:1" });
   await assert.rejects(
     verify({
       method: "GET",
@@ -257,6 +260,7 @@ test("a cold verifier seeks to the feed head instead of draining history", async
   const key = await makeKey();
   stub.addToken(TOKEN, key);
   createVerifier({
+    audience: STUB_AUDIENCE,
     issuer: stub.issuer,
     cache: { feedToken: "t", pollIntervalMs: 50 },
   });
@@ -277,6 +281,7 @@ test("introspection is capped by the token bucket when the feed is stale", async
   t.after(() => stub.close());
   const key = await makeKey();
   const verify = createVerifier({
+    audience: STUB_AUDIENCE,
     issuer: stub.issuer,
     cache: {
       feedToken: "t",
@@ -399,3 +404,37 @@ test("the example server answers 503 with Retry-After and no auth challenge", as
     child.kill("SIGKILL");
   }
 });
+
+// ---------------------------------------------------------------------------
+// Audience restriction (RFC 8707). A token minted for one resource server must
+// be refused by another, even though the issuer reports it active and bound to
+// the right key.
+// ---------------------------------------------------------------------------
+test("rejects a token whose audience is a different resource server", async (t) => {
+  const stub = await startStubIssuer();
+  t.after(() => stub.close());
+  const key = await makeKey();
+  stub.addToken(TOKEN, key);
+  stub.state.tokens.get(TOKEN).aud = "https://another-api.example";
+  const verify = createVerifier({
+    audience: STUB_AUDIENCE, issuer: stub.issuer, audience: STUB_AUDIENCE });
+  await assert.rejects(
+    verify({
+      method: "GET",
+      url: URL_,
+      authorization: `DPoP ${TOKEN}`,
+      dpop: await mintProof(key, { htu: URL_, token: TOKEN }),
+    }),
+    (e) => e instanceof DpopError && e.status === 401,
+    "a token for another audience must be refused with 401",
+  );
+});
+
+test("a verifier cannot be created without naming its own audience", () => {
+  assert.throws(
+    () => createVerifier({ issuer: "http://127.0.0.1:1" }),
+    /audience/,
+    "an unconfigured audience would silently accept tokens meant for any resource server",
+  );
+});
+

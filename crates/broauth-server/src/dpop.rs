@@ -5,7 +5,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::error::ServerError;
-use crate::repository::{JtiReplayRepository, SessionRepository};
+use crate::repository::{JtiReplayRepository, SessionRepository, SessionRow};
 use crate::state::AppState;
 
 /// Method/URL/freshness/replay checks shared by every call site that needs a
@@ -124,6 +124,57 @@ pub struct AuthenticatedSession {
     pub session_id: Uuid,
 }
 
+/// Every DPoP-authenticated request's shared checks: a fresh proof, the
+/// `Authorization: DPoP <access_token>` it is bound to, the session that token
+/// names, key possession, and `ath`. Returns the session so each extractor can
+/// apply its own audience rule.
+async fn authenticate_dpop_session(
+    parts: &Parts,
+    state: &AppState,
+) -> Result<SessionRow, ServerError> {
+    let dpop_header = parts
+        .headers
+        .get("DPoP")
+        .and_then(|v| v.to_str().ok())
+        .ok_or(ServerError::DpopInvalid)?;
+
+    let verified = verify_fresh_dpop_proof(
+        dpop_header,
+        parts.method.as_str(),
+        parts.uri.path(),
+        &state.issuer_url,
+        state.dpop_validity_seconds,
+        &state.pool,
+    )
+    .await?;
+
+    let access_token = parts
+        .headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("DPoP "))
+        .ok_or(ServerError::DpopInvalid)?;
+    let session_id: Uuid = access_token.parse().map_err(|_| ServerError::DpopInvalid)?;
+
+    let session = SessionRepository::new(&state.pool)
+        .find_active_by_id(session_id)
+        .await?
+        .ok_or(ServerError::DpopInvalid)?;
+
+    if session.dpop_jkt != verified.jkt {
+        return Err(ServerError::DpopInvalid);
+    }
+    let expected_ath = broauth_token::access_token_hash(access_token);
+    if verified.ath.as_deref() != Some(expected_ath.as_str()) {
+        return Err(ServerError::DpopInvalid);
+    }
+    Ok(session)
+}
+
+/// **Audience (RFC 8707).** A session with an audience was issued for one
+/// external resource server. It is refused here - by every first-party
+/// endpoint - exactly like an invalid token: a token minted for someone else's
+/// API must not act as a BroAuth session.
 impl FromRequestParts<AppState> for AuthenticatedSession {
     type Rejection = ServerError;
 
@@ -131,47 +182,36 @@ impl FromRequestParts<AppState> for AuthenticatedSession {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let dpop_header = parts
-            .headers
-            .get("DPoP")
-            .and_then(|v| v.to_str().ok())
-            .ok_or(ServerError::DpopInvalid)?;
-
-        let verified = verify_fresh_dpop_proof(
-            dpop_header,
-            parts.method.as_str(),
-            parts.uri.path(),
-            &state.issuer_url,
-            state.dpop_validity_seconds,
-            &state.pool,
-        )
-        .await?;
-
-        let access_token = parts
-            .headers
-            .get(axum::http::header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("DPoP "))
-            .ok_or(ServerError::DpopInvalid)?;
-        let session_id: Uuid = access_token.parse().map_err(|_| ServerError::DpopInvalid)?;
-
-        let sessions = SessionRepository::new(&state.pool);
-        let session = sessions
-            .find_active_by_id(session_id)
-            .await?
-            .ok_or(ServerError::DpopInvalid)?;
-
-        if session.dpop_jkt != verified.jkt {
+        let session = authenticate_dpop_session(parts, state).await?;
+        if session.audience.is_some() {
             return Err(ServerError::DpopInvalid);
         }
-        let expected_ath = broauth_token::access_token_hash(access_token);
-        if verified.ath.as_deref() != Some(expected_ath.as_str()) {
-            return Err(ServerError::DpopInvalid);
-        }
-
         Ok(AuthenticatedSession {
             user_id: session.user_id,
             session_id: session.id,
+        })
+    }
+}
+
+/// The OIDC userinfo endpoint's caller: any access token the token endpoint
+/// issued, whatever its audience. OIDC Core §5.3 has the client call userinfo
+/// with the access token it received, and a client that asked for a token for
+/// its own API uses that same token there. Every other check is identical to
+/// [`AuthenticatedSession`]; only the audience rule differs.
+pub struct OidcAccessToken {
+    pub user_id: Uuid,
+}
+
+impl FromRequestParts<AppState> for OidcAccessToken {
+    type Rejection = ServerError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let session = authenticate_dpop_session(parts, state).await?;
+        Ok(OidcAccessToken {
+            user_id: session.user_id,
         })
     }
 }

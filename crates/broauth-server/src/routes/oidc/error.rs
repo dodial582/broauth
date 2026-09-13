@@ -42,6 +42,12 @@ pub enum OidcError {
     #[error("invalid_client_metadata")]
     InvalidClientMetadata,
 
+    /// RFC 8707 §2's error code: a `resource` that is not an absolute URI
+    /// without a fragment, or a token request naming a resource other than
+    /// the one already authorized.
+    #[error("invalid_target")]
+    InvalidTarget,
+
     /// RL-001 (docs/RATE_LIMITING_DECISIONS.md §3): a per-`client_id`
     /// budget, independent of `default_tier`'s per-IP/service-protection
     /// checks - a malicious or compromised registered client must not be
@@ -115,6 +121,12 @@ impl OidcError {
                 StatusCode::BAD_REQUEST,
                 "invalid_client_metadata",
                 "unsupported token_endpoint_auth_method, grant_types, or response_types value"
+                    .to_string(),
+            ),
+            OidcError::InvalidTarget => (
+                StatusCode::BAD_REQUEST,
+                "invalid_target",
+                "resource must be an absolute URI without a fragment, and a token request cannot change the authorized resource"
                     .to_string(),
             ),
             OidcError::RateLimited => (

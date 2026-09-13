@@ -8,6 +8,9 @@ pub struct RefreshTokenRow {
     pub client_id: String,
     pub dpop_jkt: String,
     pub scope: String,
+    /// RFC 8707 resource the original authorization named, carried so a
+    /// refresh can neither drop nor change the audience. `None` = first-party.
+    pub resource: Option<String>,
     pub expires_at: DateTime<Utc>,
     pub revoked_at: Option<DateTime<Utc>>,
 }
@@ -27,15 +30,17 @@ impl<'a> RefreshTokenRepository<'a> {
         client_id: &str,
         dpop_jkt: &str,
         scope: &str,
+        resource: Option<&str>,
         expires_at: DateTime<Utc>,
     ) -> Result<Uuid, sqlx::Error> {
         let row = sqlx::query!(
-            r#"INSERT INTO refresh_tokens (user_id, client_id, dpop_jkt, scope, expires_at)
-               VALUES ($1, $2, $3, $4, $5) RETURNING id"#,
+            r#"INSERT INTO refresh_tokens (user_id, client_id, dpop_jkt, scope, resource, expires_at)
+               VALUES ($1, $2, $3, $4, $5, $6) RETURNING id"#,
             user_id,
             client_id,
             dpop_jkt,
             scope,
+            resource,
             expires_at,
         )
         .fetch_one(self.pool)
@@ -52,7 +57,7 @@ impl<'a> RefreshTokenRepository<'a> {
     ) -> Result<Option<RefreshTokenRow>, sqlx::Error> {
         sqlx::query_as!(
             RefreshTokenRow,
-            r#"SELECT id, user_id, client_id, dpop_jkt, scope, expires_at, revoked_at
+            r#"SELECT id, user_id, client_id, dpop_jkt, scope, resource, expires_at, revoked_at
                FROM refresh_tokens
                WHERE id = $1 AND revoked_at IS NULL AND expires_at > now()"#,
             id,

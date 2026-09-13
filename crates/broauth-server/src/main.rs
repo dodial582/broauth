@@ -30,28 +30,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let database_url = env::var("DATABASE_URL").map_err(|_| "DATABASE_URL must be set")?;
     let secrets_dir = env::var("SECRETS_DIR").unwrap_or_else(|_| "secrets".to_string());
     let bind_addr = env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".to_string());
-    // Real finding (`docs/OPERATIONS_VERIFICATION.md`), Phase 11's fix:
-    // `DATABASE_URL` is the only env var that previously failed startup
-    // when missing - `ISSUER_URL` silently fell back to the dev default,
-    // so an operator who forgot to set it for a real deployment got no
-    // error at all, just a coordinator quietly advertising
-    // `http://localhost:8080` as its own issuer identity. Not upgraded to
-    // a hard failure (a genuine local/dev run using the real default is
-    // legitimate and shouldn't be blocked) - a loud, impossible-to-miss
-    // warning at the one place every operator already looks first
-    // (startup output) instead.
-    let issuer_url = match env::var("ISSUER_URL") {
-        Ok(v) => v,
-        Err(_) => {
-            tracing::warn!(
-                "ISSUER_URL not set - defaulting to http://localhost:8080. \
-                 If this is a real deployment, set ISSUER_URL explicitly \
-                 (docs/DEPLOYMENT.md) or every issued id_token/discovery \
-                 document will advertise the wrong issuer identity."
-            );
-            "http://localhost:8080".to_string()
-        }
-    };
+    // Required and validated (`config::resolve_issuer_url`). It used to fall
+    // back to `http://localhost:8080` with only a warning, so a deployment that
+    // forgot it advertised a wrong issuer identity to every client and failed
+    // every DPoP proof built for its real URL. Now it refuses to start.
+    let issuer_url = config::resolve_issuer_url(env::var("ISSUER_URL").ok().as_deref())?;
     // Default matches the value `dpop.rs` hardcoded before this became
     // config-driven (docs/DESIGN_DELTA.md's pruning entry) - unchanged
     // real-world behavior unless an operator opts into a different window.

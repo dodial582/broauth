@@ -128,6 +128,7 @@ carry — the request being served, a replay store, or the issuer's opinion.
 | B4 | `jti` has not been seen before. | §4.3 (11), replay |
 | B5 | `ath` equals `base64url(SHA-256(access token))`. | §4.3 (12) |
 | B6 | The token introspects as `active` and its `cnf.jkt` equals the proof's `jkt`. | §4.3 (12), §6.2 |
+| B7 | The token's introspected `aud` equals the verifier's own configured audience; a verifier cannot be constructed without one. Added 2026-09-13 with audience restriction (`docs/DESIGN_DELTA.md` #153). | RFC 8707 §2, RFC 9700 §2.3 |
 
 ### Why `broauth-token` is exempt from Layer B, and what that costs
 

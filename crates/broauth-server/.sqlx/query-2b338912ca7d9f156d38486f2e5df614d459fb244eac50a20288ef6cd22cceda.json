@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, user_id, client_id, dpop_jkt, scope, expires_at, revoked_at\n               FROM refresh_tokens\n               WHERE id = $1 AND revoked_at IS NULL AND expires_at > now()",
+  "query": "SELECT id, user_id, client_id, dpop_jkt, scope, resource, expires_at, revoked_at\n               FROM refresh_tokens\n               WHERE id = $1 AND revoked_at IS NULL AND expires_at > now()",
   "describe": {
     "columns": [
       {
@@ -60,6 +60,17 @@
       },
       {
         "ordinal": 5,
+        "name": "resource",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "refresh_tokens",
+            "name": "resource"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
         "name": "expires_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -70,7 +81,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "revoked_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -92,9 +103,10 @@
       false,
       false,
       false,
+      true,
       false,
       true
     ]
   },
-  "hash": "cd433d122da82b6141eab2a80f8a7ca14dbdd120662c9550b8f75c6e8154da62"
+  "hash": "2b338912ca7d9f156d38486f2e5df614d459fb244eac50a20288ef6cd22cceda"
 }

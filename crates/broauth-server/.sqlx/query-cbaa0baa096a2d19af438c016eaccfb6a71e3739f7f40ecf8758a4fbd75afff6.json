@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO refresh_tokens (user_id, client_id, dpop_jkt, scope, expires_at)\n               VALUES ($1, $2, $3, $4, $5) RETURNING id",
+  "query": "INSERT INTO refresh_tokens (user_id, client_id, dpop_jkt, scope, resource, expires_at)\n               VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
   "describe": {
     "columns": [
       {
@@ -21,6 +21,7 @@
         "Text",
         "Text",
         "Text",
+        "Text",
         "Timestamptz"
       ]
     },
@@ -28,5 +29,5 @@
       false
     ]
   },
-  "hash": "a2861d5acffe36d53a0e12b172c1446a545ab08ec31fd486885e0a52142db57a"
+  "hash": "cbaa0baa096a2d19af438c016eaccfb6a71e3739f7f40ecf8758a4fbd75afff6"
 }

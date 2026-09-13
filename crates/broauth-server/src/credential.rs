@@ -234,6 +234,54 @@ async fn frost_sign_ceremony(
     http_client: &reqwest::Client,
     message: &[u8],
 ) -> Result<Vec<u8>, ServerError> {
+    // Round-2 failover. A signer that committed in round 1 and then cannot be
+    // reached (or errors) in round 2 used to abort the whole ceremony even
+    // when a spare signer could have completed it. Now it is excluded and a
+    // brand-new ceremony runs over the remaining signers.
+    //
+    // A NEW ceremony, never a patched one: the failed attempt's signing
+    // package commits to the failed signer's nonce, so it cannot be finished
+    // without that signer, and re-using any participant's round-1 nonce in a
+    // different package would leak its key share. Each attempt draws a fresh
+    // `ceremony_id`, so every signer draws fresh nonces; a share released for
+    // an abandoned package reveals nothing, since its nonce is never used again.
+    //
+    // Terminates: every retry excludes one more signer, and once fewer than
+    // `min_signers` remain the round-1 quorum check returns an error.
+    // Only transport and HTTP-status failures are retried. A malformed reply
+    // or an invalid share is a Byzantine signer, not an unavailable one, and
+    // still fails the ceremony outright.
+    let mut excluded: Vec<Identifier> = Vec::new();
+    loop {
+        match frost_sign_attempt(issuer, http_client, message, &excluded).await? {
+            SignAttempt::Signed(signature) => return Ok(signature),
+            SignAttempt::Round2Unavailable { identifier, error } => {
+                tracing::warn!(
+                    event = "signer_round2_failover",
+                    reason = %error,
+                    excluded_so_far = excluded.len() + 1,
+                    "signer failed round 2; restarting the ceremony without it"
+                );
+                excluded.push(identifier);
+            }
+        }
+    }
+}
+
+enum SignAttempt {
+    Signed(Vec<u8>),
+    Round2Unavailable {
+        identifier: Identifier,
+        error: String,
+    },
+}
+
+async fn frost_sign_attempt(
+    issuer: &IssuerConfig,
+    http_client: &reqwest::Client,
+    message: &[u8],
+    excluded: &[Identifier],
+) -> Result<SignAttempt, ServerError> {
     let ceremony_id = Uuid::new_v4();
 
     // Real failover, not a fixed prefix (docs/DESIGN_DELTA.md's entry on
@@ -247,14 +295,17 @@ async fn frost_sign_ceremony(
     // (Byzantine, not unreachable) and is deliberately never skipped here
     // - it stays a participant and is caught by `aggregate()`'s own
     // signature verification below, exactly as `docs/AUDIT_NOTES.md`'s
-    // Byzantine-signer tests already rely on. Still open, honestly: a
-    // signer that answers round1 but goes down before round2 is not
-    // retried - see this function's closing paragraph.
+    // Byzantine-signer tests already rely on. A signer that answers round1
+    // but fails round2 is handled by `frost_sign_ceremony`'s retry.
     let mut commitments_map: BTreeMap<Identifier, SigningCommitments> = BTreeMap::new();
     let mut participants: Vec<&crate::frost_config::SignerPeer> =
         Vec::with_capacity(issuer.min_signers as usize);
     let mut unreachable_count = 0usize;
-    for signer in &issuer.signers {
+    for signer in issuer
+        .signers
+        .iter()
+        .filter(|s| !excluded.contains(&s.identifier))
+    {
         if participants.len() == issuer.min_signers as usize {
             break;
         }
@@ -283,9 +334,11 @@ async fn frost_sign_ceremony(
     }
     if participants.len() < issuer.min_signers as usize {
         return Err(ServerError::Internal(format!(
-            "only {} of {} required signers reachable for round1 ({unreachable_count} unreachable)",
+            "only {} of {} required signers reachable for round1 \
+             ({unreachable_count} unreachable, {} excluded after failing round2)",
             participants.len(),
-            issuer.min_signers
+            issuer.min_signers,
+            excluded.len()
         )));
     }
 
@@ -296,7 +349,7 @@ async fn frost_sign_ceremony(
 
     let mut signature_shares: BTreeMap<Identifier, SignatureShare> = BTreeMap::new();
     for signer in &participants {
-        let reply: SignRound2Reply = http_client
+        let delivered = http_client
             .post(format!("{}/sign/round2", signer.base_url))
             .bearer_auth(&signer.bearer_token)
             .json(&SignRound2Body {
@@ -305,9 +358,17 @@ async fn frost_sign_ceremony(
             })
             .send()
             .await
-            .map_err(|e| ServerError::Internal(format!("signer round2 request failed: {e}")))?
-            .error_for_status()
-            .map_err(|e| ServerError::Internal(format!("signer round2 rejected: {e}")))?
+            .and_then(reqwest::Response::error_for_status);
+        let response = match delivered {
+            Ok(response) => response,
+            Err(e) => {
+                return Ok(SignAttempt::Round2Unavailable {
+                    identifier: signer.identifier,
+                    error: e.to_string(),
+                });
+            }
+        };
+        let reply: SignRound2Reply = response
             .json()
             .await
             .map_err(|e| ServerError::Internal(format!("signer round2 malformed response: {e}")))?;
@@ -321,9 +382,11 @@ async fn frost_sign_ceremony(
         &signature_shares,
         &issuer.frost_public_key_package,
     )?;
-    signature
-        .serialize()
-        .map_err(|e| broauth_frost::FrostError::from(e).into())
+    Ok(SignAttempt::Signed(
+        signature
+            .serialize()
+            .map_err(broauth_frost::FrostError::from)?,
+    ))
 }
 
 /// Infallible in practice: `credential.expires_at` was produced moments

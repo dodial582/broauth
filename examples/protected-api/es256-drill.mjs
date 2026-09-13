@@ -89,7 +89,9 @@ const nonce = client.randomNonce();
 const q =
   `response_type=code&client_id=${encodeURIComponent(reg.client_id)}` +
   `&redirect_uri=${encodeURIComponent(redirectUri)}&scope=openid&state=${state}` +
-  `&nonce=${nonce}&code_challenge=${challenge}&code_challenge_method=S256`;
+  `&nonce=${nonce}&code_challenge=${challenge}&code_challenge_method=S256` +
+  // RFC 8707: a token for THIS API. The resource server refuses any other aud.
+  `&resource=${encodeURIComponent(API)}`;
 
 const complete = await fetch(`${ISSUER}/v1/oidc/authorize/complete?${q}`, {
   method: "POST",

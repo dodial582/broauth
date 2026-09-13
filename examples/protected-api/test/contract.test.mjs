@@ -11,7 +11,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createVerifier } from "../dpop-verifier.mjs";
-import { startStubIssuer } from "./stub-issuer.mjs";
+import { startStubIssuer, STUB_AUDIENCE } from "./stub-issuer.mjs";
 
 const corpus = JSON.parse(
   readFileSync(new URL("../../../tests/fixtures/dpop-contract.json", import.meta.url), "utf8"),
@@ -42,6 +42,9 @@ test("every corpus case matches this implementation", async (t) => {
       active: c.stub?.active ?? true,
       sub: "corpus-subject",
       jkt,
+      // Undefined unless the case says otherwise: the stub then reports the
+      // verifier's own audience, so only B7 puts `aud` on trial.
+      aud: c.stub?.aud,
       exp: Math.floor(Date.now() / 1000) + 3600,
     });
 
@@ -49,6 +52,7 @@ test("every corpus case matches this implementation", async (t) => {
     // and the B4 case needs a store that has seen exactly its own proof.
     const verify = createVerifier({
       issuer: stub.issuer,
+      audience: STUB_AUDIENCE,
       maxAgeSeconds: c.max_age_seconds,
     });
     const req = {

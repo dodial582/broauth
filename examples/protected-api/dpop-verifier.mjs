@@ -5,7 +5,10 @@
 // into your own service, not imported from here.
 //
 //   import { createVerifier } from "./dpop-verifier.mjs";
-//   const verify = createVerifier({ issuer: "http://localhost:8080" });
+//   const verify = createVerifier({
+//     issuer: "https://id.example.com",
+//     audience: "https://api.example.com",   // THIS server's identifier (RFC 8707)
+//   });
 //   const { sub, jkt } = await verify({
 //     method: req.method,
 //     url: "http://localhost:4000" + req.url,   // the URL THIS server was reached at
@@ -37,6 +40,11 @@
 //      `active`, and its `cnf.jkt` must equal the RFC 7638 thumbprint of the
 //      key that signed the proof. Without this step the proof only shows the
 //      caller holds *a* key, not *the* key the token was issued to.
+//  10. The token's introspected `aud` equals `audience`, this server's own
+//      identifier (RFC 8707 / RFC 9700 §2.3). Clients request a token for one
+//      resource server with `resource=` at /authorize; a token minted for any
+//      other resource server, or a first-party token (whose aud is the issuer),
+//      is refused here. `audience` is required, so this check cannot be left off.
 //
 // ---------------------------------------------------------------------------
 // WHAT THIS DOES NOT CHECK - your job, not this module's
@@ -44,10 +52,6 @@
 //   * Scopes, roles, or any authorization beyond "this is a live token held
 //     by its rightful owner". `sub` is returned; deciding what `sub` may do
 //     is your application's business.
-//   * Audience restriction. BroAuth's access token is not audience-scoped,
-//     so a token minted for one resource server is accepted by another that
-//     trusts the same issuer. If you run several, treat them as one trust
-//     domain or add your own audience layer.
 //   * TLS. Run this behind HTTPS; DPoP does not protect against a passive
 //     observer who can read the Authorization header.
 //
@@ -91,6 +95,11 @@ export class DpopError extends Error {
 
 export function createVerifier({
   issuer,
+  // REQUIRED. This resource server's own identifier - the exact `resource`
+  // string clients request tokens for (RFC 8707), usually its base URL. A token
+  // whose introspected `aud` differs is refused: without this, a token minted
+  // for any other resource server that trusts the same issuer is accepted here.
+  audience,
   maxAgeSeconds = 60,
   seenJti = new Map(),
   fetchImpl = fetch,
@@ -123,6 +132,12 @@ export function createVerifier({
   cache = null,
 } = {}) {
   if (!issuer) throw new Error("createVerifier requires an issuer");
+  if (typeof audience !== "string" || audience.length === 0) {
+    throw new TypeError(
+      "createVerifier requires an audience: this resource server's own identifier. " +
+        "Without it, tokens issued for any other resource server would be accepted.",
+    );
+  }
 
   // Bounded so a long-running process cannot be grown without limit by an
   // attacker who simply keeps sending fresh proofs.
@@ -539,7 +554,13 @@ export function createVerifier({
           res = await fetchImpl(`${issuer}/v1/oidc/introspect`, {
             method: "POST",
             headers: { "content-type": "application/x-www-form-urlencoded" },
-            body: new URLSearchParams({ token: accessToken, token_type_hint: "access_token" }),
+            // `resource` lets the issuer refuse another audience's token itself;
+            // `aud` is still checked below, so this never depends on the issuer.
+            body: new URLSearchParams({
+              token: accessToken,
+              token_type_hint: "access_token",
+              resource: audience,
+            }),
           });
         } catch (e) {
           // A refused connection is an ISSUER OUTAGE, not a broken request
@@ -571,6 +592,9 @@ export function createVerifier({
       throw e;
     }
     if (!info.active) throw new DpopError("access token is not active");
+    if (info.aud !== audience) {
+      throw new DpopError("access token was issued for a different audience");
+    }
 
     const jkt = jktNow;
     if (info.cnf?.jkt !== jkt) {

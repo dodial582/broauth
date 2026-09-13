@@ -745,3 +745,78 @@ async fn signing_ceremony_fails_over_a_hung_signer_within_the_request_timeout(
         .expect("the failed-over credential must verify against the real DKG group key");
     Ok(())
 }
+
+/// Forwards `/sign/round1` to a real signer, so it is chosen as a round-1
+/// participant with a genuine commitment, then answers `/sign/round2` with a
+/// 503 - a signer that dies between the rounds.
+async fn spawn_round2_failing_proxy(real_base_url: String) -> String {
+    use axum::extract::State;
+    use axum::routing::post;
+
+    async fn round1(
+        State(real): State<Arc<String>>,
+        axum::Json(body): axum::Json<serde_json::Value>,
+    ) -> Result<axum::Json<serde_json::Value>, StatusCode> {
+        let response = reqwest::Client::new()
+            .post(format!("{real}/sign/round1"))
+            .bearer_auth("test-signer-bearer-token")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|_| StatusCode::BAD_GATEWAY)?;
+        let body: serde_json::Value = response.json().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
+        Ok(axum::Json(body))
+    }
+    async fn round2_fails() -> StatusCode {
+        StatusCode::SERVICE_UNAVAILABLE
+    }
+
+    let app = Router::new()
+        .route("/sign/round1", post(round1))
+        .route("/sign/round2", post(round2_fails))
+        .with_state(Arc::new(real_base_url));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    format!("http://{addr}")
+}
+
+/// **Test E** - a signer answers round 1 and then fails round 2, while a spare
+/// signer is available.
+///
+/// Round 1 asks signers in list order and stops at `min_signers`, so with 3
+/// signers and a threshold of 2, signers 1 and 2 participate and signer 3 is
+/// the spare. A round-2 failure used to abort the whole request even though a
+/// full quorum of healthy signers existed - one signer dying mid-ceremony took
+/// down every request in flight. The fix runs a fresh ceremony without the
+/// failed signer: new ceremony id, new round-1 nonces from every participant,
+/// so no nonce is ever used for two signing packages and nothing from the
+/// abandoned attempt is combined with the new one.
+#[sqlx::test]
+async fn signing_ceremony_retries_with_a_spare_signer_when_a_participant_fails_round2(
+    _pool: PgPool,
+) -> sqlx::Result<()> {
+    let (mut issuer, http_client, _signers) =
+        common::spawn_issuer_with(common::MAX_SIGNERS, common::MIN_SIGNERS).await;
+    assert_eq!(issuer.signers.len(), 3);
+    assert_eq!(issuer.min_signers, 2);
+
+    let flaky = spawn_round2_failing_proxy(issuer.signers[1].base_url.clone()).await;
+    issuer.signers[1].base_url = flaky;
+
+    let mut claims = BTreeMap::new();
+    claims.insert("role".to_string(), json!("user"));
+    let device_pk = random_signing_key().verifying_key().to_bytes();
+
+    let credential = issue_credential(&issuer, &http_client, device_pk, claims)
+        .await
+        .expect(
+            "a participant failing round 2 must not fail the request while the spare signer \
+             can still complete a quorum",
+        );
+    verify_credential(&issuer, &credential)
+        .expect("the retried ceremony's credential must verify against the real DKG group key");
+    Ok(())
+}

@@ -65,6 +65,16 @@ start_rs() { # start_rs <port> <cached:yes|no> [extra env...]
 
 stop_rs() { pkill -f "$EX/server.mjs" 2>/dev/null || true; sleep 1; }
 
+# Drills 1, 2, 4 and 5 present tokens from BroAuth's native login (the session
+# pool), not from an OIDC flow. Those are first-party tokens: no resource was
+# requested, so their introspected `aud` is the issuer itself, and a resource
+# server configured with its own URL correctly refuses them. Those drills
+# measure revocation and outage behaviour, not audience, so their resource
+# servers are told to accept the issuer as audience. Drill 3 uses a real OIDC
+# flow that requests `resource=http://localhost:4000`, and runs with the
+# default audience (its own URL).
+FIRST_PARTY_AUD="http://localhost:8080"
+
 # LOGIN_RATE_LIMIT is 5 per 60s per path per IP, and several drills mint their
 # own session. Without waiting for the fixed window to roll over, the second
 # drill onwards gets 429 at register/start and produces no output at all -
@@ -182,7 +192,7 @@ node "$EX/load-drill.mjs" mint 5 "$POOL" >/dev/null 2>&1 \
 # ---------------------------------------------------------------------------
 echo "==> 1/5 uncached revocation is immediate"
 wait_for_login_budget
-stop_rs; start_rs 4000 no || exit 1
+stop_rs; start_rs 4000 no API_AUDIENCE="$FIRST_PARTY_AUD" || exit 1
 node "$EX/revocation-lag-drill.mjs" "uncached" >"$WORK/d1.json" 2>/dev/null
 check "$WORK/d1.json" \
   "d['requests_accepted_after_revocation'] == 0" \
@@ -192,7 +202,7 @@ record "uncached revocation is immediate (0 requests accepted after revoke)" $?
 # ---------------------------------------------------------------------------
 echo "==> 2/5 cached revocation is bounded by the poll interval"
 wait_for_login_budget
-stop_rs; start_rs 4000 yes BROAUTH_FEED_POLL_MS=2000 || exit 1
+stop_rs; start_rs 4000 yes API_AUDIENCE="$FIRST_PARTY_AUD" BROAUTH_FEED_POLL_MS=2000 || exit 1
 node "$EX/revocation-lag-drill.mjs" "cached" >"$WORK/d2.json" 2>/dev/null
 check "$WORK/d2.json" \
   "d['observed_lag_ms'] < 6000" \
@@ -217,7 +227,7 @@ echo "==> 4/5 an issuer outage returns 503, not 401 or 500"
 # stale-if-error and is measured separately - so a drill using the default
 # would never reach the refusal path this check exists to test.
 stop_rs
-start_rs 4000 yes BROAUTH_FEED_POLL_MS=2000 BROAUTH_STALE_IF_ERROR_MS=4000 || exit 1
+start_rs 4000 yes API_AUDIENCE="$FIRST_PARTY_AUD" BROAUTH_FEED_POLL_MS=2000 BROAUTH_STALE_IF_ERROR_MS=4000 || exit 1
 node "$EX/outage-drill.mjs" run issuer-down "$POOL" >"$WORK/d4.json" 2>/dev/null
 check "$WORK/d4.json" \
   "d['first_non_200_status'] == 503" \
@@ -230,8 +240,8 @@ stop_rs
 node "$EX/outage-drill.mjs" proxy >"$WORK/proxy.log" 2>&1 &
 pids+=("$!")
 sleep 1
-start_rs 4000 yes BROAUTH_ISSUER=http://localhost:8081 BROAUTH_FEED_POLL_MS=2000 || exit 1
-start_rs 4001 no || exit 1
+start_rs 4000 yes API_AUDIENCE="$FIRST_PARTY_AUD" BROAUTH_ISSUER=http://localhost:8081 BROAUTH_FEED_POLL_MS=2000 || exit 1
+start_rs 4001 no API_AUDIENCE="$FIRST_PARTY_AUD" || exit 1
 RPS_A=200 RPS_B=20 node "$EX/cascade-drill.mjs" "$POOL" >"$WORK/d5.json" 2>/dev/null
 check "$WORK/d5.json" \
   "d['RS-B']['pct_200']['outage'] == 100 and d['RS-A introspections/s during outage'] < 160" \

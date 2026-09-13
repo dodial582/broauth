@@ -295,7 +295,7 @@ async fn login_finish_attempt(
     let sessions = SessionRepository::new(&state.pool);
     let expires_at = Utc::now() + chrono::Duration::seconds(SESSION_LIFETIME_SECONDS);
     let session_id = sessions
-        .create(user_id, &verified_dpop.jkt, expires_at)
+        .create(user_id, &verified_dpop.jkt, expires_at, None)
         .await?;
 
     tracing::info!(

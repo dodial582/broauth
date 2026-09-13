@@ -340,9 +340,12 @@ State it plainly, because these do not go away:
   through a short BroAuth outage - but a long outage still stops
   authenticated traffic once caches expire. A JWT deployment survives an
   issuer outage entirely, and no amount of caching matches that.
-* **Audience restriction is still missing** (RFC 9700 §2.3), in both modes.
-  Opaque mode would need `aud` in the introspection response and enforcement
-  in each verifier.
+* **Audience restriction** (RFC 9700 §2.3) is implemented for opaque mode
+  (2026-09-13, `docs/DESIGN_DELTA.md` #153): clients name the resource server
+  with RFC 8707 `resource`, the audience is fixed on the authorization code,
+  session and refresh token, introspection reports `aud`, and both reference
+  verifiers require their own audience and refuse any other. A future JWT mode
+  would need the same `aud` claim in the token itself.
 * **Offline and air-gapped resource servers remain impossible.** If someone
   needs to validate a token with no network path to BroAuth, opaque cannot do
   it at any latency. That is a real disqualifier for a real class of adopter,

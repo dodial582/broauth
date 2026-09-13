@@ -10,6 +10,8 @@ pub struct AuthorizationCodeRow {
     pub code_challenge_method: String,
     pub scope: String,
     pub nonce: Option<String>,
+    /// RFC 8707 resource indicator from `/authorize`; `None` = first-party.
+    pub resource: Option<String>,
     pub expires_at: DateTime<Utc>,
 }
 
@@ -33,12 +35,13 @@ impl<'a> AuthorizationCodeRepository<'a> {
         code_challenge_method: &str,
         scope: &str,
         nonce: Option<&str>,
+        resource: Option<&str>,
         expires_at: DateTime<Utc>,
     ) -> Result<(), sqlx::Error> {
         sqlx::query!(
             r#"INSERT INTO authorization_codes
-                 (code, client_id, user_id, redirect_uri, code_challenge, code_challenge_method, scope, nonce, expires_at)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"#,
+                 (code, client_id, user_id, redirect_uri, code_challenge, code_challenge_method, scope, nonce, resource, expires_at)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"#,
             code,
             client_id,
             user_id,
@@ -47,6 +50,7 @@ impl<'a> AuthorizationCodeRepository<'a> {
             code_challenge_method,
             scope,
             nonce,
+            resource,
             expires_at,
         )
         .execute(self.pool)
@@ -67,7 +71,7 @@ impl<'a> AuthorizationCodeRepository<'a> {
             r#"UPDATE authorization_codes
                SET consumed_at = now()
                WHERE code = $1 AND consumed_at IS NULL AND expires_at > now()
-               RETURNING client_id, user_id, redirect_uri, code_challenge, code_challenge_method, scope, nonce, expires_at"#,
+               RETURNING client_id, user_id, redirect_uri, code_challenge, code_challenge_method, scope, nonce, resource, expires_at"#,
             code,
         )
         .fetch_optional(self.pool)

@@ -12,6 +12,7 @@ is `cryptography` (for Ed25519), which most Python services already have.
         authorization=request.headers.get("Authorization"),
         dpop=request.headers.get("DPoP"),
         issuer="https://auth.example.com",
+        audience="https://api.example.com",  # YOUR identifier, as clients request it
     )
     claims["sub"]   # the authenticated subject
 
@@ -20,10 +21,13 @@ a compact JWS with typ=dpop+jwt, alg EdDSA/Ed25519, an embedded public OKP jwk,
 and none of jku/x5u/x5c/crit; signature verifies; htm matches; htu matches your
 URL with query and fragment stripped; iat is fresh; jti is unseen; ath equals
 base64url(sha256(token)); and finally the token introspects as active at the
-issuer with a cnf.jkt equal to the RFC 7638 thumbprint of the proof's key.
+issuer with a cnf.jkt equal to the RFC 7638 thumbprint of the proof's key, and
+an aud equal to `audience` - this resource server's own identifier (RFC 8707).
+Without the aud check, a token minted for any other API that trusts the same
+issuer would be accepted here.
 
-Does NOT check scopes or audience - see the notes in dpop-verifier.mjs, which
-apply identically here. THE REPLAY STORE IS PROCESS-LOCAL: `_SEEN` is a dict in
+Does NOT check scopes - see the notes in dpop-verifier.mjs, which apply
+identically here. THE REPLAY STORE IS PROCESS-LOCAL: `_SEEN` is a dict in
 this process, which is wrong for more than one replica. Use Redis or a database
 table with a TTL in production.
 """
@@ -54,7 +58,7 @@ _SEEN: dict[str, float] = {}
 # accepted for at most one interval plus the time to serve the poll. There is
 # no setting at which caching gives you what the uncached path gives you.
 # --------------------------------------------------------------------------
-_CACHE: dict[str, dict] = {}          # access token -> {sub, jkt, exp}
+_CACHE: dict[str, dict] = {}          # access token -> {sub, jkt, aud, exp}
 _CACHE_CFG: dict | None = None
 # `last_good_at` is when the feed was last known GOOD. The staleness check
 # must key on that, not on the last error: a failing poll refreshes the error
@@ -154,9 +158,13 @@ def enable_cache(
     return t
 
 
-def _serve_hit(hit, jkt, stale):
+def _serve_hit(hit, jkt, audience, stale):
     if hit["jkt"] != jkt:
         raise DpopError("token is bound to a different key than signed this proof")
+    # The cache is process-wide: a token cached by a verifier call for one
+    # audience must never be served to a call for another.
+    if hit.get("aud") != audience:
+        raise DpopError("access token was issued for a different audience")
     return {
         "sub": hit["sub"],
         "jkt": jkt,
@@ -269,9 +277,11 @@ def _thumbprint(jwk: dict) -> str:
     return _b64u(hashlib.sha256(canonical.encode()).digest())
 
 
-def _introspect(issuer: str, token: str, timeout: float) -> dict:
+def _introspect(issuer: str, token: str, audience: str, timeout: float) -> dict:
+    # `resource` lets the issuer refuse another audience's token itself; `aud`
+    # is still checked by the caller, so this never depends on the issuer.
     body = urllib.parse.urlencode(
-        {"token": token, "token_type_hint": "access_token"}
+        {"token": token, "token_type_hint": "access_token", "resource": audience}
     ).encode()
     req = urllib.request.Request(
         f"{issuer}/v1/oidc/introspect",
@@ -286,7 +296,12 @@ def _introspect(issuer: str, token: str, timeout: float) -> dict:
         raise DpopError(f"introspection failed: {e}", status=503) from e
 
 
-def verify(*, method, url, authorization, dpop, issuer, max_age_seconds=60):
+def verify(*, method, url, authorization, dpop, issuer, audience, max_age_seconds=60):
+    if not isinstance(audience, str) or not audience:
+        raise TypeError(
+            "verify requires audience: this resource server's own identifier. "
+            "Without it, tokens issued for any other resource server would be accepted."
+        )
     if not authorization or not authorization.lower().startswith("dpop "):
         raise DpopError("missing or malformed Authorization: DPoP header")
     token = authorization.split(None, 1)[1].strip()
@@ -411,7 +426,7 @@ def verify(*, method, url, authorization, dpop, issuer, max_age_seconds=60):
         # Normal path: the feed is current, so the cache is invalidatable and
         # an entry is as good as a fresh check.
         if hit and not feed_stale:
-            return _serve_hit(hit, jkt, False)
+            return _serve_hit(hit, jkt, audience, False)
         # Feed stale: prefer a real introspection - authoritative, and during
         # a feed-only outage still available - but only within budget. Without
         # the budget this is the branch that floods the issuer with one call
@@ -419,7 +434,7 @@ def verify(*, method, url, authorization, dpop, issuer, max_age_seconds=60):
         if hit and not _spend_introspection_token():
             stale_for = time.time() - hit.get("verified_at", 0)
             if stale_for <= _CACHE_CFG["stale_if_error"]:
-                return _serve_hit(hit, jkt, True)
+                return _serve_hit(hit, jkt, audience, True)
             raise DpopError(
                 f"introspection budget exhausted and cached entry is "
                 f"{int(stale_for)}s stale",
@@ -443,15 +458,15 @@ def verify(*, method, url, authorization, dpop, issuer, max_age_seconds=60):
             waiter.wait(timeout=5.0)
             with _CACHE_LOCK:
                 hit = _CACHE.get(token)
-            if hit and hit["jkt"] == jkt:
+            if hit and hit["jkt"] == jkt and hit.get("aud") == audience:
                 return {"sub": hit["sub"], "jkt": jkt, "exp": hit.get("exp"), "cached": True}
         try:
-            info = _introspect(issuer, token, timeout=5.0)
+            info = _introspect(issuer, token, audience, timeout=5.0)
         except DpopError:
             # RFC 5861 stale-if-error: the issuer errored, so a
             # bounded-stale entry satisfies the request rather than failing.
             if hit and time.time() - hit.get("verified_at", 0) <= _CACHE_CFG["stale_if_error"]:
-                return _serve_hit(hit, jkt, True)
+                return _serve_hit(hit, jkt, audience, True)
             raise
         finally:
             if leader:
@@ -459,11 +474,13 @@ def verify(*, method, url, authorization, dpop, issuer, max_age_seconds=60):
                     _INFLIGHT.pop(token, None)
                 waiter.set()
     else:
-        info = _introspect(issuer, token, timeout=5.0)
+        info = _introspect(issuer, token, audience, timeout=5.0)
     if not info.get("active"):
         raise DpopError("access token is not active")
     if (info.get("cnf") or {}).get("jkt") != jkt:
         raise DpopError("token is bound to a different key than signed this proof")
+    if info.get("aud") != audience:
+        raise DpopError("access token was issued for a different audience")
 
     if _CACHE_CFG is not None:
         with _CACHE_LOCK:
@@ -472,6 +489,7 @@ def verify(*, method, url, authorization, dpop, issuer, max_age_seconds=60):
             _CACHE[token] = {
                 "sub": info.get("sub"),
                 "jkt": jkt,
+                "aud": audience,
                 "exp": info.get("exp"),
                 "cached_at": time.time(),
                 "verified_at": time.time(),

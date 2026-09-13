@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use broauth_frost::{
     Identifier, KeyPackage, PublicKeyPackage, SigningNonces, dkg_round1, dkg_round2,
@@ -61,7 +62,7 @@ pub struct SignerState {
     /// must never survive a process restart (they're single-use and tied
     /// to a specific round-1 commitment already sent out), so there is
     /// deliberately no persistence path for this map at all.
-    signing_nonces: Mutex<HashMap<Uuid, SigningNonces>>,
+    signing_nonces: Mutex<PendingNonces<SigningNonces>>,
 }
 
 impl SignerState {
@@ -92,7 +93,10 @@ impl SignerState {
             public_key_package: Mutex::new(loaded_public_key_package),
             dkg_transport_identity: age::x25519::Identity::generate(),
             at_rest_identity,
-            signing_nonces: Mutex::new(HashMap::new()),
+            signing_nonces: Mutex::new(PendingNonces::new(
+                SIGNING_NONCE_TTL,
+                MAX_PENDING_CEREMONIES,
+            )),
         }
     }
 
@@ -143,11 +147,16 @@ impl SignerState {
     }
 
     #[allow(clippy::expect_used)]
-    pub fn insert_signing_nonces(&self, ceremony_id: Uuid, nonces: SigningNonces) {
+    pub fn insert_signing_nonces(
+        &self,
+        ceremony_id: Uuid,
+        nonces: SigningNonces,
+    ) -> Result<(), SignerError> {
         self.signing_nonces
             .lock()
             .expect("signing nonces mutex poisoned")
-            .insert(ceremony_id, nonces);
+            .insert(ceremony_id, nonces, Instant::now())
+            .map_err(|PendingNoncesFull| SignerError::Busy)
     }
 
     #[allow(clippy::expect_used)]
@@ -155,6 +164,73 @@ impl SignerState {
         self.signing_nonces
             .lock()
             .expect("signing nonces mutex poisoned")
-            .remove(&ceremony_id)
+            .take(ceremony_id, Instant::now())
+    }
+}
+
+/// How long round-1 nonces wait for round 2. The coordinator bounds each
+/// signer request at 5 s (`broauth-server`'s `SIGNER_REQUEST_TIMEOUT`) and runs
+/// round 2 immediately after round 1, so a live ceremony finishes in seconds;
+/// anything older was abandoned.
+pub const SIGNING_NONCE_TTL: Duration = Duration::from_secs(60);
+
+/// Ceremonies that may await round 2 at once. Far above real concurrency (one
+/// ceremony per credential or ID token signed), and small enough that a flood
+/// of round-1 calls costs a bounded few megabytes rather than unbounded memory.
+pub const MAX_PENDING_CEREMONIES: usize = 10_000;
+
+/// Round-1 nonces awaiting round 2, bounded in time and space
+/// (`tests/pending_nonces_tests.rs`). It replaced an unbounded `HashMap` with
+/// no expiry, in which every abandoned ceremony (a participant failing round 2,
+/// a coordinator crash between rounds, a round-1 loop by a bearer-token holder)
+/// leaked an entry for the life of the process.
+///
+/// Expired entries are never returned. They are swept only when the store is
+/// full, so the common path stays O(1) and the O(n) sweep runs at most once per
+/// time capacity is reached.
+pub struct PendingNonces<V> {
+    entries: HashMap<Uuid, (Instant, V)>,
+    ttl: Duration,
+    capacity: usize,
+}
+
+/// The store holds `capacity` live ceremonies; the new one is refused.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PendingNoncesFull;
+
+impl<V> PendingNonces<V> {
+    pub fn new(ttl: Duration, capacity: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            ttl,
+            capacity,
+        }
+    }
+
+    pub fn insert(&mut self, id: Uuid, value: V, now: Instant) -> Result<(), PendingNoncesFull> {
+        if self.entries.len() >= self.capacity {
+            let ttl = self.ttl;
+            self.entries
+                .retain(|_, (at, _)| now.saturating_duration_since(*at) <= ttl);
+        }
+        if self.entries.len() >= self.capacity {
+            return Err(PendingNoncesFull);
+        }
+        self.entries.insert(id, (now, value));
+        Ok(())
+    }
+
+    /// Removes the entry whatever its age, so an expired one is also gone.
+    pub fn take(&mut self, id: Uuid, now: Instant) -> Option<V> {
+        let (at, value) = self.entries.remove(&id)?;
+        (now.saturating_duration_since(at) <= self.ttl).then_some(value)
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
 }

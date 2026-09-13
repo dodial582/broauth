@@ -41,6 +41,10 @@ pub struct TokenRequest {
     refresh_token: Option<String>,
     client_id: String,
     client_secret: Option<String>,
+    /// RFC 8707. Optional at the token endpoint; when present it must name
+    /// exactly the resource already authorized (on the code, or on the
+    /// refresh token) - a token request can never change the audience.
+    resource: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -162,6 +166,9 @@ async fn authorization_code_grant(
     if !pkce_ok {
         return Err(OidcError::InvalidGrant);
     }
+    if req.resource.is_some() && req.resource != code_row.resource {
+        return Err(OidcError::InvalidTarget);
+    }
 
     // Defense in depth alongside `authorize.rs`'s equivalent check and
     // `BrowserSessionRepository::revoke_all_for_user`: this is a second,
@@ -196,7 +203,12 @@ async fn authorization_code_grant(
     let sessions = SessionRepository::new(&app_state.pool);
     let expires_at = Utc::now() + chrono::Duration::seconds(ACCESS_TOKEN_LIFETIME_SECONDS);
     let session_id = sessions
-        .create(code_row.user_id, &verified_dpop.jkt, expires_at)
+        .create(
+            code_row.user_id,
+            &verified_dpop.jkt,
+            expires_at,
+            code_row.resource.as_deref(),
+        )
         .await?;
 
     let refresh_tokens = RefreshTokenRepository::new(&app_state.pool);
@@ -207,6 +219,7 @@ async fn authorization_code_grant(
             &req.client_id,
             &verified_dpop.jkt,
             &code_row.scope,
+            code_row.resource.as_deref(),
             refresh_expires_at,
         )
         .await?;
@@ -283,6 +296,9 @@ async fn refresh_token_grant(
     if refresh_row.client_id != req.client_id {
         return Err(OidcError::InvalidGrant);
     }
+    if req.resource.is_some() && req.resource != refresh_row.resource {
+        return Err(OidcError::InvalidTarget);
+    }
 
     // Same defense-in-depth account-status check `authorization_code_grant`
     // performs - a disabled account's still-live refresh token must not go
@@ -330,7 +346,12 @@ async fn refresh_token_grant(
     // reproduction.
     let expires_at = Utc::now() + chrono::Duration::seconds(ACCESS_TOKEN_LIFETIME_SECONDS);
     let session_id = sessions
-        .revoke_and_create(&verified_dpop.jkt, refresh_row.user_id, expires_at)
+        .revoke_and_create(
+            &verified_dpop.jkt,
+            refresh_row.user_id,
+            expires_at,
+            refresh_row.resource.as_deref(),
+        )
         .await?;
 
     // OIDC Core 1.0 SS12.2: an ID Token returned from a refresh MUST keep

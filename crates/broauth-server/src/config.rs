@@ -149,3 +149,37 @@ pub fn load(
         rsa_signing_key,
     })
 }
+
+/// `ISSUER_URL`, validated. Required: it is this deployment's identity - every
+/// id_token's `iss`, the discovery document, the base every DPoP `htu` is
+/// checked against, and the `aud` of every first-party access token - so a
+/// missing value must stop startup, never fall back to a localhost default a
+/// real deployment would then advertise to every client
+/// (`tests/issuer_url_config_tests.rs`).
+///
+/// Must be an absolute `http`/`https` URL with a host and no query or fragment
+/// (OpenID Connect Discovery 1.0 §3). Returned exactly as configured, because
+/// relying parties compare `iss` as a string.
+pub fn resolve_issuer_url(value: Option<&str>) -> Result<String, String> {
+    let raw = value
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| {
+            "ISSUER_URL must be set to this deployment's public issuer URL, e.g. \
+         https://id.example.com (docs/DEPLOYMENT.md)"
+                .to_string()
+        })?;
+    let parsed =
+        url::Url::parse(raw).map_err(|e| format!("ISSUER_URL {raw:?} is not a URL: {e}"))?;
+    if !matches!(parsed.scheme(), "https" | "http") || !parsed.has_host() {
+        return Err(format!(
+            "ISSUER_URL {raw:?} must be an absolute http or https URL with a host"
+        ));
+    }
+    if raw.contains('?') || raw.contains('#') {
+        return Err(format!(
+            "ISSUER_URL {raw:?} must not contain a query or fragment"
+        ));
+    }
+    Ok(raw.to_string())
+}

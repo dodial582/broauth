@@ -67,6 +67,12 @@ export interface SessionStorageLike {
 }
 
 export interface AuthorizeOptions {
+  /**
+   * RFC 8707 resource indicator: the one resource server (API) the access
+   * token is for, exactly as that API's verifier names its own audience.
+   * Omit it for a first-party token, which only BroAuth's own endpoints accept.
+   */
+  resource?: string;
   /** `client_id` from dynamic client registration. */
   clientId: string;
   /** Must exactly match one registered for the client. */
@@ -304,7 +310,8 @@ export async function createBroauthClient(
       `&redirect_uri=${encodeURIComponent(opts.redirectUri)}` +
       `&scope=${encodeURIComponent(opts.scope ?? "openid")}` +
       `&state=${state}&nonce=${nonce}` +
-      `&code_challenge=${challenge}&code_challenge_method=S256`;
+      `&code_challenge=${challenge}&code_challenge_method=S256` +
+      (opts.resource ? `&resource=${encodeURIComponent(opts.resource)}` : "");
 
     // 1. Establish the browser-session cookie for this authorization request.
     const complete = await doFetch(`${issuer}/v1/oidc/authorize/complete?${query}`, {

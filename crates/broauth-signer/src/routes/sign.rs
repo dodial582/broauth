@@ -40,7 +40,7 @@ pub async fn round1(
         .serialize()
         .map_err(|e| SignerError::Frost(broauth_frost::FrostError::from(e)))?;
 
-    state.insert_signing_nonces(req.ceremony_id, nonces);
+    state.insert_signing_nonces(req.ceremony_id, nonces)?;
 
     Ok(Json(SignRound1Response {
         commitments: b64_encode(&commitments_bytes),

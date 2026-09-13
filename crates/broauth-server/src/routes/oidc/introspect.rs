@@ -37,6 +37,18 @@
 //! discloses nothing that improves their position. It is still a real, if
 //! small, disclosure, and a deployment that registers confidential clients
 //! should require client authentication here.
+//!
+//! # Audience (RFC 8707)
+//!
+//! An active response always carries `aud`: the resource the token was issued
+//! for, or the issuer itself for a first-party token that named none. A
+//! resource server MUST compare `aud` with its own identifier - that check is
+//! what makes a token minted for one API worthless at another.
+//!
+//! As defence in depth a resource server may also send its identifier as
+//! `resource`. When it does and the token's audience differs, the answer is
+//! exactly `{"active": false}`: to that caller the token is not valid, and it
+//! learns nothing about whose token it is.
 use axum::Form;
 use axum::extract::State;
 use axum::response::{IntoResponse, Json};
@@ -55,6 +67,9 @@ pub struct IntrospectRequest {
     #[serde(default)]
     #[allow(dead_code)]
     pub token_type_hint: Option<String>,
+    /// The asking resource server's own identifier (see the module docs).
+    #[serde(default)]
+    pub resource: Option<String>,
 }
 
 /// RFC 9449 §6.1: the confirmation claim carrying the JWK thumbprint the
@@ -74,6 +89,8 @@ pub struct IntrospectResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub aud: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cnf: Option<Confirmation>,
 }
 
@@ -87,6 +104,7 @@ impl IntrospectResponse {
             sub: None,
             exp: None,
             token_type: None,
+            aud: None,
             cnf: None,
         }
     }
@@ -111,11 +129,21 @@ pub async fn introspect(
         return Ok(Json(IntrospectResponse::inactive()));
     };
 
+    let audience = session.audience.unwrap_or_else(|| state.issuer_url.clone());
+    if req
+        .resource
+        .as_deref()
+        .is_some_and(|resource| resource != audience)
+    {
+        return Ok(Json(IntrospectResponse::inactive()));
+    }
+
     Ok(Json(IntrospectResponse {
         active: true,
         sub: Some(session.user_id.to_string()),
         exp: Some(session.expires_at.timestamp()),
         token_type: Some("DPoP".to_string()),
+        aud: Some(audience),
         // The whole point of the endpoint: the resource server compares this
         // against the thumbprint of the key that signed the DPoP proof.
         cnf: Some(Confirmation {

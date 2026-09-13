@@ -62,6 +62,10 @@ class Key:
         return f"{si}.{b64u(self.sk.sign(si.encode()))}"
 
 
+# The audience every stub token carries unless a test says otherwise.
+STUB_AUDIENCE = "https://rs.example"
+
+
 class StubIssuer:
     """Counts every call and can make either endpoint fail on demand."""
 
@@ -97,6 +101,7 @@ class StubIssuer:
                 self._json(200, {
                     "active": True, "sub": t["sub"], "exp": t["exp"],
                     "token_type": "DPoP", "cnf": {"jkt": t["jkt"]},
+                    "aud": t.get("aud", STUB_AUDIENCE),
                 })
 
             def do_GET(self):
@@ -145,6 +150,7 @@ class VerifierTest(unittest.TestCase):
             authorization=f"DPoP {token}",
             dpop=self.key.proof(token=token, **kw),
             issuer=self.stub.issuer,
+            audience=STUB_AUDIENCE,
         )
 
     def cache_on(self, **cfg):
@@ -160,6 +166,23 @@ class VerifierTest(unittest.TestCase):
             )
             V._BUCKET["last_refill"] = time.time()
 
+    # -- audience restriction (RFC 8707) ------------------------------------
+    def test_rejects_a_token_whose_audience_is_a_different_resource_server(self):
+        self.stub.tokens[TOKEN]["aud"] = "https://another-api.example"
+        with self.assertRaises(V.DpopError) as caught:
+            V.verify(
+                method="GET", url=URL, authorization=f"DPoP {TOKEN}",
+                dpop=self.key.proof(), issuer=self.stub.issuer, audience=STUB_AUDIENCE,
+            )
+        self.assertEqual(caught.exception.status, 401)
+
+    def test_verify_requires_the_resource_servers_own_audience(self):
+        with self.assertRaises((TypeError, V.DpopError)):
+            V.verify(
+                method="GET", url=URL, authorization=f"DPoP {TOKEN}",
+                dpop=self.key.proof(), issuer=self.stub.issuer,
+            )
+
     # -- core checks that must never regress --------------------------------
     def test_accepts_a_valid_proof(self):
         self.assertEqual(self.call()["sub"], "subject-1")
@@ -168,7 +191,8 @@ class VerifierTest(unittest.TestCase):
         attacker = Key()
         with self.assertRaisesRegex(V.DpopError, "bound to a different key"):
             V.verify(method="GET", url=URL, authorization=f"DPoP {TOKEN}",
-                     dpop=attacker.proof(), issuer=self.stub.issuer)
+                     dpop=attacker.proof(), issuer=self.stub.issuer,
+                     audience=STUB_AUDIENCE)
 
     def test_rejects_bad_ath_htm_htu_and_replay(self):
         with self.assertRaisesRegex(V.DpopError, "ath"):
@@ -179,7 +203,7 @@ class VerifierTest(unittest.TestCase):
             self.call(over={"htu": "http://evil.test/notes"})
         proof = self.key.proof()
         kw = dict(method="GET", url=URL, authorization=f"DPoP {TOKEN}",
-                  dpop=proof, issuer=self.stub.issuer)
+                  dpop=proof, issuer=self.stub.issuer, audience=STUB_AUDIENCE)
         V.verify(**kw)
         with self.assertRaisesRegex(V.DpopError, "replay"):
             V.verify(**kw)
@@ -255,7 +279,8 @@ class VerifierTest(unittest.TestCase):
     def test_unreachable_issuer_raises_503(self):
         with self.assertRaises(V.DpopError) as cm:
             V.verify(method="GET", url=URL, authorization=f"DPoP {TOKEN}",
-                     dpop=self.key.proof(), issuer="http://127.0.0.1:1")
+                     dpop=self.key.proof(), issuer="http://127.0.0.1:1",
+                     audience=STUB_AUDIENCE)
         self.assertEqual(cm.exception.status, 503,
                          "an issuer outage is 503, never 500 and never 401")
 

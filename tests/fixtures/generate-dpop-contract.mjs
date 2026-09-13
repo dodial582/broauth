@@ -227,6 +227,10 @@ B("B6-token-bound-to-another-key",
   await edProof(), { stub: { active: true, jkt: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" } });
 B("B6-token-inactive", "B6 - the token must introspect as active",
   await edProof({ claims: { jti: "corpus-jti-inactive" } }), { stub: { active: false } });
+B("B7-token-for-another-audience",
+  "B7 - the token's aud must equal this resource server's own identifier",
+  await edProof({ claims: { jti: "corpus-jti-other-audience" } }),
+  { stub: { active: true, aud: "https://another-resource-server.example" } });
 B("B4-replayed-jti", "B4 - a jti must not be accepted twice",
   await edProof({ claims: { jti: "corpus-jti-replay" } }), { present_twice: true });
 

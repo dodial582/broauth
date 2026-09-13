@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO sessions (user_id, dpop_jkt, expires_at) VALUES ($1, $2, $3) RETURNING id",
+  "query": "INSERT INTO sessions (user_id, dpop_jkt, expires_at, audience) VALUES ($1, $2, $3, $4) RETURNING id",
   "describe": {
     "columns": [
       {
@@ -19,12 +19,13 @@
       "Left": [
         "Uuid",
         "Text",
-        "Timestamptz"
+        "Timestamptz",
+        "Text"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "479ae5e9bbb06cc29147381a8f9957b4c619c732ab2941859d90ccbe230dab86"
+  "hash": "50ce3fa961c9d465405fb2966b22fffe42339d25f2a1427dc27ed3ab7a16793f"
 }

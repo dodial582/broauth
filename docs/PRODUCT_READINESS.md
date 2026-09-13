@@ -698,14 +698,27 @@ disqualifier for a real class of adopter and the strongest argument for
 eventually building JWT mode (`docs/ACCESS_TOKEN_FORMAT.md` §6 has the
 changeset if that day comes).
 
-**3. Audience restriction is missing** (RFC 9700 §2.3), in this mode and in
-any future JWT mode alike. A token minted for one resource server is accepted
-by another that trusts the same issuer. See §6.
+**3. Audience restriction - closed for opaque tokens on 2026-09-13**
+(RFC 9700 §2.3, `docs/DESIGN_DELTA.md` #153). A client requests a token for one
+resource server with RFC 8707 `resource`; the audience is fixed from
+`/authorize` through code exchange and every refresh, introspection reports it
+as `aud`, and both reference verifiers require their own audience. A token for
+API A is refused at API B (proved in `oidc_tests.rs`, both verifier suites and
+contract case B7), and a resource-bound token is refused by BroAuth's own
+first-party endpoints. It is enforced only by resource servers that check
+`aud`: one that copies an older verifier, or skips the check, still accepts
+any audience.
 
-Beyond the token story, the two gating items for the product as a whole are
-unchanged and either is disqualifying on its own: **no external audit**, and
-**single-instance Postgres and signers with an unbounded RPO** in a component
-whose outage takes down authentication everywhere. For a security-conscious
+Beyond the token story, the gating items for the product as a whole: **no
+external audit**, which is disqualifying on its own; and **database availability
+and RPO**, now partly addressed. `docker-compose.pg-ha.yml` (2026-09-13,
+`docs/DESIGN_DELTA.md` #156) runs Postgres as three Patroni nodes with
+synchronous replication. Killing the primary under live writes was measured
+once: writes resumed after 21.8 s with 0 of 36 acknowledged writes lost, where
+the single-node default never recovered on its own. What remains open: that
+default compose is still single-node; the HA router is a single container; and
+nothing protects against losing every volume at once. Only backups do, so the
+RPO for that is still unbounded. For a security-conscious
 buyer the audit gate is realistically the first thing that stops the
 conversation, and this document's own verdict is `NO-GO — audit`.
 
@@ -722,9 +735,11 @@ connection-flood limits in the coordinator and per-client limits at the proxy,
 telemetry isolated from authentication's rate budget, and retention for
 unauthenticated state and expired tokens - each proved by a failing test first
 and falsified after. What it did not change, each still disqualifying on its own:
-**no external cryptographic and architectural audit**; **single-instance Postgres
-and signers with an unbounded RPO**; and **missing audience restriction**
-(RFC 9700 §2.3). It also surfaced a new operational gap: on 2026-09-11 an agent's
+**no external cryptographic and architectural audit**; and **single-instance Postgres
+and signers with an unbounded RPO**. Later the same day, missing audience
+restriction (RFC 9700 §2.3), the third item as first written, was closed
+(`docs/DESIGN_DELTA.md` #153). Node-loss availability for Postgres gained a
+measured HA topology (#156), with the limits stated above. It also surfaced a new operational gap: on 2026-09-11 an agent's
 `docker compose down -v` destroyed every volume, key material included, and the
 stack restarted healthy under a new issuer key with nothing to signal it
 (`docs/INCIDENT_REPORT.md`) - key-material volumes are not yet protected against that.
@@ -747,9 +762,12 @@ in [docs/ACCESS_TOKEN_FORMAT.md](ACCESS_TOKEN_FORMAT.md).
    why, and you will know within an hour rather than a sprint.
 4. Read §5 in full. Those four constraints account for essentially every
    first-day integration failure.
-5. Decide against §6, specifically: single-instance Postgres and signers, the
-   unbounded RPO until you add a backup scheduler, and the absence of an
-   external audit.
+5. Decide against §6, specifically:
+   - whether you will run the Postgres HA topology (`docker-compose.pg-ha.yml`,
+     measured in `docs/DESIGN_DELTA.md` #156) or the single-node default
+   - the unbounded RPO against whole-volume loss until you add a backup
+     scheduler
+   - the absence of an external audit
 
 ### If you are an auditor or funder scoping review
 

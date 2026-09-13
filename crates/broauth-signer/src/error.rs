@@ -21,6 +21,12 @@ pub enum SignerError {
     #[error("no signing ceremony found for this ceremony_id, or it already completed")]
     UnknownCeremony,
 
+    /// `state::MAX_PENDING_CEREMONIES` live ceremonies already await round 2.
+    /// 503, so the coordinator treats this signer as unavailable for round 1
+    /// and uses a spare.
+    #[error("too many signing ceremonies are awaiting round 2; retry shortly")]
+    Busy,
+
     #[error("invalid base64 or malformed FROST wire data: {0}")]
     Malformed(String),
 
@@ -48,6 +54,7 @@ impl SignerError {
             SignerError::DkgWrongPhase => (StatusCode::CONFLICT, "dkg_wrong_phase"),
             SignerError::NoKeyPackage => (StatusCode::SERVICE_UNAVAILABLE, "no_key_package"),
             SignerError::UnknownCeremony => (StatusCode::NOT_FOUND, "unknown_ceremony"),
+            SignerError::Busy => (StatusCode::SERVICE_UNAVAILABLE, "busy"),
             SignerError::Malformed(_) => (StatusCode::BAD_REQUEST, "malformed"),
             SignerError::Transport(_) => (StatusCode::BAD_REQUEST, "transport_crypto_error"),
             SignerError::Frost(_) => (StatusCode::BAD_REQUEST, "frost_protocol_error"),

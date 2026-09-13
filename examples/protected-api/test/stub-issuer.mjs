@@ -45,6 +45,9 @@ export async function mintProof(key, { htm = "GET", htu, token, over = {}, heade
   return `${signingInput}.${b64u(new Uint8Array(sig))}`;
 }
 
+/** The audience every stub token carries unless a test says otherwise. */
+export const STUB_AUDIENCE = "https://rs.example";
+
 export async function startStubIssuer() {
   const state = {
     // token -> { active, sub, jkt, exp }
@@ -79,6 +82,7 @@ export async function startStubIssuer() {
         exp: t.exp,
         token_type: "DPoP",
         cnf: { jkt: t.jkt },
+        aud: t.aud ?? STUB_AUDIENCE,
       });
     }
 

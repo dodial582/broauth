@@ -429,6 +429,23 @@
     },
     {
       "max_age_seconds": 10000000000,
+      "id": "B7-token-for-another-audience",
+      "layer": "B",
+      "applies_to": [
+        "node",
+        "python"
+      ],
+      "expect": "reject",
+      "rust_expect": "accept",
+      "requirement": "B7 - the token's aud must equal this resource server's own identifier",
+      "proof": "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVkMjU1MTkiLCJqd2siOnsiY3J2IjoiRWQyNTUxOSIsImt0eSI6Ik9LUCIsIngiOiJsdTh2SEtoVjVQYUFSLTd1bEl6dTZLX2RFWmZsSXMyZTRuVGRheFN0aVVBIn19.eyJodG0iOiJHRVQiLCJodHUiOiJodHRwczovL3JzLmV4YW1wbGUvcmVzb3VyY2UiLCJpYXQiOjE3MDAwMDAwMDAsImp0aSI6ImNvcnB1cy1qdGktb3RoZXItYXVkaWVuY2UiLCJhdGgiOiJ2WFppcGU2MEZoVG5JTlIzcV95eUp5NFpxS2NLazdmanZJVmcxRXJUSnVrIn0.K084rkBu5zBkyqg4AhVcUS82j1IMX1s3kSOe-1depJ5ZHhi399AWES4gCfKqvkykLJ6GWfMx8qn5d6Ody3iLAw",
+      "stub": {
+        "active": true,
+        "aud": "https://another-resource-server.example"
+      }
+    },
+    {
+      "max_age_seconds": 10000000000,
       "id": "B4-replayed-jti",
       "layer": "B",
       "applies_to": [

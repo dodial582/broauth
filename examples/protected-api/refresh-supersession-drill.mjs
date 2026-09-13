@@ -78,7 +78,9 @@ const query =
   `response_type=code&client_id=${encodeURIComponent(clientId)}` +
   `&redirect_uri=${encodeURIComponent(redirectUri)}&scope=openid` +
   `&state=${state}&nonce=${b64u(randomBytes(16))}` +
-  `&code_challenge=${challenge}&code_challenge_method=S256`;
+  `&code_challenge=${challenge}&code_challenge_method=S256` +
+  // RFC 8707: a token for THIS API, so the resource server's aud check passes.
+  `&resource=${encodeURIComponent(API)}`;
 
 const complete = await fetch(`${ISSUER}/v1/oidc/authorize/complete?${query}`, {
   method: "POST",

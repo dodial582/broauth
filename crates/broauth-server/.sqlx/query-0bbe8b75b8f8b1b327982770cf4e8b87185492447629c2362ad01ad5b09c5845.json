@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE authorization_codes\n               SET consumed_at = now()\n               WHERE code = $1 AND consumed_at IS NULL AND expires_at > now()\n               RETURNING client_id, user_id, redirect_uri, code_challenge, code_challenge_method, scope, nonce, expires_at",
+  "query": "UPDATE authorization_codes\n               SET consumed_at = now()\n               WHERE code = $1 AND consumed_at IS NULL AND expires_at > now()\n               RETURNING client_id, user_id, redirect_uri, code_challenge, code_challenge_method, scope, nonce, resource, expires_at",
   "describe": {
     "columns": [
       {
@@ -82,6 +82,17 @@
       },
       {
         "ordinal": 7,
+        "name": "resource",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "authorization_codes",
+            "name": "resource"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
         "name": "expires_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -105,8 +116,9 @@
       false,
       false,
       true,
+      true,
       false
     ]
   },
-  "hash": "64e1ee229ac3dede0776f35e777ac69067118384ff092631f0085ebff7edee57"
+  "hash": "0bbe8b75b8f8b1b327982770cf4e8b87185492447629c2362ad01ad5b09c5845"
 }

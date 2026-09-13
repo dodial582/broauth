@@ -1,0 +1,60 @@
+# Shared by every node. Per-node identity and all credentials come from the
+# environment (PATRONI_NAME, PATRONI_*_CONNECT_ADDRESS, PATRONI_ETCD3_HOSTS,
+# PATRONI_SUPERUSER_*, PATRONI_REPLICATION_*), which Patroni merges over this.
+scope: broauth
+namespace: /service/
+
+restapi:
+  listen: 0.0.0.0:8008
+
+bootstrap:
+  dcs:
+    # Failover speed. Patroni requires loop_wait + 2 * retry_timeout <= ttl.
+    # A killed leader's key expires after at most `ttl` seconds, then a
+    # synchronous standby is promoted.
+    ttl: 12
+    loop_wait: 2
+    retry_timeout: 5
+    # Zero data loss on failover (RPO 0). With synchronous_mode a commit is
+    # acknowledged only once a synchronous standby has it, and Patroni only
+    # ever promotes that standby. `strict` keeps that true when no standby is
+    # available: writes then block instead of silently degrading to
+    # asynchronous replication, where an acknowledged commit could be lost.
+    # The cost, stated plainly: with two of three nodes down, writes stop.
+    synchronous_mode: true
+    synchronous_mode_strict: true
+    synchronous_node_count: 1
+    maximum_lag_on_failover: 0
+    postgresql:
+      use_pg_rewind: true
+      use_slots: true
+      parameters:
+        wal_level: replica
+        hot_standby: "on"
+        wal_log_hints: "on"
+        max_wal_senders: 10
+        max_replication_slots: 10
+        password_encryption: scram-sha-256
+  initdb:
+    - encoding: UTF8
+    - data-checksums
+    - auth-host: scram-sha-256
+    - auth-local: peer
+  # Creates the application role and database once, on the first primary.
+  post_bootstrap: /usr/local/bin/broauth-post-bootstrap.sh
+
+postgresql:
+  listen: 0.0.0.0:5432
+  data_dir: /var/lib/postgresql/patroni/data
+  bin_dir: /usr/lib/postgresql/18/bin
+  pgpass: /tmp/pgpass
+  pg_hba:
+    - local all postgres peer
+    - host replication replicator all scram-sha-256
+    - host all all all scram-sha-256
+
+tags:
+  nofailover: false
+  noloadbalance: false
+  clonefrom: false
+  nosync: false

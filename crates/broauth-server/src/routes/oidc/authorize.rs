@@ -41,6 +41,21 @@ pub struct AuthorizeParams {
     code_challenge: String,
     code_challenge_method: String,
     nonce: Option<String>,
+    /// RFC 8707 resource indicator: the one resource server this token is
+    /// for. Absent means first-party - the issuer's own endpoints only.
+    resource: Option<String>,
+}
+
+/// RFC 8707 §2: a resource indicator is an absolute URI with no fragment.
+/// Kept exactly as sent - never normalized - because resource servers compare
+/// `aud` as a string, and `url::Url` would, for example, append a trailing
+/// slash to `http://localhost:4000` that the resource server never configured.
+pub(crate) fn valid_resource_indicator(resource: &str) -> bool {
+    resource.len() <= 2048
+        && !resource.contains('#')
+        && url::Url::parse(resource)
+            .map(|u| matches!(u.scheme(), "https" | "http") && u.has_host())
+            .unwrap_or(false)
 }
 
 /// `GET /v1/oidc/authorize`. Reached by a real browser's top-level
@@ -63,6 +78,11 @@ pub async fn authorize(
     }
     if !params.scope.split(' ').any(|s| s == "openid") {
         return Err(OidcError::InvalidRequest);
+    }
+    if let Some(resource) = &params.resource
+        && !valid_resource_indicator(resource)
+    {
+        return Err(OidcError::InvalidTarget);
     }
 
     // RL-001 (docs/RATE_LIMITING_DECISIONS.md §3): per-`client_id` budget,
@@ -143,6 +163,9 @@ pub async fn authorize(
         if let Some(nonce) = &params.nonce {
             login_url.append_pair("nonce", nonce);
         }
+        if let Some(resource) = &params.resource {
+            login_url.append_pair("resource", resource);
+        }
         return Ok(Redirect::to(&login_url.finish()).into_response());
     };
 
@@ -162,6 +185,7 @@ pub async fn authorize(
             &params.code_challenge_method,
             &params.scope,
             params.nonce.as_deref(),
+            params.resource.as_deref(),
             expires_at,
         )
         .await?;
@@ -214,6 +238,9 @@ pub async fn authorize_complete(
     }
     if let Some(nonce) = &params.nonce {
         redirect_to.append_pair("nonce", nonce);
+    }
+    if let Some(resource) = &params.resource {
+        redirect_to.append_pair("resource", resource);
     }
 
     let cookie = Cookie::build((BROWSER_SESSION_COOKIE, browser_session_id.to_string()))

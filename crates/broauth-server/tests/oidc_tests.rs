@@ -1585,7 +1585,10 @@ async fn superseding_a_session_writes_a_feed_event_in_the_same_transaction(pool:
     let ttl = chrono::Utc::now() + chrono::Duration::seconds(3600);
 
     // First call supersedes nothing.
-    let first = sessions.revoke_and_create(jkt, user_id, ttl).await.unwrap();
+    let first = sessions
+        .revoke_and_create(jkt, user_id, ttl, None)
+        .await
+        .unwrap();
     let after_first: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM revocation_events WHERE event_type = 'session_superseded'",
     )
@@ -1599,7 +1602,10 @@ async fn superseding_a_session_writes_a_feed_event_in_the_same_transaction(pool:
     );
 
     // Second call supersedes the first.
-    let second = sessions.revoke_and_create(jkt, user_id, ttl).await.unwrap();
+    let second = sessions
+        .revoke_and_create(jkt, user_id, ttl, None)
+        .await
+        .unwrap();
     assert_ne!(first, second);
 
     let (event_subject, payload): (uuid::Uuid, serde_json::Value) = sqlx::query_as(
@@ -1649,12 +1655,18 @@ async fn a_superseded_session_appears_on_the_revocation_feed(pool: PgPool) {
     let sessions = SessionRepository::new(&state.pool);
     let jkt = "another-stable-thumbprint";
     let ttl = chrono::Utc::now() + chrono::Duration::seconds(3600);
-    sessions.revoke_and_create(jkt, user_id, ttl).await.unwrap();
+    sessions
+        .revoke_and_create(jkt, user_id, ttl, None)
+        .await
+        .unwrap();
 
     let (_, before) = feed_get(&app, "?since=0", Some(&auth)).await;
     let cursor = before["next_since"].as_i64().unwrap();
 
-    sessions.revoke_and_create(jkt, user_id, ttl).await.unwrap();
+    sessions
+        .revoke_and_create(jkt, user_id, ttl, None)
+        .await
+        .unwrap();
 
     let (status, body) = feed_get(&app, &format!("?since={cursor}"), Some(&auth)).await;
     assert_eq!(status, StatusCode::OK, "{body:?}");
@@ -1774,4 +1786,301 @@ async fn a_cursor_behind_the_retention_window_is_refused_not_silently_skipped(po
         "since=0 is the rebuild cursor and must always be accepted: {page:?}"
     );
     assert_eq!(page["events"].as_array().unwrap().len(), 1);
+}
+
+// ===========================================================================
+// Audience restriction (RFC 8707 resource indicators)
+// ===========================================================================
+//
+// Access tokens are opaque session ids validated by introspection, so the
+// audience lives on the session and is reported as `aud`. A token requested
+// for resource A must be refused wherever audience B is checked - by
+// introspection when the resource server names itself, and by the resource
+// server comparing `aud`. A token requested with no resource is first-party:
+// its audience is the issuer.
+
+const API_A: &str = "https://api-a.example";
+const API_B: &str = "https://api-b.example";
+
+/// Runs authorize (optionally with `resource`) and the code exchange
+/// (optionally with its own `resource`), returning the token response.
+async fn tokens_for(
+    app: &Router,
+    state: &AppState,
+    email: &str,
+    authorize_resource: Option<&str>,
+    token_resource: Option<&str>,
+) -> (StatusCode, Value, SigningKey) {
+    let password = b"audience restriction password";
+    let user_id: Uuid = register_user(app, email, password).await.parse().unwrap();
+    seed_client(state, "test-client", "https://rp.example.com/callback").await;
+    let browser_session_id = seed_browser_session(state, user_id).await;
+    let cookie = format!("{BROWSER_SESSION_COOKIE}={browser_session_id}");
+
+    let (verifier, challenge) = pkce_pair();
+    let mut authorize_path = format!(
+        "/v1/oidc/authorize?response_type=code&client_id=test-client&redirect_uri={}&scope=openid&code_challenge={}&code_challenge_method=S256",
+        urlencoding_lite("https://rp.example.com/callback"),
+        challenge,
+    );
+    if let Some(resource) = authorize_resource {
+        authorize_path.push_str(&format!("&resource={}", urlencoding_lite(resource)));
+    }
+    let ((status, body), location) =
+        send(app, "GET", &authorize_path, None, &[("cookie", &cookie)]).await;
+    assert!(status.is_redirection(), "authorize: {status} {body:?}");
+    let code = url::Url::parse(&location.unwrap())
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .map(|(_, v)| v.to_string())
+        .expect("authorize must issue a code");
+
+    let dpop_key = random_signing_key();
+    let proof = create_dpop_proof(&dpop_key, "POST", "https://broauth.test/v1/oidc/token");
+    let mut form = vec![
+        ("grant_type", "authorization_code"),
+        ("code", code.as_str()),
+        ("redirect_uri", "https://rp.example.com/callback"),
+        ("client_id", "test-client"),
+        ("code_verifier", verifier.as_str()),
+    ];
+    if let Some(resource) = token_resource {
+        form.push(("resource", resource));
+    }
+    let (status, body) = send_form(app, "/v1/oidc/token", &form, &[("DPoP", &proof)]).await;
+    (status, body, dpop_key)
+}
+
+#[sqlx::test]
+async fn a_token_minted_for_one_resource_is_refused_for_another(pool: PgPool) {
+    let (state, _guard) = test_state(pool).await;
+    let app = router(state.clone());
+    let (status, body, _key) =
+        tokens_for(&app, &state, "aud-a@example.com", Some(API_A), Some(API_A)).await;
+    assert_eq!(status, StatusCode::OK, "token: {body:?}");
+    let token = body["access_token"].as_str().unwrap().to_string();
+
+    let (_, plain) = send_form(&app, "/v1/oidc/introspect", &[("token", &token)], &[]).await;
+    assert_eq!(plain["active"], json!(true), "{plain:?}");
+    assert_eq!(
+        plain["aud"],
+        json!(API_A),
+        "introspection must report the token's audience: {plain:?}"
+    );
+
+    let (_, as_a) = send_form(
+        &app,
+        "/v1/oidc/introspect",
+        &[("token", &token), ("resource", API_A)],
+        &[],
+    )
+    .await;
+    assert_eq!(
+        as_a["active"],
+        json!(true),
+        "resource server A must accept its own token: {as_a:?}"
+    );
+
+    let (_, as_b) = send_form(
+        &app,
+        "/v1/oidc/introspect",
+        &[("token", &token), ("resource", API_B)],
+        &[],
+    )
+    .await;
+    assert_eq!(
+        as_b,
+        json!({"active": false}),
+        "a token minted for resource A must be inactive to resource B"
+    );
+}
+
+#[sqlx::test]
+async fn a_first_party_session_has_the_issuer_as_its_audience(pool: PgPool) {
+    let (state, _guard) = test_state(pool).await;
+    let app = router(state);
+    register_user(
+        &app,
+        "aud-first-party@example.com",
+        b"a perfectly good password",
+    )
+    .await;
+    let (session_id, _key) = login_user(
+        &app,
+        "aud-first-party@example.com",
+        b"a perfectly good password",
+    )
+    .await;
+
+    let (_, body) = send_form(&app, "/v1/oidc/introspect", &[("token", &session_id)], &[]).await;
+    assert_eq!(body["aud"], json!("https://broauth.test"), "{body:?}");
+    let (_, as_api) = send_form(
+        &app,
+        "/v1/oidc/introspect",
+        &[("token", &session_id), ("resource", API_A)],
+        &[],
+    )
+    .await;
+    assert_eq!(
+        as_api,
+        json!({"active": false}),
+        "a first-party session must not be accepted by an external resource server"
+    );
+}
+
+#[sqlx::test]
+async fn a_resource_bound_token_is_refused_by_first_party_endpoints_but_not_userinfo(pool: PgPool) {
+    let (state, _guard) = test_state(pool).await;
+    let app = router(state.clone());
+    let (status, body, key) = tokens_for(
+        &app,
+        &state,
+        "aud-first-party-refusal@example.com",
+        Some(API_A),
+        Some(API_A),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "token: {body:?}");
+    let token = body["access_token"].as_str().unwrap().to_string();
+
+    let me_proof = create_dpop_proof_with_ath(&key, "GET", "https://broauth.test/v1/me", &token);
+    let ((me_status, me_body), _) = send(
+        &app,
+        "GET",
+        "/v1/me",
+        None,
+        &[
+            ("DPoP", &me_proof),
+            ("Authorization", &format!("DPoP {token}")),
+        ],
+    )
+    .await;
+    assert_eq!(
+        me_status,
+        StatusCode::UNAUTHORIZED,
+        "a token for an external resource must not act as a first-party session: {me_body:?}"
+    );
+
+    let ui_proof =
+        create_dpop_proof_with_ath(&key, "GET", "https://broauth.test/v1/oidc/userinfo", &token);
+    let ((ui_status, ui_body), _) = send(
+        &app,
+        "GET",
+        "/v1/oidc/userinfo",
+        None,
+        &[
+            ("DPoP", &ui_proof),
+            ("Authorization", &format!("DPoP {token}")),
+        ],
+    )
+    .await;
+    assert_eq!(
+        ui_status,
+        StatusCode::OK,
+        "OIDC Core 5.3: userinfo accepts the access token the token endpoint issued: {ui_body:?}"
+    );
+}
+
+#[sqlx::test]
+async fn the_token_request_cannot_change_the_authorized_resource(pool: PgPool) {
+    let (state, _guard) = test_state(pool).await;
+    let app = router(state.clone());
+    let (status, body, _key) = tokens_for(
+        &app,
+        &state,
+        "aud-swap@example.com",
+        Some(API_A),
+        Some(API_B),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body:?}");
+    assert_eq!(body["error"], json!("invalid_target"), "{body:?}");
+}
+
+#[sqlx::test]
+async fn a_refresh_cannot_change_the_resource_and_keeps_the_original_audience(pool: PgPool) {
+    let (state, _guard) = test_state(pool).await;
+    let app = router(state.clone());
+    let (status, body, key) = tokens_for(
+        &app,
+        &state,
+        "aud-refresh@example.com",
+        Some(API_A),
+        Some(API_A),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "token: {body:?}");
+    let refresh = body["refresh_token"].as_str().unwrap().to_string();
+
+    let proof = create_dpop_proof(&key, "POST", "https://broauth.test/v1/oidc/token");
+    let (status, body) = send_form(
+        &app,
+        "/v1/oidc/token",
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", &refresh),
+            ("client_id", "test-client"),
+            ("resource", API_B),
+        ],
+        &[("DPoP", &proof)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body:?}");
+    assert_eq!(body["error"], json!("invalid_target"), "{body:?}");
+
+    let proof = create_dpop_proof(&key, "POST", "https://broauth.test/v1/oidc/token");
+    let (status, body) = send_form(
+        &app,
+        "/v1/oidc/token",
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", &refresh),
+            ("client_id", "test-client"),
+        ],
+        &[("DPoP", &proof)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "refresh: {body:?}");
+    let refreshed = body["access_token"].as_str().unwrap().to_string();
+    let (_, info) = send_form(&app, "/v1/oidc/introspect", &[("token", &refreshed)], &[]).await;
+    assert_eq!(
+        info["aud"],
+        json!(API_A),
+        "a refreshed token keeps the authorized audience: {info:?}"
+    );
+}
+
+#[sqlx::test]
+async fn authorize_rejects_a_resource_that_is_not_an_absolute_uri_without_a_fragment(pool: PgPool) {
+    let (state, _guard) = test_state(pool).await;
+    let app = router(state.clone());
+    let user_id: Uuid = register_user(
+        &app,
+        "aud-bad-resource@example.com",
+        b"a perfectly good password",
+    )
+    .await
+    .parse()
+    .unwrap();
+    seed_client(&state, "test-client", "https://rp.example.com/callback").await;
+    let browser_session_id = seed_browser_session(&state, user_id).await;
+    let cookie = format!("{BROWSER_SESSION_COOKIE}={browser_session_id}");
+    let (_verifier, challenge) = pkce_pair();
+    for bad in ["relative/path", "https://api.example/x#fragment"] {
+        let path = format!(
+            "/v1/oidc/authorize?response_type=code&client_id=test-client&redirect_uri={}&scope=openid&code_challenge={}&code_challenge_method=S256&resource={}",
+            urlencoding_lite("https://rp.example.com/callback"),
+            challenge,
+            urlencoding_lite(bad),
+        );
+        let ((status, body), location) =
+            send(&app, "GET", &path, None, &[("cookie", &cookie)]).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "resource {bad:?} must be refused, not issued a code (location: {location:?}): {body:?}"
+        );
+        assert_eq!(body["error"], json!("invalid_target"), "{body:?}");
+    }
 }

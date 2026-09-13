@@ -181,6 +181,9 @@ const server = createServer(async (req, res) => {
       const authUrl = client.buildAuthorizationUrl(registered, {
         redirect_uri: REDIRECT_URI,
         scope: "openid",
+        // RFC 8707: the access token is for API_BASE and only API_BASE. The API
+        // checks `aud`, so this token cannot be replayed at any other API.
+        resource: API_BASE,
         code_challenge: await client.calculatePKCECodeChallenge(codeVerifier),
         code_challenge_method: "S256",
         state,

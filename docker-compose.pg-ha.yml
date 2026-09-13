@@ -1,0 +1,190 @@
+# Postgres high availability for BroAuth.
+#
+#   docker compose -p broauth-pgha \
+#     -f docker-compose.yml -f docker-compose.pg-ha.yml up -d --wait --build
+#
+# Replaces the single Postgres container - the database single point of
+# failure - with:
+#
+#   pg1, pg2, pg3        Postgres 18, each run by Patroni. One primary, two
+#                        streaming replicas, one of them synchronous: a commit
+#                        is acknowledged only once it is on two nodes
+#                        (docker/patroni/patroni.yml explains RPO 0).
+#   etcd1, etcd2, etcd3  The consensus store Patroni elects the primary through.
+#                        Three members, so it survives losing any one.
+#   postgres             HAProxy, the single database endpoint. It routes every
+#                        connection to whichever node is currently primary.
+#
+# The service NAMED `postgres` becomes the router, so broauth-server's
+# DATABASE_URL (host `postgres`) and everything else in docker-compose.yml is
+# unchanged: the coordinator never knows which node is primary, and a failover
+# is a reconnect.
+#
+# This is multi-node, never multi-primary. Exactly one node accepts writes at a
+# time and Patroni fences the old one before promoting another; BroAuth's
+# atomic statements (single-use codes, recovery secrets, replay caches,
+# advisory locks) keep their meaning because they still run against one
+# serializable history.
+#
+# What it tolerates, measured by scripts/pg-ha-failover-drill.sh: loss of the
+# primary, with automatic promotion and no acknowledged commit lost. What it
+# does not: losing two of the three Postgres nodes stops writes (strict
+# synchronous mode chooses consistency), and losing two of three etcd members
+# stops elections. HAProxy is itself one container here; production runs two
+# behind a virtual IP or uses a DNS/Kubernetes service in its place.
+#
+# Use a separate project name (-p). Volumes are per project, so this never
+# touches the default stack's data - and that data is not migrated into the
+# new cluster.
+#
+# Every password below is a LOCAL-DEV-ONLY value, exactly like those in
+# docker-compose.yml; BROAUTH_DB_PASSWORD must match its DATABASE_URL.
+
+x-patroni-node: &patroni-node
+  build:
+    context: .
+    dockerfile: docker/patroni/Dockerfile
+  image: broauth-patroni:dev
+  restart: unless-stopped
+  healthcheck:
+    test:
+      - CMD
+      - python3
+      - -c
+      - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8008/health', timeout=2)"
+    interval: 3s
+    timeout: 3s
+    retries: 40
+  depends_on:
+    etcd1:
+      condition: service_healthy
+    etcd2:
+      condition: service_healthy
+    etcd3:
+      condition: service_healthy
+
+x-patroni-env: &patroni-env
+  PATRONI_ETCD3_HOSTS: etcd1:2379,etcd2:2379,etcd3:2379
+  PATRONI_SUPERUSER_USERNAME: postgres
+  PATRONI_SUPERUSER_PASSWORD: pgha_dev_superuser_password
+  PATRONI_REPLICATION_USERNAME: replicator
+  PATRONI_REPLICATION_PASSWORD: pgha_dev_replication_password
+  BROAUTH_DB_PASSWORD: broauth_dev_password
+
+x-etcd: &etcd
+  image: quay.io/coreos/etcd:v3.5.17
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD", "etcdctl", "--endpoints=http://127.0.0.1:2379", "endpoint", "health"]
+    interval: 3s
+    timeout: 3s
+    retries: 20
+
+services:
+  postgres:
+    image: haproxy:3.0-alpine
+    environment: !reset {}
+    volumes: !override
+      - ./docker/patroni/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    restart: unless-stopped
+    # Healthy only while a commit can be acknowledged - a primary AND a
+    # synchronous standby (docker/patroni/haproxy.cfg) - so broauth-server
+    # never starts against a primary whose every commit would block.
+    healthcheck: !override
+      test: ["CMD-SHELL", "printf 'GET /ready HTTP/1.0\\r\\n\\r\\n' | nc -w 2 127.0.0.1 8404 | grep -q ' 200 '"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+    depends_on:
+      pg1:
+        condition: service_started
+      pg2:
+        condition: service_started
+      pg3:
+        condition: service_started
+
+  pg1:
+    <<: *patroni-node
+    environment:
+      <<: *patroni-env
+      PATRONI_NAME: pg1
+      PATRONI_RESTAPI_CONNECT_ADDRESS: pg1:8008
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: pg1:5432
+    volumes:
+      - pg1-data:/var/lib/postgresql
+
+  pg2:
+    <<: *patroni-node
+    environment:
+      <<: *patroni-env
+      PATRONI_NAME: pg2
+      PATRONI_RESTAPI_CONNECT_ADDRESS: pg2:8008
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: pg2:5432
+    volumes:
+      - pg2-data:/var/lib/postgresql
+
+  pg3:
+    <<: *patroni-node
+    environment:
+      <<: *patroni-env
+      PATRONI_NAME: pg3
+      PATRONI_RESTAPI_CONNECT_ADDRESS: pg3:8008
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: pg3:5432
+    volumes:
+      - pg3-data:/var/lib/postgresql
+
+  etcd1:
+    <<: *etcd
+    command: &etcd-command
+      - etcd
+      - --name=etcd1
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd1:2379
+      - --listen-peer-urls=http://0.0.0.0:2380
+      - --initial-advertise-peer-urls=http://etcd1:2380
+      - --initial-cluster=etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380
+      - --initial-cluster-state=new
+      - --initial-cluster-token=broauth-pg-ha
+    volumes:
+      - etcd1-data:/etcd-data
+
+  etcd2:
+    <<: *etcd
+    command:
+      - etcd
+      - --name=etcd2
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd2:2379
+      - --listen-peer-urls=http://0.0.0.0:2380
+      - --initial-advertise-peer-urls=http://etcd2:2380
+      - --initial-cluster=etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380
+      - --initial-cluster-state=new
+      - --initial-cluster-token=broauth-pg-ha
+    volumes:
+      - etcd2-data:/etcd-data
+
+  etcd3:
+    <<: *etcd
+    command:
+      - etcd
+      - --name=etcd3
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd3:2379
+      - --listen-peer-urls=http://0.0.0.0:2380
+      - --initial-advertise-peer-urls=http://etcd3:2380
+      - --initial-cluster=etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380
+      - --initial-cluster-state=new
+      - --initial-cluster-token=broauth-pg-ha
+    volumes:
+      - etcd3-data:/etcd-data
+
+volumes:
+  pg1-data:
+  pg2-data:
+  pg3-data:
+  etcd1-data:
+  etcd2-data:
+  etcd3-data:

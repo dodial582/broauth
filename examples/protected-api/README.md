@@ -78,7 +78,7 @@ BROAUTH_REVOCATION_FEED_TOKEN=<the same string> BROAUTH_FEED_POLL_MS=5000 \
 ```
 
 ```js
-createVerifier({ issuer, cache: { feedToken, pollIntervalMs: 5000 } });
+createVerifier({ issuer, audience, cache: { feedToken, pollIntervalMs: 5000 } });
 ```
 ```python
 verify_dpop.enable_cache(issuer=..., feed_token=..., poll_interval=5.0)

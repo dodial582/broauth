@@ -13,6 +13,10 @@
 //                  service at. Used to check `htu`. Set it explicitly behind a
 //                  proxy: deriving it from the Host header would let a caller
 //                  choose the value their own proof is checked against.
+//   API_AUDIENCE   default API_BASE_URL - this service's identifier: the exact
+//                  `resource` clients request tokens for (RFC 8707). A token
+//                  whose `aud` differs is refused, so a token issued for some
+//                  other API cannot be replayed here.
 //   BROAUTH_ISSUER default http://localhost:8080
 import { createServer } from "node:http";
 import { createVerifier, DpopError } from "./dpop-verifier.mjs";
@@ -20,6 +24,7 @@ import { createVerifier, DpopError } from "./dpop-verifier.mjs";
 const PORT = Number(process.env.API_PORT ?? 4000);
 const BASE = process.env.API_BASE_URL ?? `http://localhost:${PORT}`;
 const ISSUER = process.env.BROAUTH_ISSUER ?? "http://localhost:8080";
+const AUDIENCE = process.env.API_AUDIENCE ?? BASE;
 
 // Caching is OFF unless BROAUTH_REVOCATION_FEED_TOKEN is set. The default
 // path introspects every request and revokes immediately; turning caching on
@@ -37,6 +42,7 @@ const MAX_INTROSPECT_PER_S = Number(process.env.BROAUTH_MAX_INTROSPECTIONS_PER_S
 const STALE_IF_ERROR_MS = Number(process.env.BROAUTH_STALE_IF_ERROR_MS ?? 60000);
 const verify = createVerifier({
   issuer: ISSUER,
+  audience: AUDIENCE,
   ...(FEED_TOKEN
     ? {
         cache: {

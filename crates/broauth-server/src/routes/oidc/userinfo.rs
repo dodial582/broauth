@@ -2,7 +2,7 @@ use axum::Json;
 use axum::extract::State;
 use serde::Serialize;
 
-use crate::dpop::AuthenticatedSession;
+use crate::dpop::OidcAccessToken;
 use crate::error::ServerError;
 use crate::repository::UserRepository;
 use crate::state::AppState;
@@ -30,7 +30,7 @@ pub struct UserInfoResponse {
 /// on just one of the two.
 pub async fn userinfo(
     State(app_state): State<AppState>,
-    session: AuthenticatedSession,
+    session: OidcAccessToken,
 ) -> Result<Json<UserInfoResponse>, ServerError> {
     let users = UserRepository::new(&app_state.pool);
     let user = users

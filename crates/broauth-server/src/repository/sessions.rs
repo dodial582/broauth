@@ -8,6 +8,10 @@ pub struct SessionRow {
     pub dpop_jkt: String,
     pub expires_at: DateTime<Utc>,
     pub revoked_at: Option<DateTime<Utc>>,
+    /// RFC 8707 audience: the resource server this access token was issued
+    /// for. `None` is a first-party token whose audience is the issuer itself
+    /// (migrations/0027_audience_restriction.sql).
+    pub audience: Option<String>,
 }
 
 pub struct SessionRepository<'a> {
@@ -24,12 +28,14 @@ impl<'a> SessionRepository<'a> {
         user_id: Uuid,
         dpop_jkt: &str,
         expires_at: DateTime<Utc>,
+        audience: Option<&str>,
     ) -> Result<Uuid, sqlx::Error> {
         let row = sqlx::query!(
-            r#"INSERT INTO sessions (user_id, dpop_jkt, expires_at) VALUES ($1, $2, $3) RETURNING id"#,
+            r#"INSERT INTO sessions (user_id, dpop_jkt, expires_at, audience) VALUES ($1, $2, $3, $4) RETURNING id"#,
             user_id,
             dpop_jkt,
             expires_at,
+            audience,
         )
         .fetch_one(self.pool)
         .await?;
@@ -50,7 +56,7 @@ impl<'a> SessionRepository<'a> {
     pub async fn find_active_by_id(&self, id: Uuid) -> Result<Option<SessionRow>, sqlx::Error> {
         sqlx::query_as!(
             SessionRow,
-            r#"SELECT id, user_id, dpop_jkt, expires_at, revoked_at FROM sessions
+            r#"SELECT id, user_id, dpop_jkt, expires_at, revoked_at, audience FROM sessions
                WHERE id = $1 AND revoked_at IS NULL AND expires_at > now()"#,
             id,
         )
@@ -139,6 +145,7 @@ impl<'a> SessionRepository<'a> {
         dpop_jkt: &str,
         user_id: Uuid,
         expires_at: DateTime<Utc>,
+        audience: Option<&str>,
     ) -> Result<Uuid, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
 
@@ -190,10 +197,11 @@ impl<'a> SessionRepository<'a> {
         }
 
         let row = sqlx::query!(
-            r#"INSERT INTO sessions (user_id, dpop_jkt, expires_at) VALUES ($1, $2, $3) RETURNING id"#,
+            r#"INSERT INTO sessions (user_id, dpop_jkt, expires_at, audience) VALUES ($1, $2, $3, $4) RETURNING id"#,
             user_id,
             dpop_jkt,
             expires_at,
+            audience,
         )
         .fetch_one(&mut *tx)
         .await?;

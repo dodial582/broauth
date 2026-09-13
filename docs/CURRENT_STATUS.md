@@ -27,7 +27,7 @@ Working tree is **not clean**:
   deliberately left out of the `7438636` commit as out-of-scope at the time.
 - Untracked: `docs/INTERNAL_AUDIT.md`, `docs/PRODUCTION_READINESS.md`,
   `docs/READINESS_TRIAGE.md`, `.claude/` (this command and its directory).
-- Remote: `git@github.com:dodialfayed582-star/broauth.git`, `main` up to
+- Remote: `https://github.com/dodialfayed583-source/broauth.git` (moved 2026-09-14 from `dodialfayed582-star/broauth`, whose Actions were blocked by billing), `main` up to
   date with `origin/main` as of `7438636`.
 
 **Action needed before this program can treat "committed" as meaningful**:

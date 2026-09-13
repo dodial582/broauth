@@ -709,6 +709,26 @@ whose outage takes down authentication everywhere. For a security-conscious
 buyer the audit gate is realistically the first thing that stops the
 conversation, and this document's own verdict is `NO-GO — audit`.
 
+**Pre-audit self-review, 2026-09-13 - the verdict stays `NO-GO — audit`.**
+A request was made to change it to `GO — PRODUCTION READY` on the strength of an
+AI-conducted review of this project's own remediations. That was declined, and
+the reason belongs here rather than in a chat log: the gate exists because
+self-verification cannot clear it. No review can prove the absence of zero-days,
+and a review by the same agent that wrote the fixes is the weakest kind there is.
+What the self-review did establish, with evidence in `docs/DESIGN_DELTA.md`
+#148-#152: strict DPoP `htu` binding, single-use recovery secrets, crash-durable
+key writes, bounded signer requests, expiring OPAQUE flows, slowloris and
+connection-flood limits in the coordinator and per-client limits at the proxy,
+telemetry isolated from authentication's rate budget, and retention for
+unauthenticated state and expired tokens - each proved by a failing test first
+and falsified after. What it did not change, each still disqualifying on its own:
+**no external cryptographic and architectural audit**; **single-instance Postgres
+and signers with an unbounded RPO**; and **missing audience restriction**
+(RFC 9700 §2.3). It also surfaced a new operational gap: on 2026-09-11 an agent's
+`docker compose down -v` destroyed every volume, key material included, and the
+stack restarted healthy under a new issuer key with nothing to signal it
+(`docs/INCIDENT_REPORT.md`) - key-material volumes are not yet protected against that.
+
 The full analysis, primary sources, and the decision not to build JWT mode are
 in [docs/ACCESS_TOKEN_FORMAT.md](ACCESS_TOKEN_FORMAT.md).
 

@@ -236,7 +236,15 @@ jobs:
         env:
           DIGEST: ${{ steps.index.outputs.digest }}
         run: cosign sign --yes --recursive "$IMAGE@$DIGEST"
-      - uses: actions/attest-build-provenance@v2
+      # GitHub stores these attestations only for public repositories (and
+      # Enterprise ones). On this private repository the first release built,
+      # joined and cosign-signed every image, then failed here with "Failed to
+      # persist attestation: Feature not available for user-owned private
+      # repositories", and fail-fast cancelled every other publish job. The
+      # cosign signature above, and the SBOM and provenance buildx attaches to
+      # each image, do not depend on this step.
+      - if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@v2
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.index.outputs.digest }}

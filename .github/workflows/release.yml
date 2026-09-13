@@ -43,6 +43,7 @@ jobs:
       sha: ${{ steps.commit.outputs.sha }}
       version: ${{ steps.commit.outputs.version }}
       owner: ${{ steps.commit.outputs.owner }}
+      edge: ${{ steps.edge.outputs.edge }}
     steps:
       - id: commit
         env:
@@ -59,6 +60,25 @@ jobs:
             echo "version=$version"
             echo "owner=${OWNER,,}"
           } >> "$GITHUB_OUTPUT"
+      # `edge` means "the newest green commit on main", so only the release of
+      # the current tip may move it. CI runs for different commits finish in any
+      # order; without this, CI for an older commit finishing last would move
+      # `edge` back onto that older commit. `sha-<commit>` tags always publish.
+      - id: edge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.commit.outputs.sha }}
+        run: |
+          edge=false
+          if [ "$GITHUB_EVENT_NAME" = "workflow_run" ]; then
+            tip=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+            if [ "$tip" = "$SHA" ]; then
+              edge=true
+            else
+              echo "::notice::$SHA is no longer the tip of main ($tip); publishing sha-$SHA without moving edge"
+            fi
+          fi
+          echo "edge=$edge" >> "$GITHUB_OUTPUT"
       # A tag push does not run CI, so its commit must already have a
       # successful CI run on main. No green run, no release.
       - name: require a successful CI run for a tagged commit
@@ -190,7 +210,7 @@ jobs:
           images: ${{ env.IMAGE }}
           tags: |
             type=raw,value=sha-${{ needs.gate.outputs.sha }}
-            type=raw,value=edge,enable=${{ github.event_name == 'workflow_run' }}
+            type=raw,value=edge,enable=${{ needs.gate.outputs.edge == 'true' }}
             type=raw,value=${{ needs.gate.outputs.version }},enable=${{ needs.gate.outputs.version != '' }}
       - name: join the platform images into one multi-arch tag
         working-directory: ${{ runner.temp }}/digests

@@ -83,6 +83,42 @@ Order is load-bearing - the coordinator's own `config::load` has **no generation
 
 **What this quickstart does not do**: it is not §7's pre-launch checklist satisfied - `ISSUER_URL` is still `http://localhost:8080` (fails item 5), `BIND_ADDR` equivalents are not overridden for external reachability (item 6), and no admin credential has been minted or moved off `SECRETS_DIR` (item 8). Treat `docker compose up` as the fastest path to a real, working, register→login→verify cycle for development and evaluation - not as a shortcut past any item in §7.
 
+## 3b. Deploying the published, signed images
+
+Every commit that passes CI on `main`, and every `v*.*.*` tag on such a commit,
+is built and published to GitHub Container Registry by
+`.github/workflows/release.yml`. Each image carries an SBOM and build
+provenance and is signed keyless with Sigstore, and the release is smoke-tested
+by deploying those exact images and completing a real login. To run them
+instead of building from source:
+
+```bash
+export BROAUTH_VERSION=1.2.3      # a release, or sha-<40-hex commit> for any green main commit
+cosign verify ghcr.io/<owner>/broauth-server:$BROAUTH_VERSION \
+  --certificate-identity-regexp '^https://github.com/<owner>/<repo>/.github/workflows/release.yml@' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+docker compose -f docker-compose.yml -f docker-compose.release.yml up -d --wait
+```
+
+`BROAUTH_VERSION` is required; the overlay refuses to resolve without it.
+`pull_policy: always` means Compose never silently builds from source instead.
+Verify the signer and setup images the same way. The images are `linux/amd64`.
+
+## 3c. Availability: restarts and Postgres HA
+
+Every long-running service (`postgres`, the signers, `broauth-server`) has
+`restart: unless-stopped`, enforced in CI by `scripts/check-compose-restart.sh`.
+A crashed or OOM-killed process is restarted without an operator.
+`scripts/self-healing-drill.sh` crashes each one and measures recovery
+(`docs/DESIGN_DELTA.md`). Docker does **not** restart a container stopped with
+`docker stop` or `docker kill`, and it does not restart a container for merely
+being unhealthy.
+
+For database node loss, run Postgres as three Patroni nodes with synchronous
+replication: `docker-compose.pg-ha.yml` (header comment for the command,
+`docs/DESIGN_DELTA.md` #156 for the measured failover). Neither replaces
+backups (§6): losing every volume loses every node.
+
 ## 4. Health verification
 
 **Closed** (release blocker B2 - this section previously stated no health endpoint existed; it now does, wired into `routes::router`/`routes::router_without_rate_limits` directly, see `docs/RUNBOOK.md` for full detail): `GET /health` on `broauth-server` returns `200 {"status":"healthy"}` only when Postgres answers `SELECT 1`, enough signers are configured to ever reach `min_signers` again, and every configured signer answers a plain `GET` within 2 seconds - otherwise `503 {"status":"unhealthy","reason":"..."}` naming exactly which component(s) failed. `docs/RUNBOOK.md` documents every possible `reason` string and the operator action for each; that document, not this section, is the source of truth for `/health` going forward.

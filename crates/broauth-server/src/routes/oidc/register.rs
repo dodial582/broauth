@@ -21,6 +21,14 @@ use crate::util::base64_encode;
 /// docs/DESIGN_DELTA.md item 50.
 const SUPPORTED_AUTH_METHODS: [&str; 2] = ["none", "client_secret_post"];
 
+/// Registration is open and unauthenticated, and every redirect URI is stored,
+/// so both the count and the length are bounded (`tests/request_limits_tests.rs`):
+/// without them one call could write megabytes to `oauth_clients`. Ten covers
+/// any real client (production, staging, loopback and a native-app scheme);
+/// 2048 characters is the de facto URL ceiling browsers and proxies honour.
+pub const MAX_REDIRECT_URIS: usize = 10;
+pub const MAX_REDIRECT_URI_LEN: usize = 2048;
+
 #[derive(Deserialize)]
 pub struct RegisterClientRequest {
     redirect_uris: Vec<String>,
@@ -68,11 +76,12 @@ pub async fn register_client(
     // `redirect_uris` is spec-OPTIONAL in general, but REQUIRED for any
     // client using a redirection flow - the only kind this provider
     // implements (docs/DESIGN_DELTA.md item 49).
-    if req.redirect_uris.is_empty() {
+    if req.redirect_uris.is_empty() || req.redirect_uris.len() > MAX_REDIRECT_URIS {
         return Err(OidcError::InvalidRedirectUri);
     }
     for uri in &req.redirect_uris {
-        if url::Url::parse(uri).is_err() {
+        // RFC 6749 §3.1.2: a redirection endpoint URI MUST NOT include a fragment.
+        if uri.len() > MAX_REDIRECT_URI_LEN || uri.contains('#') || url::Url::parse(uri).is_err() {
             return Err(OidcError::InvalidRedirectUri);
         }
     }

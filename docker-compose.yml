@@ -25,6 +25,8 @@
 
 services:
   postgres:
+    # Self-healing: restarts after a crash or host reboot (scripts/check-compose-restart.sh).
+    restart: unless-stopped
     image: postgres:18
     environment:
       POSTGRES_USER: broauth
@@ -50,6 +52,8 @@ services:
     # of a host port mapping.
 
   signer1:
+    # Self-healing: restarts after a crash or host reboot (scripts/check-compose-restart.sh).
+    restart: unless-stopped
     build:
       context: .
       dockerfile: docker/broauth-signer.Dockerfile
@@ -70,6 +74,8 @@ services:
       retries: 10
 
   signer2:
+    # Self-healing: restarts after a crash or host reboot (scripts/check-compose-restart.sh).
+    restart: unless-stopped
     build:
       context: .
       dockerfile: docker/broauth-signer.Dockerfile
@@ -90,6 +96,8 @@ services:
       retries: 10
 
   signer3:
+    # Self-healing: restarts after a crash or host reboot (scripts/check-compose-restart.sh).
+    restart: unless-stopped
     build:
       context: .
       dockerfile: docker/broauth-signer.Dockerfile
@@ -159,6 +167,8 @@ services:
         condition: service_healthy
 
   broauth-server:
+    # Self-healing: restarts after a crash or host reboot (scripts/check-compose-restart.sh).
+    restart: unless-stopped
     build:
       context: .
       dockerfile: docker/broauth-server.Dockerfile

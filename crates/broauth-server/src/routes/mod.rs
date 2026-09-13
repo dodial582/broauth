@@ -8,6 +8,7 @@ mod session;
 mod totp;
 
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::http::{HeaderName, Method, header};
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::routing::{delete, get, post};
@@ -16,6 +17,15 @@ use tower_http::services::{ServeDir, ServeFile};
 
 use crate::rate_limit;
 use crate::state::AppState;
+
+/// Ceiling on any request body this API reads. axum's per-extractor default
+/// was 2 MiB, so with `serve::DEFAULT_MAX_CONNECTIONS` (8192) connections open
+/// one client could hold ~16 GiB of buffered bodies. The largest legitimate
+/// request is far smaller: OPAQUE messages are a few hundred bytes, and a
+/// client registration is bounded by `oidc::register`'s own limits to ~21 KiB.
+/// A larger body is refused with 413 before it is parsed
+/// (`tests/request_limits_tests.rs`).
+pub const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024;
 
 /// The Phase 4 browser login page (`broauth-web`'s wasm-bindgen output +
 /// its `index.html`) - a sibling crate directory, resolved relative to
@@ -237,6 +247,7 @@ pub fn router(state: AppState) -> Router {
         .merge(machine)
         .merge(telemetry)
         .with_state(state)
+        .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .nest_service(
             "/v1/oidc/login",
             ServeDir::new(login_page_dir()).append_index_html_on_directories(true),
@@ -288,6 +299,7 @@ pub fn router_without_rate_limits(state: AppState) -> Router {
         .merge(machine_routes())
         .merge(observability_routes())
         .with_state(state)
+        .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .nest_service(
             "/v1/oidc/login",
             ServeDir::new(login_page_dir()).append_index_html_on_directories(true),

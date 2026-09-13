@@ -920,3 +920,46 @@ Item 71 above and the admin-credential residual gap named in item 66 were flagge
 
     **Test status for #153-#156.** Full `cargo test --workspace` against a fresh Postgres 18: **251 passed, 0 failed, 34 ignored** (235 before, plus the 16 new tests). Seven mutations, one per fix - the first-party audience rule, introspection's `resource` check, the token endpoint's `resource` check, the round-2 failover, the nonce TTL, and each verifier's `aud` check - were each caught by a failing test, and every file was restored byte-identical. Offline clippy (`SQLX_OFFLINE=true`, no `DATABASE_URL`, both changed crates cleaned first) with `-D warnings`, `cargo fmt --check` and `cargo deny check` are clean. Node verifier suite 18/18, Python 15/15, the Rust contract runner 2/2 with case B7. The SDK's 5 live-server tests could not run: nothing was listening on port 8090, which they target.
 
+157. **Request bodies and client registration are bounded; the revocation-feed token no longer leaks its length.** Found by sweeping for unauthenticated memory and storage amplification.
+
+    *Red first.* `tests/request_limits_tests.rs` (5 tests) against the unchanged server. Every one of these was accepted with 201: a 1 MiB body to `POST /v1/oidc/register`; 1,000 redirect URIs in one registration; one 8 KiB redirect URI; and a redirect URI with a fragment, which RFC 6749 §3.1.2 forbids. An ordinary four-URI registration passed as the control. `broauth-signer`'s `tests/body_limit_tests.rs` sent a 1 MiB body with a valid bearer token to `/sign/round1`; it was read and parsed, answering 503 (no key package) rather than 413.
+
+    *Why it mattered.* No body limit was configured anywhere, so each extractor used axum's default of 2 MiB. With up to 8,192 connections (#151) that is ~16 GiB of request bodies held at once. Registration is open and unauthenticated, and it stored every redirect URI, so one call could write megabytes to `oauth_clients` permanently, 100 times a minute per IP.
+
+    *Change.* A 64 KiB `DefaultBodyLimit` on both server routers and 256 KiB on the signer router; larger bodies get 413 before parsing. Registration accepts at most 10 redirect URIs of at most 2,048 characters, none with a fragment. After the change, 5/5 limit tests and 36/36 OIDC tests pass, and the signer's complete 3-of-5 DKG protocol test passes under its limit (4/4).
+
+    *Hardening, not a proven defect.* The revocation feed compared its bearer token byte by byte after an early return on length mismatch, so response timing disclosed the configured token's length. It now compares SHA-256 digests with `subtle::ConstantTimeEq`. No test can reliably prove a timing difference, so this is recorded as hardening. The other secret comparisons (client secret, PKCE verifier, recovery secret, signer bearer token) already used `ct_eq`.
+
+    *Not fixed, stated plainly.* Signers are still served with bare `axum::serve`: no header-read timeout and no connection cap, unlike the coordinator (#150, #151). They are reachable only on the internal network, but anything on that network can hold their connections open.
+
+158. **CI's main job could not pass, and nothing published images. Both fixed: a database for the test job, and a release workflow that publishes signed, attested images only for commits CI passed.**
+
+    *The CI defect, reproduced before it was fixed.* `ci.yml`'s `test` job ran `cargo test --workspace` with no Postgres service and no `DATABASE_URL`. The job ran in a clean `git worktree` of `8961452` (no `.env` - it is gitignored, and a developer's local copy had been masking this). Compilation succeeded from the `.sqlx` cache, then every `#[sqlx::test]` panicked with `DATABASE_URL must be set: EnvVar(NotPresent)`. The fix is not just adding a database. With `DATABASE_URL` set, compile-time query checks go online against the CI database, which is empty and unmigrated, and fail with `relation ... does not exist` (observed locally against a fresh database). So the job now has a Postgres 18 service, `DATABASE_URL`, and `SQLX_OFFLINE: "true"`. Verified in the clean worktree against an empty database with zero tables: compiled offline, and `oidc_tests` passed 36/36, since each `sqlx::test` creates and migrates its own database. `ignored-integration-tests` had the same latent trap - `DATABASE_URL` without offline mode - and gets the same setting. The job also now runs `scripts/check-compose-restart.sh` (#159).
+
+    *Release pipeline.* `.github/workflows/release.yml`, no human step:
+    - **Trigger:** a successful CI run on `main` (`workflow_run`, conclusion `success`), or a pushed `v*.*.*` tag. A tag does not run CI, so for a tag the `gate` job queries the Actions API and refuses to release a commit without a successful CI run.
+    - **Images:** it builds all six (server, signer, dkg-setup, admin-setup, admin-disable-user, Patroni) from that exact commit. It pushes them to GHCR with an SBOM and max-mode provenance, signs each digest keyless with cosign (bound to the workflow's OIDC identity, no stored key), and publishes a GitHub build-provenance attestation.
+    - **Smoke test:** a job verifies every signature against the release workflow's identity, deploys the published images with `docker-compose.release.yml` and `--no-build`, and runs `examples/quickstart.mjs`. That is a real register, OPAQUE login, OIDC code flow and ID-token signature check against the images it just published. An image that cannot serve a login fails the release.
+
+    `docker-compose.release.yml` is the operator's path to the same images: `pull_policy: always` on every BroAuth service, and a required `BROAUTH_VERSION`. `docker compose config` resolved all five BroAuth services to registry images, and failed as intended when `BROAUTH_VERSION` was unset.
+
+    *What was and was not verified.* Both workflows pass `actionlint` 1.7.7 with its shellcheck integration. One SC2129 finding in the release workflow was fixed. Neither workflow has run on GitHub: that happens only when these commits are pushed, and nothing here pushes. Images are `linux/amd64` only; building the Rust images for arm64 under QEMU was left out, not attempted.
+
+159. **Self-healing: every long-running service restarts after a crash, enforced in CI and measured by crashing each one.**
+
+    *Red.* No long-running service in `docker-compose.yml` had a restart policy; only the one-shot `dkg-setup` set one (`"no"`). A crashed `postgres`, signer or `broauth-server` - an OOM kill, a panic, a host reboot - stayed down until someone noticed. The new `scripts/check-compose-restart.sh` failed on both the default and the HA shape, naming `broauth-server`, `postgres`, `signer1`, `signer2` and `signer3` (`postgres` is the HAProxy router in the HA overlay, which already had one).
+
+    *What Docker actually does, measured before designing the drill.* With `restart: unless-stopped`, a throwaway container stopped with `docker kill -s KILL` was **not** restarted: restart count stayed 0 and status `exited`, because Docker treats `docker kill` as a deliberate stop. The same container, with its process killed by `kill -9` from the host PID namespace (a privileged helper with `--pid=host`, the way the kernel OOM killer kills), was restarted: count 0 -> 1, status `running`. A drill built on `docker kill` would have reported a false failure, and a guard built only on configuration would never have learned this.
+
+    *Green.* `restart: unless-stopped` on all five services; the guard passes on both compose shapes and runs in CI. Falsified: removing `signer2`'s policy turned it red, and the file was restored byte-identical. `scripts/self-healing-drill.sh` ran on a fresh project. It crashed each process with SIGKILL from the host PID namespace and polled once a second for a restart plus a healthy `/health` and a successful client registration:
+
+    | Crashed | Restarts | Recovered after |
+    |---|---|---|
+    | `broauth-server` | 1 | 1.6 s |
+    | `signer2` | 1 | 1.5 s |
+    | `postgres` | 1 | 1.5 s |
+
+    The user registered before the first crash logged in after the last one, and the signer came back reloading its encrypted key share from its volume, with no operator input.
+
+    *Limits.* The signer's recovery time says less than the others: with 2-of-3 signing and a spare, and a registration probe that uses no signer at all, the probe would have passed with `signer2` still down. Its restart count is the evidence that it came back. One run on one host. Docker restarts crashed containers, not unhealthy ones, and not ones an operator stopped. The live stack that was already running keeps its old container configuration until it is recreated.
+

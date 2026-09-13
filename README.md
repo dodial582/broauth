@@ -54,6 +54,11 @@ Node and Python to copy. Meet that cost at minute five, not at hour two.
 The Compose stack ships local-dev-only secrets. Read
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) and rotate them before real users reach it.
 
+To run the images CI published instead of building them, verify their Sigstore
+signature and use `docker-compose.release.yml` (DEPLOYMENT §3b). Every
+long-running service restarts after a crash, and `docker-compose.pg-ha.yml` runs
+Postgres as three synchronously replicated nodes (§3c).
+
 ## Measured
 
 Every number below was produced by a drill or benchmark in this repository and

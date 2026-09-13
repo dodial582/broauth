@@ -1,0 +1,189 @@
+name: Release
+
+# Publishes signed, attested container images - with no human step - and only
+# for a commit whose CI run passed:
+#
+#   * every green CI run on main  -> images tagged sha-<commit> and edge
+#   * a pushed v*.*.* tag         -> images tagged with the version, after
+#                                    confirming CI passed on the tagged commit
+#
+# Then it pulls what it just published, by digest, deploys it with
+# docker-compose.release.yml, and runs a real register -> login -> OIDC flow
+# against it. A published image that cannot serve a login fails the release.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.workflow_run.head_sha || github.sha }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  gate:
+    name: CI passed on this exact commit
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' || github.event.workflow_run.conclusion == 'success'
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+      version: ${{ steps.commit.outputs.version }}
+      owner: ${{ steps.commit.outputs.owner }}
+    steps:
+      - id: commit
+        env:
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "workflow_run" ]; then
+            sha="$RUN_SHA"; version=""
+          else
+            sha="$GITHUB_SHA"; version="${GITHUB_REF_NAME#v}"
+          fi
+          {
+            echo "sha=$sha"
+            echo "version=$version"
+            echo "owner=${OWNER,,}"
+          } >> "$GITHUB_OUTPUT"
+      # A tag push does not run CI, so its commit must already have a
+      # successful CI run on main. No green run, no release.
+      - name: require a successful CI run for a tagged commit
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.commit.outputs.sha }}
+        run: |
+          conclusion=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow CI \
+            --commit "$SHA" --json conclusion --jq '[.[] | select(.conclusion == "success")] | length')
+          if [ "${conclusion:-0}" -lt 1 ]; then
+            echo "::error::no successful CI run for $SHA - push to main and let CI pass before tagging"
+            exit 1
+          fi
+
+  images:
+    name: build, publish, sign, attest (${{ matrix.image }})
+    needs: gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - image: broauth-server
+            dockerfile: docker/broauth-server.Dockerfile
+          - image: broauth-signer
+            dockerfile: docker/broauth-signer.Dockerfile
+          - image: broauth-dkg-setup
+            dockerfile: docker/dkg-setup.Dockerfile
+          - image: broauth-admin-setup
+            dockerfile: docker/admin-setup.Dockerfile
+          - image: broauth-admin-disable-user
+            dockerfile: docker/admin-disable-user.Dockerfile
+          - image: broauth-patroni
+            dockerfile: docker/patroni/Dockerfile
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ needs.gate.outputs.owner }}/${{ matrix.image }}
+          tags: |
+            type=raw,value=sha-${{ needs.gate.outputs.sha }}
+            type=raw,value=edge,enable=${{ github.event_name == 'workflow_run' }}
+            type=raw,value=${{ needs.gate.outputs.version }},enable=${{ needs.gate.outputs.version != '' }}
+          labels: |
+            org.opencontainers.image.revision=${{ needs.gate.outputs.sha }}
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+      - uses: sigstore/cosign-installer@v3
+      - name: sign the pushed digest (keyless, bound to this workflow)
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ needs.gate.outputs.owner }}/${{ matrix.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "$IMAGE@$DIGEST"
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ env.REGISTRY }}/${{ needs.gate.outputs.owner }}/${{ matrix.image }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+  smoke:
+    name: deploy the published images and log in through them
+    needs: [gate, images]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    env:
+      BROAUTH_REGISTRY: ghcr.io/${{ needs.gate.outputs.owner }}
+      BROAUTH_VERSION: sha-${{ needs.gate.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@v3
+      - name: every image verifies against this workflow's identity
+        env:
+          IDENTITY: ^https://github.com/${{ github.repository }}/.github/workflows/release.yml@
+        run: |
+          for image in broauth-server broauth-signer broauth-dkg-setup broauth-admin-setup; do
+            cosign verify "$BROAUTH_REGISTRY/$image:$BROAUTH_VERSION" \
+              --certificate-identity-regexp "$IDENTITY" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+            echo "verified $image"
+          done
+      - name: deploy from the registry, never building
+        run: docker compose -f docker-compose.yml -f docker-compose.release.yml up -d --wait --no-build
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: register, log in, complete OIDC, verify the ID token (examples/quickstart.mjs)
+        run: |
+          npm --prefix sdk/broauth-client ci
+          npm --prefix sdk/broauth-client run build
+          node examples/quickstart.mjs
+      - name: logs on failure
+        if: failure()
+        run: docker compose -f docker-compose.yml -f docker-compose.release.yml logs
+      - name: tear down (ephemeral runner)
+        if: always()
+        run: docker compose -f docker-compose.yml -f docker-compose.release.yml down -v

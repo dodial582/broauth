@@ -1,0 +1,39 @@
+# Run the PUBLISHED, signed images instead of building from source.
+#
+#   export BROAUTH_VERSION=1.2.3        # a release tag, or sha-<40 hex> for any main commit
+#   docker compose -f docker-compose.yml -f docker-compose.release.yml up -d --wait
+#
+# Images come from GitHub Container Registry, published by
+# .github/workflows/release.yml only after CI passed on that exact commit.
+# Verify one before you run it (keyless Sigstore signature bound to the
+# release workflow):
+#
+#   cosign verify ghcr.io/<owner>/broauth-server:$BROAUTH_VERSION \
+#     --certificate-identity-regexp '^https://github.com/<owner>/<repo>/.github/workflows/release.yml@' \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com
+#
+# BROAUTH_REGISTRY defaults to this repository's owner namespace; set it when
+# you mirror images elsewhere. `pull_policy: always` guarantees the registry
+# image is used - Compose never falls back to building from docker-compose.yml.
+x-release-image: &release
+  pull_policy: always
+
+services:
+  broauth-server:
+    <<: *release
+    image: ${BROAUTH_REGISTRY:-ghcr.io/dodialfayed582-star}/broauth-server:${BROAUTH_VERSION:?set BROAUTH_VERSION to a published tag}
+  dkg-setup:
+    <<: *release
+    image: ${BROAUTH_REGISTRY:-ghcr.io/dodialfayed582-star}/broauth-dkg-setup:${BROAUTH_VERSION:?set BROAUTH_VERSION to a published tag}
+  signer1:
+    <<: *release
+    image: ${BROAUTH_REGISTRY:-ghcr.io/dodialfayed582-star}/broauth-signer:${BROAUTH_VERSION:?set BROAUTH_VERSION to a published tag}
+  signer2:
+    <<: *release
+    image: ${BROAUTH_REGISTRY:-ghcr.io/dodialfayed582-star}/broauth-signer:${BROAUTH_VERSION:?set BROAUTH_VERSION to a published tag}
+  signer3:
+    <<: *release
+    image: ${BROAUTH_REGISTRY:-ghcr.io/dodialfayed582-star}/broauth-signer:${BROAUTH_VERSION:?set BROAUTH_VERSION to a published tag}
+  admin-setup:
+    <<: *release
+    image: ${BROAUTH_REGISTRY:-ghcr.io/dodialfayed582-star}/broauth-admin-setup:${BROAUTH_VERSION:?set BROAUTH_VERSION to a published tag}

@@ -744,6 +744,17 @@ measured HA topology (#156), with the limits stated above. It also surfaced a ne
 stack restarted healthy under a new issuer key with nothing to signal it
 (`docs/INCIDENT_REPORT.md`) - key-material volumes are not yet protected against that.
 
+**Productization pass, 2026-09-13 - the verdict stays `NO-GO — audit`.**
+`docs/DESIGN_DELTA.md` #157-#159 record three things. Unauthenticated request
+bodies and client registrations were unbounded, and are now limited, proved red
+first. CI's main test job could never pass, because it had no database
+(reproduced in a clean checkout); it is fixed. A release workflow now publishes
+signed, attested images only for commits CI passed, and smoke-tests them with a
+real login. And every long-running service restarts after a crash, measured at
+1.5-1.6 s by killing each one. Neither workflow has run on GitHub yet, since
+nothing was pushed, and none of this is a substitute for the external audit
+that gates this verdict.
+
 The full analysis, primary sources, and the decision not to build JWT mode are
 in [docs/ACCESS_TOKEN_FORMAT.md](ACCESS_TOKEN_FORMAT.md).
 

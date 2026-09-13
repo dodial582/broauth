@@ -13,6 +13,31 @@ jobs:
   test:
     name: fmt, clippy, test
     runs-on: ubuntu-latest
+    # `cargo test --workspace` includes every `#[sqlx::test]`, and each one
+    # panics with "DATABASE_URL must be set" when there is no database.
+    # Reproduced in a clean worktree with no .env: this job as previously
+    # written could not pass. SQLX_OFFLINE keeps compile-time query checks on
+    # the committed .sqlx cache - with a DATABASE_URL present they would
+    # otherwise query this empty database and fail with "relation does not
+    # exist". Verified: offline compile plus an empty database passes
+    # oidc_tests 36/36, since each sqlx::test creates and migrates its own.
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: broauth
+          POSTGRES_PASSWORD: broauth_ci_password
+          POSTGRES_DB: broauth_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U broauth -d broauth_ci"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://broauth:broauth_ci_password@localhost:5432/broauth_ci
+      SQLX_OFFLINE: "true"
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -21,6 +46,11 @@ jobs:
           targets: wasm32-unknown-unknown
       - name: cargo fmt --check
         run: cargo fmt --all -- --check
+      # A long-running service without a restart policy stays down after a
+      # crash or reboot. Falsified: removing `restart:` from any one service
+      # in docker-compose.yml turns this red.
+      - name: every long-running compose service restarts after a crash
+        run: ./scripts/check-compose-restart.sh
       - name: cargo clippy (all targets, warnings as errors)
         run: cargo clippy --workspace --all-targets -- -D warnings
       # Builds the wasm32 guest these tests load (`cargo test` does not - it is
@@ -74,6 +104,9 @@ jobs:
           --health-retries 10
     env:
       DATABASE_URL: postgres://broauth:broauth_ci_password@localhost:5432/broauth_ci
+      # Same reason as the `test` job: keep query checks on the .sqlx cache
+      # rather than this empty, unmigrated database.
+      SQLX_OFFLINE: "true"
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable

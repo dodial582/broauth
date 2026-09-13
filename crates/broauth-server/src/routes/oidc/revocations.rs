@@ -162,14 +162,14 @@ pub struct RevocationsResponse {
 /// Constant-time comparison so the configured secret cannot be recovered a
 /// byte at a time from response timing.
 fn secret_matches(configured: &str, presented: &str) -> bool {
-    if configured.len() != presented.len() {
-        return false;
-    }
-    configured
-        .bytes()
-        .zip(presented.bytes())
-        .fold(0u8, |acc, (a, b)| acc | (a ^ b))
-        == 0
+    // Compared as SHA-256 digests in constant time. Comparing the raw strings
+    // returned early on a length mismatch, so response timing disclosed the
+    // configured token's length; digests are always 32 bytes.
+    use sha2::{Digest, Sha256};
+    use subtle::ConstantTimeEq;
+    Sha256::digest(configured.as_bytes())
+        .ct_eq(&Sha256::digest(presented.as_bytes()))
+        .into()
 }
 
 pub async fn revocations(

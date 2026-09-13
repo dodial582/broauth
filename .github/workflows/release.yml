@@ -3,6 +3,8 @@ name: Release
 # Publishes signed, attested container images - with no human step - and only
 # for a commit whose CI run passed:
 #
+# Every image is published for linux/amd64 and linux/arm64 under one tag.
+#
 #   * every green CI run on main  -> images tagged sha-<commit> and edge
 #   * a pushed v*.*.* tag         -> images tagged with the version, after
 #                                    confirming CI passed on the tagged commit
@@ -73,18 +75,19 @@ jobs:
           fi
 
   images:
-    name: build, publish, sign, attest (${{ matrix.image }})
+    name: build ${{ matrix.target.image }} (${{ matrix.arch.platform }})
     needs: gate
-    runs-on: ubuntu-latest
+    # Native runners for each architecture: building the Rust images for arm64
+    # under QEMU emulation on an amd64 runner is many times slower. Each build
+    # pushes by digest only; the `publish` job joins the two into one tag.
+    runs-on: ${{ matrix.arch.runner }}
     permissions:
       contents: read
       packages: write
-      id-token: write
-      attestations: write
     strategy:
       fail-fast: true
       matrix:
-        include:
+        target:
           - image: broauth-server
             dockerfile: docker/broauth-server.Dockerfile
           - image: broauth-signer
@@ -97,10 +100,84 @@ jobs:
             dockerfile: docker/admin-disable-user.Dockerfile
           - image: broauth-patroni
             dockerfile: docker/patroni/Dockerfile
+        arch:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.gate.outputs.sha }}
+      - id: arch
+        env:
+          PLATFORM: ${{ matrix.arch.platform }}
+        run: echo "pair=${PLATFORM//\//-}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.target.dockerfile }}
+          platforms: ${{ matrix.arch.platform }}
+          labels: org.opencontainers.image.revision=${{ needs.gate.outputs.sha }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ needs.gate.outputs.owner }}/${{ matrix.target.image }},push-by-digest=true,name-canonical=true,push=true
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha,scope=${{ matrix.target.image }}-${{ steps.arch.outputs.pair }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.target.image }}-${{ steps.arch.outputs.pair }}
+      - name: record the digest for the manifest list
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.target.image }}-${{ steps.arch.outputs.pair }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: publish multi-arch, sign, attest (${{ matrix.image }})
+    needs: [gate, images]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: true
+      matrix:
+        image:
+          - broauth-server
+          - broauth-signer
+          - broauth-dkg-setup
+          - broauth-admin-setup
+          - broauth-admin-disable-user
+          - broauth-patroni
+    env:
+      IMAGE: ghcr.io/${{ needs.gate.outputs.owner }}/${{ matrix.image }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digests-${{ matrix.image }}-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/digests
+      - name: both architectures were built
+        run: |
+          count=$(find "$RUNNER_TEMP/digests" -type f | wc -l)
+          if [ "$count" -ne 2 ]; then
+            echo "::error::expected 2 platform digests (amd64, arm64), found $count"
+            exit 1
+          fi
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -110,41 +187,52 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.REGISTRY }}/${{ needs.gate.outputs.owner }}/${{ matrix.image }}
+          images: ${{ env.IMAGE }}
           tags: |
             type=raw,value=sha-${{ needs.gate.outputs.sha }}
             type=raw,value=edge,enable=${{ github.event_name == 'workflow_run' }}
             type=raw,value=${{ needs.gate.outputs.version }},enable=${{ needs.gate.outputs.version != '' }}
-          labels: |
-            org.opencontainers.image.revision=${{ needs.gate.outputs.sha }}
-      - id: build
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ${{ matrix.dockerfile }}
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          provenance: mode=max
-          sbom: true
-          cache-from: type=gha,scope=${{ matrix.image }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
-      - uses: sigstore/cosign-installer@v3
-      - name: sign the pushed digest (keyless, bound to this workflow)
+      - name: join the platform images into one multi-arch tag
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          # shellcheck disable=SC2046
+          docker buildx imagetools create \
+            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
+            $(printf "$IMAGE@sha256:%s " *)
+      - id: index
+        name: resolve the manifest list digest, and require both platforms in it
         env:
-          IMAGE: ${{ env.REGISTRY }}/${{ needs.gate.outputs.owner }}/${{ matrix.image }}
-          DIGEST: ${{ steps.build.outputs.digest }}
-        run: cosign sign --yes "$IMAGE@$DIGEST"
+          SHA: ${{ needs.gate.outputs.sha }}
+        run: |
+          raw=$(docker buildx imagetools inspect "$IMAGE:sha-$SHA" --raw)
+          for platform in amd64 arm64; do
+            jq -e --arg a "$platform" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $a)' <<< "$raw" > /dev/null \
+              || { echo "::error::$IMAGE:sha-$SHA has no linux/$platform image"; exit 1; }
+          done
+          digest=$(docker buildx imagetools inspect "$IMAGE:sha-$SHA" --format '{{json .Manifest}}' | jq -r .digest)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: sigstore/cosign-installer@v3
+      - name: sign the manifest list and every platform image (keyless, bound to this workflow)
+        env:
+          DIGEST: ${{ steps.index.outputs.digest }}
+        run: cosign sign --yes --recursive "$IMAGE@$DIGEST"
       - uses: actions/attest-build-provenance@v2
         with:
-          subject-name: ${{ env.REGISTRY }}/${{ needs.gate.outputs.owner }}/${{ matrix.image }}
-          subject-digest: ${{ steps.build.outputs.digest }}
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.index.outputs.digest }}
           push-to-registry: true
 
   smoke:
-    name: deploy the published images and log in through them
-    needs: [gate, images]
-    runs-on: ubuntu-latest
+    name: deploy the published images and log in through them (${{ matrix.runner }})
+    needs: [gate, publish]
+    # On both architectures: each runner pulls the multi-arch tag and gets its
+    # own platform's image, so an arm64 image that builds but cannot serve a
+    # login fails the release too.
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
     permissions:
       contents: read
       packages: read

@@ -43,6 +43,7 @@ totp-rs = { version = "6.0.0", default-features = false, features = ["otpauth", 
 # new dependency-tree weight, just the first place this crate uses it
 # directly rather than only linking against it through another crate's API.
 tracing = "0.1.44"
+broauth-serve = { version = "0.1.0", path = "../broauth-serve" }
 # Without an installed subscriber, `tracing` events are real no-ops -
 # nothing prints anywhere, ever. `main.rs` installs a minimal one so the
 # prune task's debug/info logging is actually visible, not just structurally

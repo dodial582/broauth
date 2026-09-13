@@ -200,7 +200,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         listener,
         app,
         shutdown_signal(),
-        broauth_server::serve::ServeConfig { max_connections },
+        broauth_server::serve::ServeConfig {
+            max_connections,
+            on_refused: || broauth_server::metrics::CONNECTIONS_REFUSED_TOTAL.inc(),
+        },
     )
     .await?;
 

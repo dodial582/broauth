@@ -486,6 +486,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "broauth-serve"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "http-body",
+ "hyper",
+ "hyper-util",
+ "tokio",
+ "tower",
+ "tracing",
+]
+
+[[package]]
 name = "broauth-server"
 version = "0.1.0"
 dependencies = [
@@ -498,6 +511,7 @@ dependencies = [
  "broauth-frost",
  "broauth-opaque",
  "broauth-policy-host",
+ "broauth-serve",
  "broauth-signer",
  "broauth-signing-input",
  "broauth-token",
@@ -537,6 +551,7 @@ dependencies = [
  "base64 0.23.1",
  "broauth-durable-file",
  "broauth-frost",
+ "broauth-serve",
  "http-body-util",
  "rand 0.8.8",
  "serde",

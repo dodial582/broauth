@@ -157,6 +157,7 @@ async fn connections_beyond_the_ceiling_are_refused_with_503_until_one_closes() 
     const CEILING: usize = 2;
     let (addr, _stop) = start_server_with(ServeConfig {
         max_connections: CEILING,
+        ..ServeConfig::default()
     })
     .await;
 

@@ -12,6 +12,7 @@ pub mod age_identity;
 pub mod auth;
 pub mod error;
 pub mod routes;
+pub mod serve;
 pub mod state;
 pub mod storage;
 mod util;

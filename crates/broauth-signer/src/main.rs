@@ -54,9 +54,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let app = broauth_signer::routes::router(state);
     let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    let max_connections = env::var("SIGNER_MAX_CONNECTIONS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(broauth_signer::serve::SIGNER_DEFAULT_MAX_CONNECTIONS);
+    broauth_signer::serve::run_with(
+        listener,
+        app,
+        shutdown_signal(),
+        broauth_signer::serve::ServeConfig {
+            max_connections,
+            ..broauth_signer::serve::ServeConfig::default()
+        },
+    )
+    .await?;
 
     Ok(())
 }

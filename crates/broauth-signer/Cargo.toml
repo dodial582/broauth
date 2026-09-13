@@ -11,6 +11,7 @@ axum = "0.8.9"
 base64 = "0.23.1"
 broauth-durable-file = { version = "0.1.0", path = "../broauth-durable-file" }
 broauth-frost = { version = "0.1.0", path = "../broauth-frost" }
+broauth-serve = { version = "0.1.0", path = "../broauth-serve" }
 rand = { version = "0.8", features = ["getrandom"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"

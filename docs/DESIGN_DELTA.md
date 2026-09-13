@@ -963,3 +963,25 @@ Item 71 above and the admin-credential residual gap named in item 66 were flagge
 
     *Limits.* The signer's recovery time says less than the others: with 2-of-3 signing and a spare, and a registration probe that uses no signer at all, the probe would have passed with `signer2` still down. Its restart count is the evidence that it came back. One run on one host. Docker restarts crashed containers, not unhealthy ones, and not ones an operator stopped. The live stack that was already running keeps its old container configuration until it is recreated.
 
+160. **Signers get the coordinator's connection limits, through one shared accept loop; release images are multi-arch.** This closes the two open items #157 and #158 named.
+
+    *Red.* `broauth-signer/tests/connection_limits_tests.rs` serves the real signer router through `broauth_signer::serve::run_with`, the entry point `main.rs` uses, and opens real TCP connections. It was first wired to the signer's existing bare `axum::serve`. Three of four tests failed:
+    - a connection that sent half a header block was still open after 15 s
+    - an idle keep-alive connection was still open after 15 s
+    - with a ceiling of 2 configured, the first excess connection was served with 200 instead of shed
+
+    The parity test, a normal authenticated request, passed. A flood from anything on the signer network could therefore pin every signer, and with the signers pinned no FROST ceremony completes: registration, recovery, token and ID-token issuance all stop.
+
+    *Change.* The coordinator's hardened accept loop (#150, #151) moved, unchanged in behaviour, into a new crate, `crates/broauth-serve`. It has hyper's header-read timer with a clock, a total body deadline, an idle keep-alive limit, HTTP/1 only, and a connection ceiling that answers excess connections with `503` and `Retry-After`, with the refusals themselves capped. The one coordinator-specific line - incrementing `connections_refused_total` - became a `ServeConfig::on_refused` hook. `broauth_server::serve` and `broauth_signer::serve` both re-export the crate, so the two processes cannot drift apart. Signers default to 1,024 connections (`SIGNER_MAX_CONNECTIONS`); the coordinator already treats a signer's 503 as unavailable and fails over to a spare (#154).
+
+    *Green.* The signer suite passes 4/4. Past the ceiling, **all 20 excess connections were shed with 503 and `Retry-After`**, and capacity came back once a held connection closed. The coordinator's own suite still passes 5/5 on the shared crate. Three mutations of `broauth-serve`, judged by the signer's tests, were each caught, and the file was restored byte-identical:
+    - removing the header-read timeout (2 tests failed)
+    - an effectively unlimited ceiling (the shedding test failed)
+    - removing hyper's timer (3 tests failed)
+
+    Full `cargo test --workspace`: **261 passed, 0 failed, 34 ignored**. Offline clippy with `-D warnings` (the three affected crates cleaned first), `fmt` and `cargo deny` are clean. The signer image builds with `cargo build --locked` against the updated lockfile.
+
+    *Multi-arch releases.* `release.yml` builds every image natively on `ubuntu-24.04` (amd64) and `ubuntu-24.04-arm` (arm64), each pushed by digest with its own SBOM and provenance. A `publish` job refuses unless both platform digests exist. It joins them into one tag with `docker buildx imagetools create`, refuses unless the manifest list contains both `linux/amd64` and `linux/arm64`, signs the list and every platform image with `cosign sign --recursive`, and attests the list. The smoke job then deploys the published tag and completes a real login on both an amd64 and an arm64 runner. No Dockerfile downloads an architecture-specific binary (`wasm-pack` is built from source), and every base image is multi-arch.
+
+    *Not verified here, stated plainly.* No arm64 image has been built on this machine: it has no arm64 emulation, and registering QEMU would change host kernel settings. The Patroni package pin `4.1.5-1.pgdg13+1` was confirmed for amd64 only. Both workflows pass `actionlint` 1.7.7, but neither has run on GitHub - that happens on push, and nothing here pushes. The first run is where an arm64 build failure would appear.
+

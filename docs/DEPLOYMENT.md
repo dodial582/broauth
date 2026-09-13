@@ -49,6 +49,7 @@ No variable in this table has a default that is safe to leave unexamined in prod
 | `SIGNER_BEARER_TOKEN` | **Required** - no default | — | The secret the coordinator authenticates to *this* signer with. **Generate a real random value per signer; never a shared or predictable one** - see §7. |
 | `SIGNER_SECRETS_DIR` | **Required** - no default | — | A directory this process, and only this process, owns. Holds `key-package.age` after DKG. |
 | `SIGNER_BIND_ADDR` | Optional | `127.0.0.1:9100` | **Must override for any real (multi-machine) deployment** - the loopback default is only reachable from the coordinator if both processes happen to share a host. |
+| `SIGNER_MAX_CONNECTIONS` | Optional | `1024` | Ceiling on simultaneous connections. Past it a connection is answered at once with `503` and `Retry-After`, which the coordinator treats as "this signer is unavailable, use a spare". Headers must arrive within 10 s, bodies within 10 s, and idle keep-alive connections close after 10 s - the same limits as the coordinator (`crates/broauth-serve`). The coordinator is a signer's only legitimate client, so the default is far above real use. |
 | `BROAUTH_AGE_IDENTITY` or `BROAUTH_AGE_IDENTITY_FILE` | **Required, exactly one** - no default, no fallback | — | This signer's own distinct identity - see `docs/OPERATIONS.md`. |
 
 ### `dkg-setup` and `admin-setup` (one-shot operator binaries)
@@ -102,7 +103,9 @@ docker compose -f docker-compose.yml -f docker-compose.release.yml up -d --wait
 
 `BROAUTH_VERSION` is required; the overlay refuses to resolve without it.
 `pull_policy: always` means Compose never silently builds from source instead.
-Verify the signer and setup images the same way. The images are `linux/amd64`.
+Verify the signer and setup images the same way. Every image is published for
+`linux/amd64` and `linux/arm64` under one tag. Docker pulls the right one for the
+host, and CI builds and smoke-tests each on native runners of that architecture.
 
 ## 3c. Availability: restarts and Postgres HA
 

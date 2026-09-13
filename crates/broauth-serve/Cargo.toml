@@ -1,0 +1,19 @@
+[package]
+name = "broauth-serve"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "BroAuth's hardened HTTP/1 accept loop: header, body and idle timeouts, and a connection ceiling that sheds load with 503. Shared by the coordinator and the FROST signers."
+
+[dependencies]
+axum = "0.8.9"
+http-body = "1"
+hyper = { version = "1.11.1", features = ["server", "http1"] }
+hyper-util = { version = "0.1.20", features = ["tokio", "server-graceful", "http1"] }
+tokio = { version = "1.53.1", features = ["full"] }
+tower = { version = "0.5.2", features = ["util"] }
+tracing = "0.1.44"
+
+[lints]
+workspace = true

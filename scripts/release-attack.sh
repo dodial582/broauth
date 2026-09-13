@@ -39,6 +39,25 @@ WORK="$(mktemp -d)"
 IMAGES=(broauth-server broauth-signer broauth-dkg-setup broauth-admin-setup broauth-patroni)
 declare -A RESULT
 
+# cosign runs in a container, which cannot use the host's Docker credential
+# helper - the first run got "UNAUTHORIZED: authentication required" for every
+# image and so verified nothing. It gets its own config instead: a GHCR auth
+# entry made from `gh auth token`, in a mode-700 directory, deleted on exit.
+# The token never appears on a command line.
+COSIGN_CFG="$(mktemp -d)"; chmod 700 "$COSIGN_CFG"
+trap 'rm -rf "$COSIGN_CFG"' EXIT
+if gh auth token >/dev/null 2>&1; then
+    python3 - "$COSIGN_CFG/config.json" <<'PY'
+import base64, json, os, subprocess, sys
+token = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, check=True).stdout.strip()
+user = subprocess.run(["gh", "api", "user", "--jq", ".login"], capture_output=True, text=True, check=True).stdout.strip()
+auth = base64.b64encode(f"{user}:{token}".encode()).decode()
+fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f:
+    json.dump({"auths": {"ghcr.io": {"auth": auth}}}, f)
+PY
+fi
+
 record() { RESULT["$1"]="$2"; echo "    [$2] $1"; }
 
 if curl -s -o /dev/null --max-time 2 "$ISSUER/health"; then
@@ -50,7 +69,7 @@ fi
 echo "==> 1. signatures and architectures of $REGISTRY/*:$BROAUTH_VERSION"
 for image in "${IMAGES[@]}"; do
     ref="$REGISTRY/$image:$BROAUTH_VERSION"
-    if docker run --rm -e DOCKER_CONFIG=/dockercfg -v "$HOME/.docker:/dockercfg:ro" "$COSIGN_IMAGE" \
+    if docker run --rm -e DOCKER_CONFIG=/dockercfg -v "$COSIGN_CFG:/dockercfg:ro" "$COSIGN_IMAGE" \
         verify "$ref" \
         --certificate-identity-regexp "^https://github.com/$REPO_SLUG/.github/workflows/release.yml@" \
         --certificate-oidc-issuer https://token.actions.githubusercontent.com \
@@ -60,11 +79,17 @@ for image in "${IMAGES[@]}"; do
         record "signature $image" FAIL; tail -3 "$WORK/cosign-$image.err" | sed 's/^/      /'
     fi
     raw="$(docker buildx imagetools inspect "$ref" --raw 2>/dev/null)"
-    archs="$(python3 -c 'import json,sys; d=json.loads(sys.stdin.read() or "{}"); print(" ".join(sorted({m["platform"]["architecture"] for m in d.get("manifests", []) if m.get("platform", {}).get("os") == "linux"})))' <<<"$raw")"
-    case " $archs " in
-        *" amd64 "*" arm64 "*) record "multi-arch $image ($archs)" PASS ;;
-        *) record "multi-arch $image (${archs:-none})" FAIL ;;
-    esac
+    # Decided by set membership. The first run used a `case` pattern that needed a
+    # separate space around each name, so "amd64 arm64" - both present - FAILed.
+    if archs="$(python3 -c 'import json,sys
+d = json.loads(sys.stdin.read() or "{}")
+found = {m["platform"]["architecture"] for m in d.get("manifests", []) if m.get("platform", {}).get("os") == "linux"}
+print(" ".join(sorted(found)))
+sys.exit(0 if {"amd64", "arm64"} <= found else 1)' <<<"$raw")"; then
+        record "multi-arch $image ($archs)" PASS
+    else
+        record "multi-arch $image (${archs:-none})" FAIL
+    fi
 done
 
 # --- 2. identity ---------------------------------------------------------------
@@ -121,7 +146,11 @@ fi
 # --- 5. signer caps -------------------------------------------------------------
 echo "==> 5. signer connection ceiling and header timeout, from the stack network"
 NETWORK="${PROJECT}_default"
-if docker run --rm --network "$NETWORK" python:3.12-alpine python3 - >"$WORK/signer-probe.log" 2>&1 <<'PY'
+# `-i` is required: without it stdin is not attached, python3 reads an empty
+# script and exits 0. The first run recorded a PASS that way while testing
+# nothing. The image is pulled first so pull output cannot pass for results.
+docker pull -q python:3.12-alpine >/dev/null 2>&1
+if docker run --rm -i --network "$NETWORK" python:3.12-alpine python3 - >"$WORK/signer-probe.log" 2>&1 <<'PY'
 import socket, sys, time
 HOST, PORT, CEILING = "signer2", 9100, 8
 REQ = b"GET /dkg/transport-key HTTP/1.1\r\nHost: signer2\r\n\r\n"
@@ -168,10 +197,16 @@ except socket.timeout:
     print("slowloris connection still open after 20 s"); sys.exit(1)
 closed = time.time() - start
 print(f"slowloris connection closed after {closed:.1f} s")
-sys.exit(0 if shed == 20 and 9 <= closed <= 16 else 1)
+ok = shed == 20 and 9 <= closed <= 16
+print("PROBE_COMPLETED", "ok" if ok else "not ok")
+sys.exit(0 if ok else 1)
 PY
 then
-    record "signer ceiling + header timeout: $(tr '\n' ';' <"$WORK/signer-probe.log")" PASS
+    if grep -q '^PROBE_COMPLETED ok' "$WORK/signer-probe.log"; then
+        record "signer ceiling + header timeout: $(grep -E '^(shed|slowloris)' "$WORK/signer-probe.log" | tr '\n' ';')" PASS
+    else
+        record "signer ceiling + header timeout: probe exited 0 without completing" FAIL
+    fi
 else
     record "signer ceiling + header timeout: $(tr '\n' ';' <"$WORK/signer-probe.log" | cut -c1-300)" FAIL
 fi

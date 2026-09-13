@@ -69,7 +69,13 @@ fi
 echo "==> 1. signatures and architectures of $REGISTRY/*:$BROAUTH_VERSION"
 for image in "${IMAGES[@]}"; do
     ref="$REGISTRY/$image:$BROAUTH_VERSION"
-    if docker run --rm -e DOCKER_CONFIG=/dockercfg -v "$COSIGN_CFG:/dockercfg:ro" "$COSIGN_IMAGE" \
+    # As the invoking user, with a writable HOME. The cosign image runs as UID
+    # 65532, which cannot read the mode-600 auth file, so it silently fell back to
+    # anonymous access (UNAUTHORIZED). Run as this user instead and its HOME is
+    # `/`, where cosign cannot create its Rekor key cache (mkdir /.sigstore:
+    # permission denied).
+    if docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+        -e DOCKER_CONFIG=/dockercfg -v "$COSIGN_CFG:/dockercfg:ro" "$COSIGN_IMAGE" \
         verify "$ref" \
         --certificate-identity-regexp "^https://github.com/$REPO_SLUG/.github/workflows/release.yml@" \
         --certificate-oidc-issuer https://token.actions.githubusercontent.com \

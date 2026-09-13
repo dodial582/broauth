@@ -293,6 +293,12 @@ jobs:
       # leaves both copies stale each exit 1; a clean tree exits 0.
       - name: wasm bundle matches a fresh build (both committed copies)
         run: ./scripts/build-wasm.sh --check
+      # The drift check above builds inside its own container, so nothing had
+      # installed wasm-pack on the runner: the first real run of this job got
+      # past the drift check and then failed with `wasm-pack: command not
+      # found` (exit 127). Pinned to the version scripts/build-wasm.sh uses.
+      - name: install wasm-pack 0.15.0
+        run: cargo install wasm-pack --version 0.15.0 --locked
       - name: broauth-web wasm-bindgen-test (real headless Chrome, docs/AUDIT_NOTES.md's closed "zero automated tests" gap)
         working-directory: crates/broauth-web
         # ubuntu-latest ships Chrome preinstalled (actions/runner-images); wasm-pack

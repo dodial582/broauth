@@ -38,7 +38,23 @@ jobs:
     env:
       DATABASE_URL: postgres://broauth:broauth_ci_password@localhost:5432/broauth_ci
       SQLX_OFFLINE: "true"
+      # No debug info and no incremental caches: they are most of target/'s size
+      # and nothing in CI reads them. Debug assertions stay on, so the tests
+      # exercise exactly the same checks.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     steps:
+      # The first real CI run died here: "No space left on device" from the
+      # runner itself, after clippy, the policy-sandbox guest and six minutes of
+      # test-binary builds filled the disk - so the runner could not even upload
+      # the job's log. These preinstalled toolchains are never used by this
+      # project, and removing them is the standard way to reclaim space.
+      - name: free runner disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -107,7 +123,23 @@ jobs:
       # Same reason as the `test` job: keep query checks on the .sqlx cache
       # rather than this empty, unmigrated database.
       SQLX_OFFLINE: "true"
+      # No debug info and no incremental caches: they are most of target/'s size
+      # and nothing in CI reads them. Debug assertions stay on, so the tests
+      # exercise exactly the same checks.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     steps:
+      # The first real CI run died here: "No space left on device" from the
+      # runner itself, after clippy, the policy-sandbox guest and six minutes of
+      # test-binary builds filled the disk - so the runner could not even upload
+      # the job's log. These preinstalled toolchains are never used by this
+      # project, and removing them is the standard way to reclaim space.
+      - name: free runner disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       # e2e_real_processes.rs spawns the real broauth-server/dkg-setup/
@@ -131,7 +163,24 @@ jobs:
     # actually run in CI either. This job builds and runs the real compose
     # stack and drives both live-server test files against it.
     runs-on: ubuntu-latest
+    env:
+      # No debug info and no incremental caches: they are most of target/'s size
+      # and nothing in CI reads them. Debug assertions stay on, so the tests
+      # exercise exactly the same checks.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     steps:
+      # The first real CI run died here: "No space left on device" from the
+      # runner itself, after clippy, the policy-sandbox guest and six minutes of
+      # test-binary builds filled the disk - so the runner could not even upload
+      # the job's log. These preinstalled toolchains are never used by this
+      # project, and removing them is the standard way to reclaim space.
+      - name: free runner disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: docker compose up --wait --build

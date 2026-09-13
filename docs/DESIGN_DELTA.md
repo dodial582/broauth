@@ -1005,3 +1005,21 @@ Item 71 above and the admin-credential residual gap named in item 66 were flagge
 
     The repository is private (the unauthenticated API returns 404), so "denied" does not distinguish unpublished images from private ones. Nothing was substituted: locally built images are not the published artifacts, and a run against them would not answer the question. The HA failover (#156), DPoP bounds and signer limits (#160) have been measured only against locally built images.
 
+162. **CI ran for the first time, and found real defects the author's local verification could not.** Every CI run on the previous repository (`dodialfayed582-star/broauth`, back to at least 2026-09-08) was marked failed without executing a single step. Each job had zero steps and no runner, and GitHub's annotation was: "The job was not started because recent account payments have failed or your spending limit needs to be increased." A forced re-run confirmed the block. The project moved to `dodialfayed583-source/broauth` with its full history (`main` and the audit branch, remote commits verified against local). There, CI run `34782800068` on `2d08f78` was the first to execute these jobs at all. `docker-compose.release.yml` now defaults to the new registry namespace.
+
+    **(a) An outdated test, contradicting #154.** `mid_ceremony_failure_tests.rs` asserted that a signer answering round 1 and failing round 2 must fail the ceremony, "never a silent fallback onto the idle third signer". #154 deliberately made that ceremony restart without the failed signer. The test was `#[ignore]`d, and CI was the only thing that ran it, so it was never re-run locally. CI reported `Ok(Credential { ... })` where the test expected an error. It is replaced by two tests that keep the safety property in both directions:
+    - **Spare present (3-of-2):** the request succeeds and the credential verifies against the real DKG group key.
+    - **No spare (2-of-2):** the ceremony fails, and the error names round 2.
+
+    Both pass. Mutations, each caught with `credential.rs` restored byte-identical:
+    - making a round-2 failure return an error instead of excluding the signer failed the spare test
+    - removing "round2" from the quorum error failed the no-spare test
+
+    **(b) The wasm build was not reproducible - a moving base-image tag.** The `broauth-web` job's byte-for-byte check reported both committed copies of `broauth_web_bg.wasm` stale. Committed: 332,392 bytes, `4896e05a...`. CI's fresh build: 331,364 bytes, `ec75383b...`. No compiled source had changed: since the bundle's last rebuild (`b1ae651`) the only input changes were HTML, a test file, and two new server-side workspace crates in `Cargo.lock`. The same check on this machine at HEAD passed, and so did a clean worktree at `b1ae651`. The difference was the compiler. CI's log reads `rustc 1.98.1` and the local build `rustc 1.98.0`. The registry resolves:
+    - `rust:1.98-bookworm` -> `sha256:9a73a508...`, identical to `rust:1.98.1-bookworm`
+    - `rust:1.98.0-bookworm` -> `sha256:82150a52...`, the locally cached image and the one that built the committed bundle
+
+    Every Rust stage in `docker/` used the moving tag, so the release images carried the same gap. All of them are now pinned to `rust:1.98.0-bookworm@sha256:82150a52ec202c1b14d7817e14516c392bb7f5cfebd88f1ed531cb37ebd39922`, and `scripts/build-wasm.sh` says why. Post-pin, `scripts/build-wasm.sh --check` built with `rustc 1.98.0` and reported both committed copies matching byte for byte. That shows the pin resolves to the environment that produced the committed bundle. It cannot show a second machine reproducing it, since that digest was already cached here. The cross-machine proof is the next CI run, which must pull exactly this digest.
+
+    **(c) `cargo test` in the `fmt, clippy, test` job: pending.**
+

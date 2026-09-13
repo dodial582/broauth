@@ -8,7 +8,7 @@
 # Build context is the repo root (a Cargo workspace) - see
 # broauth-server.Dockerfile's comment for why the whole `crates/` tree is
 # copied even though only broauth-signer's own dependency graph compiles.
-FROM rust:1.98-bookworm AS builder
+FROM rust:1.98.0-bookworm@sha256:82150a52ec202c1b14d7817e14516c392bb7f5cfebd88f1ed531cb37ebd39922 AS builder
 WORKDIR /build
 
 COPY Cargo.toml Cargo.lock ./

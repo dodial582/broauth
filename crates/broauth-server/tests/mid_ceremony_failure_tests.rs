@@ -1,21 +1,19 @@
-//! Release-gate re-verification, P2 Test C: the one named gap
-//! `docs/DESIGN_DELTA.md` item 107 and `docs/AUDIT_NOTES.md` both already
-//! state honestly but neither had an automated test for - "a signer that
-//! answers round1 but goes down before round2 of that *same* ceremony is
-//! not failed over mid-ceremony." `frost_sign_ceremony`
-//! (`crates/broauth-server/src/credential.rs`) only retries/skips signers
-//! at round1; its round2 loop iterates the fixed `participants` list round1
-//! already committed to and propagates the first error with `?`, no
-//! fallback onto any spare.
+//! A signer that answers round 1 of a FROST ceremony and then dies before
+//! round 2 - against real signers, through a proxy that forwards round 1 to
+//! a real key share and answers round 2 with 503.
 //!
-//! This test proves that claim directly rather than trusting the comment:
-//! a real 3-of-2 topology (matching the documented production default,
-//! `docs/DESIGN_DELTA_DRAFT_B1.md`) where a genuine spare signer exists and
-//! is never even asked, because round1 already found 2 honest participants
-//! before reaching it - then one of *those two already-selected*
-//! participants fails at round2. Expected, per the gap's own description:
-//! the ceremony fails outright, cleanly, with no partial credential -
-//! never a silent fallback onto the idle spare.
+//! This file used to assert the ceremony FAILS, pinning the gap
+//! `docs/DESIGN_DELTA.md` item 107 described: round 2 had no failover. Item
+//! 154 closed that gap - a round-2 failure now restarts the ceremony, with
+//! fresh nonces, without the failed signer. The old assertion then failed the
+//! first time CI actually ran it (the previous account's Actions never started
+//! a job), because the ceremony correctly succeeded on the spare.
+//!
+//! What still matters is kept in both directions:
+//! - with a spare signer, the request succeeds and the credential verifies
+//!   against the real DKG group key - never a partial or corrupt signature;
+//! - with no spare, the ceremony fails cleanly, and the error names round 2 so
+//!   an operator can tell it apart from a round-1 unreachable signer.
 //!
 //! `#[ignore]`d for the same reason `byzantine_signer_tests.rs` is: real
 //! bound ports, real Tokio-hosted HTTP servers standing in for signer
@@ -29,7 +27,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Json, Router};
-use broauth_server::credential::issue_credential;
+use broauth_server::credential::{issue_credential, verify_credential};
 use broauth_server::frost_config::SignerPeer;
 use serde_json::{Value, json};
 
@@ -96,38 +94,59 @@ async fn spawn_flaky_proxy(real_base_url: String) -> String {
     format!("http://{addr}")
 }
 
-#[tokio::test]
-#[ignore = "spawns real HTTP servers and binds real ports; run explicitly"]
-async fn ceremony_fails_cleanly_when_a_round1_participant_dies_before_round2() {
-    let (mut issuer, http_client, _signers) = common::spawn_issuer_with(3, 2).await;
-
-    // Signers are tried in list order at round1 and round1 stops as soon
-    // as `min_signers` (2) have answered - so signers[0] and signers[1]
-    // are the ones actually selected as participants; signers[2] is the
-    // genuine, never-asked spare this test's doc comment describes.
-    let real_base_url_of_signer_1 = issuer.signers[1].base_url.clone();
-    let flaky_proxy_url = spawn_flaky_proxy(real_base_url_of_signer_1).await;
-    issuer.signers[1] = SignerPeer {
-        identifier: issuer.signers[1].identifier,
+/// Replaces `issuer.signers[index]` with a proxy that answers round 1 from the
+/// real signer and fails round 2.
+async fn make_signer_die_before_round2(
+    issuer: &mut broauth_server::config::IssuerConfig,
+    index: usize,
+) {
+    let flaky_proxy_url = spawn_flaky_proxy(issuer.signers[index].base_url.clone()).await;
+    issuer.signers[index] = SignerPeer {
+        identifier: issuer.signers[index].identifier,
         base_url: flaky_proxy_url,
         bearer_token: "irrelevant-proxy-does-not-check-this".to_string(),
     };
+}
 
-    let claims = [("role".to_string(), json!("mid-ceremony-failure-test"))]
+fn claims() -> std::collections::BTreeMap<String, Value> {
+    [("role".to_string(), json!("mid-ceremony-failure-test"))]
         .into_iter()
-        .collect();
-    let result = issue_credential(&issuer, &http_client, [9u8; 32], claims).await;
+        .collect()
+}
 
+#[tokio::test]
+#[ignore = "spawns real HTTP servers and binds real ports; run explicitly"]
+async fn a_spare_signer_completes_the_ceremony_when_a_round1_participant_dies_before_round2() {
+    let (mut issuer, http_client, _signers) = common::spawn_issuer_with(3, 2).await;
+    // Round 1 stops once `min_signers` (2) answer, so signers[0] and
+    // signers[1] are the participants and signers[2] is the unasked spare.
+    make_signer_die_before_round2(&mut issuer, 1).await;
+
+    let credential = issue_credential(&issuer, &http_client, [9u8; 32], claims())
+        .await
+        .expect("with a spare available, a round-2 failure must not fail the request");
+    verify_credential(&issuer, &credential).expect(
+        "the restarted ceremony must produce a signature valid under the real DKG group key - \
+         never a partial or corrupt one",
+    );
+}
+
+#[tokio::test]
+#[ignore = "spawns real HTTP servers and binds real ports; run explicitly"]
+async fn with_no_spare_a_round2_failure_fails_the_ceremony_cleanly() {
+    // 2-of-2: no spare exists, so the restart has nothing to use.
+    let (mut issuer, http_client, _signers) = common::spawn_issuer_with(2, 2).await;
+    make_signer_die_before_round2(&mut issuer, 1).await;
+
+    let result = issue_credential(&issuer, &http_client, [9u8; 32], claims()).await;
     assert!(
         result.is_err(),
-        "a participant that answered round1 but fails round2 must fail the whole ceremony \
-         cleanly - never a partial/corrupt signature, and never a silent fallback onto the \
-         idle third signer that round1 never asked: {result:?}"
+        "with no spare signer, a participant that fails round 2 must fail the ceremony: {result:?}"
     );
     let message = format!("{}", result.unwrap_err());
     assert!(
         message.contains("round2"),
-        "the error should name round2 specifically, so an operator can tell this apart from a \
-         round1 unreachable-signer failure: {message}"
+        "the error should name round2, so an operator can tell this apart from a round-1 \
+         unreachable-signer failure: {message}"
     );
 }

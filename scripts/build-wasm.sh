@@ -79,7 +79,12 @@ if [ "${BROAUTH_WASM_IN_CONTAINER:-0}" != "1" ]; then
         echo "       accepting that the bytes will depend on this machine." >&2
         exit 1
     fi
-    echo "==> Building in the pinned container (rust:1.98-bookworm)"
+    # Pinned by DIGEST, not tag. `rust:1.98-bookworm` is a moving tag: it was
+    # rustc 1.98.0 when the committed bundle was built, and later became 1.98.1
+    # (digest 9a73a508...). CI pulled the new image and built different bytes -
+    # 331,364 against 332,392 - from an unchanged commit, while a machine with
+    # the old image cached still matched. A tag cannot pin an environment.
+    echo "==> Building in the pinned container (rust:1.98.0-bookworm@sha256:82150a52...)"
     docker build --target wasm-builder -t broauth-wasm-builder \
         -f "$REPO_ROOT/docker/broauth-server.Dockerfile" "$REPO_ROOT" >/dev/null
     STAGING="$(mktemp -d)"; trap 'rm -rf "$STAGING"' EXIT

@@ -90,6 +90,10 @@ jobs:
       # discovers nothing turns this red rather than passing quietly.
       # Falsified: skipping one Node test or deleting one Python test makes
       # this fail.
+      # Pinned like the sdk job; without it the runner's default Node 20 is used.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
       - name: verifier regression suites ran, and none were skipped
         run: ./scripts/check-verifier-tests.sh
 

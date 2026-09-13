@@ -39,7 +39,13 @@ fail=0
 
 # ---------------------------------------------------------------- Node ---
 echo "==> Running the Node verifier regression suite"
-node_out="$(node --test "$TEST_DIR"/*.test.mjs 2>&1)" || {
+# The reporter is named explicitly. Without it, Node 20 (the version a GitHub
+# runner has unless one is installed) switches to TAP whenever output is not a
+# terminal and prints "# tests 18" instead of "ℹ tests 18". The first real CI
+# run passed all 18 tests and still failed here with "no test summary"; Node 24
+# prints the spec format either way, which is why it passed locally. Measured
+# in node:20-bookworm-slim: default reporter 0 "ℹ tests" lines, spec 1.
+node_out="$(node --test --test-reporter=spec "$TEST_DIR"/*.test.mjs 2>&1)" || {
     echo "$node_out"
     echo "FAIL: the Node verifier suite did not exit 0." >&2
     exit 1

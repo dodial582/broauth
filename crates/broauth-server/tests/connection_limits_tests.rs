@@ -19,7 +19,9 @@ use std::time::{Duration, Instant};
 use axum::extract::ConnectInfo;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use broauth_server::serve::{BODY_READ_TIMEOUT, HEADER_READ_TIMEOUT, IDLE_CONNECTION_TIMEOUT};
+use broauth_server::serve::{
+    BODY_READ_TIMEOUT, HEADER_READ_TIMEOUT, IDLE_CONNECTION_TIMEOUT, ServeConfig,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -27,6 +29,10 @@ use tokio::net::{TcpListener, TcpStream};
 const MARGIN: Duration = Duration::from_secs(5);
 
 async fn start_server() -> (SocketAddr, tokio::sync::oneshot::Sender<()>) {
+    start_server_with(ServeConfig::default()).await
+}
+
+async fn start_server_with(config: ServeConfig) -> (SocketAddr, tokio::sync::oneshot::Sender<()>) {
     let app = Router::new()
         .route(
             "/peer",
@@ -39,9 +45,14 @@ async fn start_server() -> (SocketAddr, tokio::sync::oneshot::Sender<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    tokio::spawn(broauth_server::serve::run(listener, app, async move {
-        let _ = stopped.await;
-    }));
+    tokio::spawn(broauth_server::serve::run_with(
+        listener,
+        app,
+        async move {
+            let _ = stopped.await;
+        },
+        config,
+    ));
     (addr, stop)
 }
 
@@ -134,4 +145,78 @@ async fn an_idle_keep_alive_connection_is_eventually_closed() {
         "an idle keep-alive connection was still open after {:?}",
         IDLE_CONNECTION_TIMEOUT + MARGIN
     );
+}
+
+/// Timeouts bound how long each connection is held, not how many are held at
+/// once: a flood of well-behaved-looking connections could still exhaust file
+/// descriptors and memory. Past the ceiling a connection is answered at once
+/// with `503` and `Retry-After`, then closed - and capacity returns as soon as
+/// a held connection ends.
+#[tokio::test]
+async fn connections_beyond_the_ceiling_are_refused_with_503_until_one_closes() {
+    const CEILING: usize = 2;
+    let (addr, _stop) = start_server_with(ServeConfig {
+        max_connections: CEILING,
+    })
+    .await;
+
+    // Fill the ceiling with established keep-alive connections, each of which
+    // has completed a request and is now held open idle.
+    let mut held = Vec::new();
+    for _ in 0..CEILING {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream
+            .write_all(b"GET /peer HTTP/1.1\r\nHost: test\r\n\r\n")
+            .await
+            .unwrap();
+        let mut buf = [0u8; 1024];
+        let n = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buf))
+            .await
+            .expect("a connection within the ceiling must be served")
+            .unwrap();
+        assert!(
+            buf[..n].starts_with(b"HTTP/1.1 200"),
+            "{}",
+            String::from_utf8_lossy(&buf[..n])
+        );
+        held.push(stream);
+    }
+
+    // One more is refused immediately, not queued and not silently dropped.
+    let refused = one_request(addr).await;
+    assert!(
+        refused.starts_with("HTTP/1.1 503"),
+        "a connection past the ceiling must be refused with 503: {refused:?}"
+    );
+    assert!(
+        refused.to_ascii_lowercase().contains("retry-after"),
+        "the refusal must tell the client when to retry: {refused:?}"
+    );
+
+    // Closing one held connection returns its slot.
+    drop(held.pop());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let response = one_request(addr).await;
+        if response.starts_with("HTTP/1.1 200") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "capacity never came back after a held connection closed: {response:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Sends one `Connection: close` request on a fresh connection and returns
+/// whatever the server answers before closing.
+async fn one_request(addr: SocketAddr) -> String {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let _ = stream
+        .write_all(b"GET /peer HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
+        .await;
+    let mut response = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(3), stream.read_to_end(&mut response)).await;
+    String::from_utf8_lossy(&response).into_owned()
 }

@@ -181,3 +181,215 @@ async fn rate_limit_counter_prune_deletes_only_long_finished_windows(
     );
     Ok(())
 }
+
+/// Inserts one row into each token table with `expires_at` offset by
+/// `expires_in_seconds` (negative = already expired), returning the ids.
+async fn insert_token_rows(
+    pool: &PgPool,
+    user_id: uuid::Uuid,
+    tag: &str,
+    expires_in_seconds: i64,
+) -> sqlx::Result<(uuid::Uuid, uuid::Uuid, String, uuid::Uuid)> {
+    let offset = expires_in_seconds as f64;
+    let jkt = format!("jkt-{tag}");
+    let session: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO sessions (user_id, dpop_jkt, expires_at) \
+         VALUES ($1, $2, now() + (interval '1 second' * $3::float8)) RETURNING id",
+    )
+    .bind(user_id)
+    .bind(&jkt)
+    .bind(offset)
+    .fetch_one(pool)
+    .await?;
+    let refresh: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO refresh_tokens (user_id, client_id, dpop_jkt, scope, expires_at) \
+         VALUES ($1, 'gc-client', $2, 'openid', now() + (interval '1 second' * $3::float8)) \
+         RETURNING id",
+    )
+    .bind(user_id)
+    .bind(&jkt)
+    .bind(offset)
+    .fetch_one(pool)
+    .await?;
+    let code = format!("code-{tag}");
+    sqlx::query(
+        "INSERT INTO authorization_codes \
+         (code, client_id, user_id, redirect_uri, code_challenge, code_challenge_method, scope, expires_at) \
+         VALUES ($1, 'gc-client', $2, 'https://rp.example/cb', 'challenge', 'S256', 'openid', \
+                 now() + (interval '1 second' * $3::float8))",
+    )
+    .bind(&code)
+    .bind(user_id)
+    .bind(offset)
+    .execute(pool)
+    .await?;
+    let browser: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO browser_sessions (user_id, expires_at) \
+         VALUES ($1, now() + (interval '1 second' * $2::float8)) RETURNING id",
+    )
+    .bind(user_id)
+    .bind(offset)
+    .fetch_one(pool)
+    .await?;
+    Ok((session, refresh, code, browser))
+}
+
+async fn seed_user_and_client(pool: &PgPool) -> sqlx::Result<uuid::Uuid> {
+    let user_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO users (email, opaque_envelope) VALUES ('gc@example.com', '\\x00') RETURNING id",
+    )
+    .fetch_one(pool)
+    .await?;
+    sqlx::query("INSERT INTO oauth_clients (client_id) VALUES ('gc-client')")
+        .execute(pool)
+        .await?;
+    Ok(user_id)
+}
+
+/// Expired token rows are deleted once they are past the retention window -
+/// and only then. Rows that expired recently (kept for incident forensics)
+/// and live rows are untouched, in every table. The revocation events and
+/// audit-log entries that mention a deleted row survive it: they carry no
+/// foreign key into these tables, so there is nothing to cascade.
+#[sqlx::test]
+async fn expired_token_sweep_deletes_only_long_expired_rows_and_keeps_the_audit_trail(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    use broauth_server::repository::expired_tokens::{
+        EXPIRED_TOKEN_RETENTION_SECONDS as KEEP, ExpiredTokenRepository, ExpiredTokenTable,
+    };
+
+    let user_id = seed_user_and_client(&pool).await?;
+    let (old_session, old_refresh, old_code, old_browser) =
+        insert_token_rows(&pool, user_id, "long-expired", -(KEEP + 3600)).await?;
+    insert_token_rows(&pool, user_id, "recently-expired", -(KEEP - 3600)).await?;
+    insert_token_rows(&pool, user_id, "live", 3600).await?;
+
+    sqlx::query(
+        "INSERT INTO revocation_events (event_type, subject_id, set_payload) VALUES ('logout', $1, '{}')",
+    )
+    .bind(old_session)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO audit_log (event_type, subject_id, details) VALUES ('disable_user', $1, '{}')",
+    )
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+
+    let repo = ExpiredTokenRepository::new(&pool);
+    for table in [
+        ExpiredTokenTable::Sessions,
+        ExpiredTokenTable::RefreshTokens,
+        ExpiredTokenTable::AuthorizationCodes,
+        ExpiredTokenTable::BrowserSessions,
+    ] {
+        let deleted = repo.delete_expired_batch(table, KEEP, 1000).await.unwrap();
+        assert_eq!(
+            deleted, 1,
+            "{table:?}: exactly the one long-expired row must go"
+        );
+    }
+
+    for (table, all_rows, by_id, gone) in [
+        (
+            "sessions",
+            "SELECT count(*) FROM sessions",
+            "SELECT count(*) FROM sessions WHERE id = $1",
+            old_session,
+        ),
+        (
+            "refresh_tokens",
+            "SELECT count(*) FROM refresh_tokens",
+            "SELECT count(*) FROM refresh_tokens WHERE id = $1",
+            old_refresh,
+        ),
+        (
+            "browser_sessions",
+            "SELECT count(*) FROM browser_sessions",
+            "SELECT count(*) FROM browser_sessions WHERE id = $1",
+            old_browser,
+        ),
+    ] {
+        let remaining: i64 = sqlx::query_scalar(all_rows).fetch_one(&pool).await?;
+        assert_eq!(
+            remaining, 2,
+            "{table}: recently expired and live rows must remain"
+        );
+        let still_there: i64 = sqlx::query_scalar(by_id)
+            .bind(gone)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(
+            still_there, 0,
+            "{table}: the long-expired row must be deleted"
+        );
+    }
+    let codes: Vec<String> =
+        sqlx::query_scalar("SELECT code FROM authorization_codes ORDER BY code")
+            .fetch_all(&pool)
+            .await?;
+    assert!(
+        !codes.contains(&old_code),
+        "the long-expired authorization code must be deleted"
+    );
+    assert_eq!(codes.len(), 2);
+
+    let events: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM revocation_events WHERE subject_id = $1")
+            .bind(old_session)
+            .fetch_one(&pool)
+            .await?;
+    let audit: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_log WHERE subject_id = $1")
+        .bind(user_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(
+        events, 1,
+        "the revocation event must outlive the session it revoked"
+    );
+    assert_eq!(audit, 1, "audit-log entries must be untouched by the sweep");
+    Ok(())
+}
+
+/// A large backlog is cleared in bounded batches, never one unbounded delete:
+/// a single statement over a million expired sessions would hold locks and
+/// write-ahead log for its whole duration.
+#[sqlx::test]
+async fn expired_token_sweep_works_in_bounded_batches(pool: PgPool) -> sqlx::Result<()> {
+    use broauth_server::repository::expired_tokens::{
+        EXPIRED_TOKEN_RETENTION_SECONDS as KEEP, ExpiredTokenRepository, ExpiredTokenTable,
+    };
+
+    let user_id = seed_user_and_client(&pool).await?;
+    for i in 0..25 {
+        sqlx::query(
+            "INSERT INTO sessions (user_id, dpop_jkt, expires_at) \
+             VALUES ($1, $2, now() - (interval '1 second' * $3::float8))",
+        )
+        .bind(user_id)
+        .bind(format!("batch-jkt-{i}"))
+        .bind((KEEP + 60) as f64)
+        .execute(&pool)
+        .await?;
+    }
+    let repo = ExpiredTokenRepository::new(&pool);
+    let mut batches = Vec::new();
+    loop {
+        let deleted = repo
+            .delete_expired_batch(ExpiredTokenTable::Sessions, KEEP, 10)
+            .await
+            .unwrap();
+        batches.push(deleted);
+        if deleted == 0 {
+            break;
+        }
+    }
+    assert_eq!(
+        batches,
+        vec![10, 10, 5, 0],
+        "each batch must be capped at the batch size"
+    );
+    Ok(())
+}

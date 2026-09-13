@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM sessions WHERE id IN (\n                           SELECT id FROM sessions\n                           WHERE expires_at < now() - (interval '1 second' * $1::float8)\n                           LIMIT $2 FOR UPDATE SKIP LOCKED)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Float8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c5b2bfc23be1d78044c9f623a6ac19096534adedbc370e86309009a17b54552d"
+}

@@ -88,6 +88,12 @@ fn admin_routes() -> Router<AppState> {
 /// `router_without_rate_limits` without ever being wrapped by any of the
 /// three `rate_limit` tiers - see `observability`'s own module doc comment
 /// for why.
+///
+/// **Changed:** `router` now wraps this group in `rate_limit::telemetry_tier` -
+/// a per-client limit plus telemetry's own global bucket, isolated from every
+/// authentication route's budget. `/health` fans out to every signer per
+/// call, so leaving it unthrottled made it an unauthenticated amplifier. Only
+/// `router_without_rate_limits` (tests) still serves it unthrottled.
 fn observability_routes() -> Router<AppState> {
     Router::new()
         .route("/health", get(observability::health))
@@ -219,13 +225,17 @@ pub fn router(state: AppState) -> Router {
     // browser, so CORS headers would widen reach for no interoperability gain.
     let machine =
         machine_routes().route_layer(from_fn_with_state(state.clone(), rate_limit::machine_tier));
+    let telemetry = observability_routes().route_layer(from_fn_with_state(
+        state.clone(),
+        rate_limit::telemetry_tier,
+    ));
     login
         .merge(expensive)
         .merge(admin)
         .merge(session)
         .merge(api)
         .merge(machine)
-        .merge(observability_routes())
+        .merge(telemetry)
         .with_state(state)
         .nest_service(
             "/v1/oidc/login",

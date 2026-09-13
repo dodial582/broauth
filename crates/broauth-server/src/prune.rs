@@ -15,6 +15,10 @@ use std::time::Duration;
 use sqlx::PgPool;
 
 use crate::rate_limit::RATE_LIMIT_COUNTER_RETENTION_SECONDS;
+use crate::repository::expired_tokens::{
+    EXPIRED_TOKEN_DELETE_BATCH, EXPIRED_TOKEN_MAX_BATCHES_PER_TICK,
+    EXPIRED_TOKEN_RETENTION_SECONDS, ExpiredTokenRepository, ExpiredTokenTable,
+};
 use crate::repository::flow_correlation::FLOW_CORRELATION_TTL_SECONDS;
 use crate::repository::{
     FlowCorrelationRepository, JtiReplayRepository, RateLimitRepository, RevocationEventRepository,
@@ -119,6 +123,59 @@ pub fn spawn_ephemeral_state_prune_task(
                 Ok(0) => tracing::debug!("rate_limit_counters prune: 0 rows deleted"),
                 Ok(deleted) => tracing::info!("rate_limit_counters prune: {deleted} rows deleted"),
                 Err(e) => tracing::error!("rate_limit_counters prune failed: {e}"),
+            }
+        }
+    })
+}
+
+/// Deletes token rows more than `EXPIRED_TOKEN_RETENTION_SECONDS` past expiry
+/// from `sessions`, `refresh_tokens`, `authorization_codes` and
+/// `browser_sessions` - see `repository::expired_tokens` for what is kept
+/// (the revocation and audit trail) and what is not.
+///
+/// Each table is cleared in batches of `EXPIRED_TOKEN_DELETE_BATCH`, at most
+/// `EXPIRED_TOKEN_MAX_BATCHES_PER_TICK` per sweep, so a large backlog drains
+/// over successive sweeps instead of one sweep holding locks for minutes.
+pub fn spawn_expired_token_prune_task(
+    pool: PgPool,
+    interval_seconds: u64,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(interval_seconds));
+        loop {
+            ticker.tick().await;
+            let repo = ExpiredTokenRepository::new(&pool);
+            for table in ExpiredTokenTable::ALL {
+                let mut deleted = 0u64;
+                for _ in 0..EXPIRED_TOKEN_MAX_BATCHES_PER_TICK {
+                    match repo
+                        .delete_expired_batch(
+                            table,
+                            EXPIRED_TOKEN_RETENTION_SECONDS,
+                            EXPIRED_TOKEN_DELETE_BATCH,
+                        )
+                        .await
+                    {
+                        Ok(batch) => {
+                            deleted += batch;
+                            if batch < EXPIRED_TOKEN_DELETE_BATCH as u64 {
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            tracing::error!("{} expired-token prune failed: {e}", table.name());
+                            break;
+                        }
+                    }
+                }
+                if deleted == 0 {
+                    tracing::debug!("{} expired-token prune: 0 rows deleted", table.name());
+                } else {
+                    tracing::info!(
+                        "{} expired-token prune: {deleted} rows deleted",
+                        table.name()
+                    );
+                }
             }
         }
     })

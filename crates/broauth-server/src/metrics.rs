@@ -76,6 +76,21 @@ pub static DPOP_REPLAY_REJECTED_TOTAL: LazyLock<IntCounter> = LazyLock::new(|| {
     counter
 });
 
+/// Connections refused because `serve::run_with` was already serving its
+/// ceiling (`ServeConfig::max_connections`). Rising steadily means the
+/// ceiling is too low for real traffic, or a connection flood is under way.
+pub static CONNECTIONS_REFUSED_TOTAL: LazyLock<IntCounter> = LazyLock::new(|| {
+    let counter = IntCounter::new(
+        "connections_refused_total",
+        "Connections refused at the concurrent-connection ceiling",
+    )
+    .expect("connections_refused_total: hardcoded name is always valid");
+    REGISTRY
+        .register(Box::new(counter.clone()))
+        .expect("connections_refused_total: first and only registration");
+    counter
+});
+
 /// Wall-clock duration of one full `credential::frost_sign` ceremony (both
 /// FROST rounds, real HTTP round trips to real `broauth-signer` processes) -
 /// the single choke point both credential issuance

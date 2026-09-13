@@ -4,6 +4,7 @@ pub mod authorization_codes;
 pub mod browser_sessions;
 pub mod credentials;
 pub mod device_keys;
+pub mod expired_tokens;
 pub mod flow_correlation;
 pub mod jti_replay;
 pub mod oauth_clients;
@@ -22,6 +23,7 @@ pub use authorization_codes::{AuthorizationCodeRepository, AuthorizationCodeRow}
 pub use browser_sessions::{BrowserSessionRepository, BrowserSessionRow};
 pub use credentials::{CredentialRepository, CredentialRow};
 pub use device_keys::DeviceKeyRepository;
+pub use expired_tokens::ExpiredTokenRepository;
 pub use flow_correlation::FlowCorrelationRepository;
 pub use jti_replay::JtiReplayRepository;
 pub use oauth_clients::{OAuthClientCreateError, OAuthClientRepository, OAuthClientRow};

@@ -195,13 +195,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.pool.clone(),
         state.dpop_prune_interval_seconds,
     );
+    broauth_server::prune::spawn_expired_token_prune_task(
+        state.pool.clone(),
+        state.dpop_prune_interval_seconds,
+    );
 
     let app = router(state);
     let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
     println!("broauth-server listening on {bind_addr}");
     // Attaches `ConnectInfo<SocketAddr>` (the rate limiter needs the real peer
     // address) and drains in-flight requests on shutdown - see `serve::run`.
-    broauth_server::serve::run(listener, app, shutdown_signal()).await?;
+    // Ceiling on simultaneously open client connections - see
+    // `serve::DEFAULT_MAX_CONNECTIONS` for how the default is sized.
+    let max_connections = env::var("MAX_CONNECTIONS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(broauth_server::serve::DEFAULT_MAX_CONNECTIONS);
+    tracing::info!("serving at most {max_connections} concurrent connections");
+    broauth_server::serve::run_with(
+        listener,
+        app,
+        shutdown_signal(),
+        broauth_server::serve::ServeConfig { max_connections },
+    )
+    .await?;
 
     Ok(())
 }

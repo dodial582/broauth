@@ -32,6 +32,7 @@
 use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -43,7 +44,9 @@ use http_body::{Body as HttpBody, Frame, SizeHint};
 use hyper::body::Incoming;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::server::graceful::GracefulShutdown;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 use tower::ServiceExt;
 
 /// Longest a client may take to deliver a complete set of request headers.
@@ -67,6 +70,60 @@ pub async fn run<F>(listener: TcpListener, app: Router, shutdown: F) -> std::io:
 where
     F: Future<Output = ()> + Send + 'static,
 {
+    run_with(listener, app, shutdown, ServeConfig::default()).await
+}
+
+/// Default ceiling on simultaneously open client connections; override with
+/// `MAX_CONNECTIONS`.
+///
+/// Every connection costs a file descriptor, and the process shares its limit
+/// with the database pool, signer HTTP connections and logs. The server
+/// container's limit measured 65,536; a flood that reached it would make
+/// `accept` fail and starve those too. 8,192 is an eighth of that - ample for
+/// real traffic, which the 10 s idle limit keeps from accumulating - and leaves
+/// the rest for the process's own work.
+pub const DEFAULT_MAX_CONNECTIONS: usize = 8192;
+
+/// Tunables for [`run_with`].
+#[derive(Clone, Copy, Debug)]
+pub struct ServeConfig {
+    /// Ceiling on simultaneously open client connections.
+    pub max_connections: usize,
+}
+
+impl Default for ServeConfig {
+    fn default() -> Self {
+        Self {
+            max_connections: DEFAULT_MAX_CONNECTIONS,
+        }
+    }
+}
+
+/// [`run`] with explicit tunables.
+///
+/// **Connection ceiling.** The timeouts above bound how long each connection
+/// is held, not how many are held at once, so a flood of connections could
+/// still exhaust file descriptors and memory. At most
+/// `config.max_connections` are served simultaneously. Past that, a
+/// connection is answered at once with `503 Service Unavailable` and
+/// `Retry-After: 1`, then closed; the slot returns the moment a served
+/// connection ends. The refusal itself costs a short-lived task bounded by
+/// [`REFUSAL_TIMEOUT`] and capped at [`MAX_CONCURRENT_REFUSALS`] - beyond
+/// that, excess connections are dropped outright, so a flood cannot turn
+/// the refusals into work of its own.
+///
+/// A global ceiling keeps the process alive; it does not stop one client
+/// from filling it. Per-client connection limits belong at the edge proxy,
+/// which sees the real client address.
+pub async fn run_with<F>(
+    listener: TcpListener,
+    app: Router,
+    shutdown: F,
+    config: ServeConfig,
+) -> std::io::Result<()>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
     let mut builder = hyper::server::conn::http1::Builder::new();
     builder
         .timer(TokioTimer::new())
@@ -74,6 +131,8 @@ where
         .keep_alive(true);
 
     let graceful = GracefulShutdown::new();
+    let connection_slots = Arc::new(Semaphore::new(config.max_connections));
+    let refusal_slots = Arc::new(Semaphore::new(MAX_CONCURRENT_REFUSALS));
     let mut shutdown = std::pin::pin!(shutdown);
 
     loop {
@@ -91,6 +150,16 @@ where
                         continue;
                     }
                 };
+                let Ok(slot) = Arc::clone(&connection_slots).try_acquire_owned() else {
+                    crate::metrics::CONNECTIONS_REFUSED_TOTAL.inc();
+                    if let Ok(refusal) = Arc::clone(&refusal_slots).try_acquire_owned() {
+                        tokio::spawn(async move {
+                            let _refusal = refusal;
+                            let _ = tokio::time::timeout(REFUSAL_TIMEOUT, refuse_over_capacity(stream)).await;
+                        });
+                    }
+                    continue;
+                };
                 let app = app.clone();
                 let service = hyper::service::service_fn(move |request: Request<Incoming>| {
                     let mut request = request.map(with_body_deadline);
@@ -99,6 +168,8 @@ where
                 });
                 let connection = graceful.watch(builder.serve_connection(TokioIo::new(stream), service));
                 tokio::spawn(async move {
+                    // Held for the connection's whole life; dropping it frees the slot.
+                    let _slot = slot;
                     if let Err(e) = connection.await {
                         tracing::debug!("connection from {peer} ended: {e}");
                     }
@@ -110,6 +181,33 @@ where
 
     drop(listener);
     graceful.shutdown().await;
+    Ok(())
+}
+
+/// Longest a refusal may take before its connection is simply dropped.
+pub const REFUSAL_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Most refusals in flight at once; past this, excess connections are closed
+/// without a response.
+pub const MAX_CONCURRENT_REFUSALS: usize = 256;
+
+const OVER_CAPACITY_RESPONSE: &[u8] = b"HTTP/1.1 503 Service Unavailable\r\n\
+    Retry-After: 1\r\n\
+    Connection: close\r\n\
+    Content-Type: text/plain\r\n\
+    Content-Length: 14\r\n\
+    \r\n\
+    over capacity\n";
+
+/// Answers a connection past the ceiling: the 503, then a close. The client's
+/// already-sent request is drained first, because closing a socket with
+/// unread data sends a reset that can destroy the 503 before the client
+/// reads it.
+async fn refuse_over_capacity(mut stream: tokio::net::TcpStream) -> std::io::Result<()> {
+    stream.write_all(OVER_CAPACITY_RESPONSE).await?;
+    stream.shutdown().await?;
+    let mut sink = [0u8; 1024];
+    while stream.read(&mut sink).await? > 0 {}
     Ok(())
 }
 

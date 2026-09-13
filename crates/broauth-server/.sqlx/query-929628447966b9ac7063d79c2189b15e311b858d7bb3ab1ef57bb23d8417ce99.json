@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM refresh_tokens WHERE id IN (\n                           SELECT id FROM refresh_tokens\n                           WHERE expires_at < now() - (interval '1 second' * $1::float8)\n                           LIMIT $2 FOR UPDATE SKIP LOCKED)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Float8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "929628447966b9ac7063d79c2189b15e311b858d7bb3ab1ef57bb23d8417ce99"
+}

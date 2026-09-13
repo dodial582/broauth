@@ -9,10 +9,21 @@ not assumed.
 
 ## `GET /health`
 
-Unauthenticated, outside all three rate-limit tiers (`docs/DEPLOYMENT.md`
-§4's old "no health endpoint exists" gap - closed as of release blocker
-B2; this document supersedes that section of `DEPLOYMENT.md`, which should
-be read as historical). Returns:
+Unauthenticated (`docs/DEPLOYMENT.md` §4's old "no health endpoint exists"
+gap - closed as of release blocker B2; this document supersedes that section
+of `DEPLOYMENT.md`, which should be read as historical).
+
+**Rate-limited** (`docs/DESIGN_DELTA.md` #151), together with `/metrics`: 120
+requests per client per minute, plus a global bucket of their own (burst 100,
+10 a second) that no authentication route shares. It used to sit outside every
+tier, but each call fans out one request to every signer, which made it an
+unauthenticated amplifier. Consequence to know at 3am: during a flood from many
+clients, monitors polling `/health` or scraping `/metrics` can themselves get
+`429` - check `rate_limit_rejected_total{tier="telemetry"}` before concluding
+the service is down. The container's own `HEALTHCHECK` is a TCP connect, not an
+HTTP call, and is unaffected.
+
+Returns:
 
 - **`200 {"status":"healthy"}`** - Postgres answered `SELECT 1`, every
   currently-configured signer answered an HTTP request within 2 seconds,
@@ -53,7 +64,8 @@ directly on every scrape, so it always appears.
 | `auth_attempts_total{result="success"\|"failure"}` | Counter, labeled | Incremented once per `POST /v1/auth/login/finish` call, regardless of which internal check (OPAQUE, account lock, TOTP) produced the outcome. | Not itself actionable - a rising `failure` rate is a **leading indicator**, not an incident on its own. Alert on a sustained spike in the `failure`/`success` ratio (credential-stuffing, a broken client release, or an outage making every login fail the same way) - correlate with `rate_limit_rejected_total{tier="login"}` and application logs before paging anyone. |
 | `dpop_replay_rejected_total` | Counter | Incremented only in `dpop::verify_fresh_dpop_proof` when a proof's `jti` had already been seen (a genuine replay) - not for a malformed proof, wrong `htm`/`htu`, or stale `iat`, which reject the same way but aren't counted here. | A nonzero, rising rate is a real signal of either a client bug (retrying a request with the exact same DPoP proof instead of minting a fresh one) or an active replay attempt. Check which accounts/IPs are producing it (application logs, not this counter alone) before deciding which. |
 | `signer_latency_seconds` | Histogram | Observed once per `credential::frost_sign` call (both credential issuance and ID-token signing share this one instrumentation point), on **both** success and failure - a down signer still burns wall-clock time before the call errors out. | Alert on p99 latency exceeding your signers' expected same-host/private-network round-trip by a wide margin (per `docs/OPERATIONS.md`, single-digit milliseconds is the expectation) - a rising tail is the earliest signal of a slow or intermittently-unreachable signer, usually before `/health` itself goes red. |
-| `rate_limit_rejected_total{tier="login"\|"admin"\|"default"}` | Counter, labeled | Incremented in `rate_limit::enforce`, the single choke point all three tiers' middleware share, whenever a request is rejected as over budget. | A sustained nonzero rate on `login` may mean real credential-stuffing traffic (correlate with `auth_attempts_total{result="failure"}`) or a legitimate client retrying too aggressively - check source IP/account distribution before assuming attack. A spike on `admin` warrants immediate attention - this tier should see near-zero legitimate traffic. |
+| `rate_limit_rejected_total{tier="login"\|"admin"\|"default"\|"machine"\|"expensive"\|"telemetry"}` | Counter, labeled | Incremented in `rate_limit::enforce`, the single choke point every tier's middleware shares, whenever a request is rejected as over budget. | A sustained nonzero rate on `login` may mean real credential-stuffing traffic (correlate with `auth_attempts_total{result="failure"}`) or a legitimate client retrying too aggressively - check source IP/account distribution before assuming attack. A spike on `admin` warrants immediate attention - this tier should see near-zero legitimate traffic. |
+| `connections_refused_total` | Counter | Incremented in `serve::run_with` when a connection arrives while the server already holds `MAX_CONNECTIONS` (default 8,192) open; the connection gets `503` with `Retry-After: 1` and is closed. | Zero in normal operation. A brief blip under a traffic spike is the ceiling doing its job. A sustained rate means either real traffic has outgrown the ceiling (raise `MAX_CONNECTIONS`, staying well under the process's open-file limit) or a connection flood - one client can fill a global ceiling, so check source addresses at the proxy, where per-client connection limits belong. |
 | `active_sessions_total` | Gauge | Set directly from a live `SELECT count(*) FROM sessions WHERE revoked_at IS NULL AND expires_at > now()` on every `/metrics` scrape - always present, always current as of scrape time. | Not an alerting signal by itself - a capacity/trend metric. A sudden drop to near-zero across a fleet is worth investigating (mass session revocation, an incident, or a bug in the revocation path over-firing) more than any single absolute value. |
 
 ## Structured log events

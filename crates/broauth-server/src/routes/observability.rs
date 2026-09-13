@@ -3,15 +3,23 @@
 //! operationally and how to resolve it, and what each `/metrics`
 //! counter/histogram/gauge means and what to alert on.
 //!
-//! Both routes are wired directly in `routes::router`, deliberately outside
-//! all three rate-limiting tiers (`rate_limit::{login,admin,default}_tier`) -
-//! the same way that function's own doc comment already carves the WASM
-//! login page's static file serving out of rate limiting: this is
-//! operational tooling (a Prometheus scraper, an uptime checker) hitting
-//! this process on a fixed interval, not a business-logic endpoint an
-//! online attacker could abuse. Counting it against the shared
-//! `rate_limit_counters` bucket would only risk a real monitoring outage
-//! racing a real incident.
+//! Both routes sit behind `rate_limit::telemetry_tier`: 120 requests per
+//! client per minute, plus a global bucket of their own (burst 100, 10 a
+//! second).
+//!
+//! They used to be deliberately unthrottled, on the reasoning that this is
+//! operational tooling on a fixed interval, and that counting it against the
+//! *shared* service bucket would risk a monitoring outage during an incident.
+//! That reasoning held for the shared bucket and is kept: telemetry's bucket
+//! is its own, so no telemetry traffic can spend the budget authentication
+//! depends on, and no authentication flood can starve monitoring. What it
+//! missed is that `/health` fans out one request to every signer per call, so
+//! unthrottled it was an unauthenticated amplifier.
+//!
+//! The remaining trade-off, stated plainly: a flood from many clients can
+//! exhaust telemetry's global bucket, and monitors then see `429` for the
+//! duration. The container's own `HEALTHCHECK` is a TCP connect, not an HTTP
+//! call, so it is unaffected.
 use std::time::Duration;
 
 use axum::Json;

@@ -193,6 +193,25 @@ pub const EXPENSIVE_RATE_WINDOW_SECONDS: i64 = 60;
 
 pub const CLIENT_RATE_WINDOW_SECONDS: i64 = 60;
 
+/// `/health` and `/metrics`: requests per client per window.
+///
+/// These were outside every tier, and `/health` fans out one request to every
+/// signer per call - an unauthenticated amplifier. 120 a minute is two a
+/// second per client: far above any monitor or scraper (the container's own
+/// `HEALTHCHECK` is a TCP connect, not an HTTP call, so it is unaffected) and
+/// far below a flood.
+pub const TELEMETRY_RATE_LIMIT: i64 = 120;
+pub const TELEMETRY_RATE_WINDOW_SECONDS: i64 = 60;
+
+/// Telemetry's own global service bucket - deliberately not `"cheap"`. Sharing
+/// the bucket login, registration and token routes draw from would let a
+/// telemetry flood starve authentication. Ten a second sustained across all
+/// clients (a burst of 100) bounds the signer fan-out `/health` can be driven
+/// to, while leaving room for many monitors. Constants rather than
+/// `RateLimitConfig` fields: nothing sizes telemetry by user count.
+pub const TELEMETRY_SERVICE_CAPACITY: f64 = 100.0;
+pub const TELEMETRY_SERVICE_REFILL_PER_SECOND: f64 = 10.0;
+
 /// How long a rate-limit counter row is kept after its window started, before
 /// `prune::spawn_ephemeral_state_prune_task` deletes it. It must outlive every
 /// window above, or a counter still in use could be swept mid-window and a
@@ -615,6 +634,36 @@ pub async fn machine_tier(
 
 /// RL-004: the two FROST-ceremony-triggering routes
 /// (`register/finish`, `recovery/redeem`) - see `routes::mod::expensive_routes`.
+/// `/health` and `/metrics`: a per-client limit plus telemetry's own global
+/// bucket, isolated from every authentication route's budget.
+pub async fn telemetry_tier(
+    State(state): State<AppState>,
+    matched_path: MatchedPath,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    request: Request,
+    next: Next,
+) -> Response {
+    let client_ip = resolve_client_ip(peer.ip(), &headers, &state.trusted_proxy_ips);
+    match enforce(
+        &state,
+        "telemetry",
+        matched_path.as_str(),
+        client_ip,
+        TELEMETRY_RATE_LIMIT,
+        TELEMETRY_RATE_WINDOW_SECONDS,
+        "telemetry",
+        TELEMETRY_SERVICE_CAPACITY,
+        TELEMETRY_SERVICE_REFILL_PER_SECOND,
+    )
+    .await
+    {
+        Ok((true, _)) => next.run(request).await,
+        Ok((false, retry_after)) => rate_limited_response(retry_after),
+        Err(e) => e.into_response(),
+    }
+}
+
 pub async fn expensive_tier(
     State(state): State<AppState>,
     matched_path: MatchedPath,
@@ -737,6 +786,7 @@ mod tests {
             super::MACHINE_RATE_WINDOW_SECONDS,
             super::EXPENSIVE_RATE_WINDOW_SECONDS,
             super::CLIENT_RATE_WINDOW_SECONDS,
+            super::TELEMETRY_RATE_WINDOW_SECONDS,
         ] {
             assert!(
                 super::RATE_LIMIT_COUNTER_RETENTION_SECONDS > window,

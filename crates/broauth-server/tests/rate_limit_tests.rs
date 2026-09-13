@@ -556,3 +556,100 @@ async fn the_machine_tier_budget_does_not_apply_to_default_tier_routes(
     );
     Ok(())
 }
+
+/// Status only, for endpoints whose success body is not JSON (`/metrics` is
+/// Prometheus text). A `429` body is still JSON and is returned parsed.
+async fn status_from(app: &Router, path: &str, ip: IpAddr) -> (StatusCode, Value) {
+    let mut request = Request::builder()
+        .method("GET")
+        .uri(path)
+        .body(Body::empty())
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(MockConnectInfo(SocketAddr::new(ip, 0)));
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let body = if status == StatusCode::TOO_MANY_REQUESTS {
+        serde_json::from_slice(&bytes).unwrap()
+    } else {
+        Value::Null
+    };
+    (status, body)
+}
+
+/// `/health` and `/metrics` used to sit outside every rate-limit tier, and
+/// `/health` fans out a request to every signer per call: an unauthenticated
+/// amplifier. A flood from one client must be refused with `429`.
+#[sqlx::test]
+async fn telemetry_endpoints_return_429_when_flooded_from_one_client(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (state, _signers) = test_state(pool).await;
+    let app = router(state);
+    for (path, ip) in [
+        ("/metrics", IpAddr::V4(Ipv4Addr::new(203, 0, 113, 50))),
+        ("/health", IpAddr::V4(Ipv4Addr::new(203, 0, 113, 51))),
+    ] {
+        let mut first_429 = None;
+        for attempt in 1..=400 {
+            let (status, body) = status_from(&app, path, ip).await;
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                assert_eq!(body["error_code"], "rate_limited", "{path}: {body:?}");
+                first_429 = Some(attempt);
+                break;
+            }
+        }
+        assert!(
+            first_429.is_some(),
+            "{path}: 400 requests from one client and never a 429"
+        );
+    }
+    Ok(())
+}
+
+/// A telemetry flood spread across many clients - each under its own per-client
+/// limit - must still be shed by a global ceiling, and that ceiling must be
+/// telemetry's own: draining it must not spend the budget login depends on.
+#[sqlx::test]
+async fn telemetry_flood_across_many_clients_is_shed_without_touching_login_budget(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (state, _signers) = test_state(pool).await;
+    let app = router(state);
+
+    let mut shed = false;
+    for i in 0..2000u32 {
+        let ip = IpAddr::V4(Ipv4Addr::new(
+            10,
+            77,
+            ((i >> 8) & 0xff) as u8,
+            (i & 0xff) as u8,
+        ));
+        let (status, _) = status_from(&app, "/metrics", ip).await;
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            shed = true;
+            break;
+        }
+    }
+    assert!(
+        shed,
+        "2000 telemetry requests from 2000 distinct clients were never shed by a global ceiling"
+    );
+
+    let (status, body) = send_from(
+        &app,
+        "POST",
+        "/v1/auth/login/start",
+        Some(json!({ "email": "nobody@example.com", "opaque_message1": "AA==" })),
+        IpAddr::V4(Ipv4Addr::new(198, 51, 100, 200)),
+    )
+    .await;
+    assert_ne!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "a telemetry flood must not exhaust the budget login uses: {body:?}"
+    );
+    Ok(())
+}

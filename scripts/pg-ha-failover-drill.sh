@@ -5,6 +5,11 @@
 #   scripts/pg-ha-failover-drill.sh ha       # docker-compose.pg-ha.yml
 #   scripts/pg-ha-failover-drill.sh single   # docker-compose.yml alone
 #
+# With BROAUTH_VERSION set, it runs the PUBLISHED release images instead of
+# building: docker-compose.release.yml for the BroAuth services, the released
+# broauth-patroni image for the database nodes (BROAUTH_PATRONI_IMAGE, derived
+# from BROAUTH_REGISTRY and BROAUTH_VERSION unless given), and `up --no-build`.
+#
 # Brings the stack up under its own compose project (so no existing data is
 # touched), creates a user, then writes continuously - one OAuth client
 # registration per PROBE_MS - and SIGKILLs the Postgres primary part-way. It
@@ -38,6 +43,13 @@ case "$MODE" in
     single) PROJECT=broauth-spof; FILES=(-f docker-compose.yml) ;;
     *)      echo "usage: $0 ha|single" >&2; exit 2 ;;
 esac
+UP_ARGS=(--build)
+if [ -n "${BROAUTH_VERSION:-}" ]; then
+    FILES+=(-f docker-compose.release.yml)
+    export BROAUTH_PATRONI_IMAGE="${BROAUTH_PATRONI_IMAGE:-${BROAUTH_REGISTRY:-ghcr.io/dodialfayed583-source}/broauth-patroni:$BROAUTH_VERSION}"
+    UP_ARGS=(--no-build)
+    PROJECT="$PROJECT-release"
+fi
 dc() { docker compose -p "$PROJECT" "${FILES[@]}" "$@"; }
 WORK="$(mktemp -d)"
 
@@ -46,8 +58,8 @@ if curl -s -o /dev/null --max-time 2 "$ISSUER/health"; then
     exit 2
 fi
 
-echo "==> [$MODE] starting project $PROJECT (first run builds images)"
-dc up -d --wait --build >"$WORK/up.log" 2>&1 || { tail -30 "$WORK/up.log" >&2; exit 1; }
+echo "==> [$MODE] starting project $PROJECT (${BROAUTH_VERSION:+published images $BROAUTH_VERSION}${BROAUTH_VERSION:-local build})"
+dc up -d --wait "${UP_ARGS[@]}" >"$WORK/up.log" 2>&1 || { tail -30 "$WORK/up.log" >&2; exit 1; }
 for _ in $(seq 1 60); do curl -sf -o /dev/null "$ISSUER/health" && break; sleep 1; done
 curl -sf -o /dev/null "$ISSUER/health" || { echo "issuer never became healthy" >&2; exit 1; }
 

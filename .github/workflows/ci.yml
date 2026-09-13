@@ -147,6 +147,28 @@ jobs:
         if: always()
         run: docker compose down -v
 
+  sdk:
+    name: "@broauth/client: build, and the no-server security tests"
+    # The SDK's live suite needs a running stack with TRUSTED_PROXY_IPS set, so
+    # it is not run here. test/origin.test.mjs needs no server - it seeds a
+    # session through `storage` and records requests through `fetch` - and
+    # proves the session token is never sent to another origin. Falsified:
+    # disabling the origin check fails 4 of its 5 tests.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: npm ci and build
+        working-directory: sdk/broauth-client
+        run: |
+          npm ci
+          npm run build
+      - name: session token never leaves the issuer origin
+        working-directory: sdk/broauth-client
+        run: node --test test/origin.test.mjs
+
   deny:
     name: cargo-deny (licenses, advisories, bans, sources)
     runs-on: ubuntu-latest

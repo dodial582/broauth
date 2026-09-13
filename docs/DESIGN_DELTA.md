@@ -985,3 +985,23 @@ Item 71 above and the admin-credential residual gap named in item 66 were flagge
 
     *Not verified here, stated plainly.* No arm64 image has been built on this machine: it has no arm64 emulation, and registering QEMU would change host kernel settings. The Patroni package pin `4.1.5-1.pgdg13+1` was confirmed for amd64 only. Both workflows pass `actionlint` 1.7.7, but neither has run on GitHub - that happens on push, and nothing here pushes. The first run is where an arm64 build failure would appear.
 
+161. **The SDK sent the session's access token to any URL it was given. It now refuses every origin but the issuer's. Separately: the published release images could not be verified.**
+
+    *The flaw.* `@broauth/client`'s `fetch()` is documented as accepting "a path or an absolute URL on the issuer origin", but it never checked the origin: any string starting with `http` was used as-is, with `Authorization: DPoP <session_id>` and a fresh DPoP proof attached. A developer who pointed `auth.fetch` at their own API - or at a URL taken from input - handed the session token to that host. DPoP limits what the receiver can do with it: without the private key the token alone fails, and the proof's `htu` names the foreign URL. It is still a disclosure of the bearer half of the credential to a party that should never see it, and the SDK's purpose is that the caller "cannot express the insecure version".
+
+    *Red first.* `sdk/broauth-client/test/origin.test.mjs` needs no server. It seeds a session through the SDK's `storage` option and records every request through its `fetch` option. For all four foreign origins, a request carrying the session was sent:
+    - `https://evil.example`
+    - the look-alike `https://id.example.com.evil.example`
+    - the issuer's host over plain `http`
+    - the issuer on another port
+
+    The control - a path and a same-origin absolute URL - passed.
+
+    *Green.* `authedFetch` resolves the URL first, keeping a path's concatenation onto the issuer so path-prefixed issuers still work. It throws `BroauthError` (`foreign_origin`, or `invalid_url`) before any header is built unless the URL's origin equals the issuer's. The test passes 5/5. Falsified: disabling the check failed 4 of 5; `src/index.ts` was restored byte-identical and passes again. Every caller in the repository - `quickstart.mjs`, QUICKSTART, the SDK README - passes a path, so none changed. A new `sdk` CI job builds the SDK and runs this test, since no job ran any SDK test before; `actionlint` is clean.
+
+    *Published artifacts - attempted, not verified.* The request was to pull the images `release.yml` publishes and attack them live. Neither step could be verified:
+    - `gh` on this machine is not authenticated, so no CI or release run could be read.
+    - `docker pull ghcr.io/dodialfayed582-star/broauth-server:sha-446202d...` and `:edge` were both `denied`.
+
+    The repository is private (the unauthenticated API returns 404), so "denied" does not distinguish unpublished images from private ones. Nothing was substituted: locally built images are not the published artifacts, and a run against them would not answer the question. The HA failover (#156), DPoP bounds and signer limits (#160) have been measured only against locally built images.
+

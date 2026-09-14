@@ -61,6 +61,25 @@ async fn set_tokens(pool: &PgPool, resource_class: &str, tokens: f64) {
     .unwrap();
 }
 
+/// Drains a bucket to empty AND pins `updated_at` into the future, so the very
+/// next `try_consume` sees a non-positive elapsed and cannot refill a token
+/// before the check. Without this, at the shipped 160/s refill even the ~7ms
+/// of inter-statement latency routine on a CI Postgres service container
+/// refills one token, and a "drained" bucket spuriously admits - the exact
+/// flake that failed CI on this test. The next `set_tokens`/`advance_clock`
+/// overwrites `updated_at`, so the future stamp never leaks into later checks.
+async fn empty_and_freeze(pool: &PgPool, resource_class: &str) {
+    sqlx::query(
+        "UPDATE service_protection_buckets
+         SET tokens = 0, updated_at = now() + interval '1 hour'
+         WHERE resource_class = $1",
+    )
+    .bind(resource_class)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 /// The property the shipped defaults previously failed: a 100k-user
 /// deployment's steady refresh load must pass the global cheap bucket
 /// indefinitely, not just until an initial burst allowance is spent.
@@ -140,7 +159,7 @@ async fn cheap_class_defaults_still_shed_a_flood_past_the_sustained_ceiling(
         config.service_cheap_refill_per_second,
     )
     .await?;
-    set_tokens(&pool, "cheap", 0.0).await;
+    empty_and_freeze(&pool, "cheap").await;
 
     let admitted = repo
         .try_consume(

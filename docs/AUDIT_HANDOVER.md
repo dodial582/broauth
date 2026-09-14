@@ -41,7 +41,15 @@ enables.
 1. **Client (browser or SDK).** The password never leaves it (OPAQUE). DPoP
    private keys are generated inside the wasm module and never exported.
    `@broauth/client` sends the session token only to the issuer's origin
-   (`DESIGN_DELTA` #161).
+   (`DESIGN_DELTA` #161). **Honest limit:** the DPoP and OPAQUE keys live in
+   WASM linear memory, which same-origin script can read - an XSS on the login
+   page or a malicious extension could observe them (`AUDIT_NOTES.md`). The
+   mitigation is the login page's Content-Security-Policy (`DESIGN_DELTA` #164:
+   `script-src 'self' 'wasm-unsafe-eval'` + inline-script hashes, no external
+   origin), which bounds what injected script can run; it is not a claim the
+   memory is unreadable. A reviewer should assess the CSP and hunt for any XSS
+   sink on the login page and admin console, since that is the one place the
+   key boundary actually depends on browser-side defence.
 2. **Coordinator (`broauth-server`).** Runs the OPAQUE server, verifies DPoP,
    issues opaque session tokens, and **alone decides the bytes that are
    signed**. A compromised or buggy coordinator gets valid FROST signatures
@@ -110,6 +118,10 @@ enables.
   35 ignored; CI run `34785788273`). The ignored security-critical tests run in
   their own CI job: Byzantine signers, mid-ceremony failure, real process
   boundaries. Fuzzing covers every attacker-reachable parser (60 s per target).
+- **Out-of-the-box flow.** `examples/rp-app/e2e-smoke.mjs` drives the sample
+  relying party end to end against the stack - `/login` -> OPAQUE login ->
+  authorize+PKCE -> DPoP-bound token -> userinfo -> the sample protected API
+  (200), with no manual configuration.
 - **Published release.** Attacked in `DESIGN_DELTA` #163: cosign signatures
   5/5, multi-arch, live DPoP negative matrix, OIDC flow, signer connection
   limits, and HA failover with 0 acknowledged writes lost.

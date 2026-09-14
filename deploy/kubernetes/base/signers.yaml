@@ -52,6 +52,10 @@ spec:
           volumeMounts:
             - { name: secrets, mountPath: /secrets }
             - { name: tmp, mountPath: /tmp }
+          resources:
+            # UNMEASURED starting point - signing is CPU-light, memory small.
+            requests: { cpu: "50m", memory: "64Mi" }
+            limits: { cpu: "500m", memory: "256Mi" }
           readinessProbe: { tcpSocket: { port: 9100 }, initialDelaySeconds: 3, periodSeconds: 5 }
           livenessProbe:  { tcpSocket: { port: 9100 }, initialDelaySeconds: 10, periodSeconds: 10 }
       volumes: [{ name: tmp, emptyDir: {} }]
@@ -96,6 +100,10 @@ spec:
           volumeMounts:
             - { name: secrets, mountPath: /secrets }
             - { name: tmp, mountPath: /tmp }
+          resources:
+            # UNMEASURED starting point - signing is CPU-light, memory small.
+            requests: { cpu: "50m", memory: "64Mi" }
+            limits: { cpu: "500m", memory: "256Mi" }
           readinessProbe: { tcpSocket: { port: 9100 }, initialDelaySeconds: 3, periodSeconds: 5 }
           livenessProbe:  { tcpSocket: { port: 9100 }, initialDelaySeconds: 10, periodSeconds: 10 }
       volumes: [{ name: tmp, emptyDir: {} }]
@@ -140,6 +148,10 @@ spec:
           volumeMounts:
             - { name: secrets, mountPath: /secrets }
             - { name: tmp, mountPath: /tmp }
+          resources:
+            # UNMEASURED starting point - signing is CPU-light, memory small.
+            requests: { cpu: "50m", memory: "64Mi" }
+            limits: { cpu: "500m", memory: "256Mi" }
           readinessProbe: { tcpSocket: { port: 9100 }, initialDelaySeconds: 3, periodSeconds: 5 }
           livenessProbe:  { tcpSocket: { port: 9100 }, initialDelaySeconds: 10, periodSeconds: 10 }
       volumes: [{ name: tmp, emptyDir: {} }]

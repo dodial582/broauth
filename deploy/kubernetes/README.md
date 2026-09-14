@@ -8,6 +8,15 @@ cluster-verified deployment** — see "What is and isn't verified" below.
 kubectl apply -k deploy/kubernetes/base      # after creating the Secrets
 ```
 
+Validate against a real cluster first — `scripts/k8s-validate.sh` runs
+server-side dry-run + kustomize render, and with `--netpol` a live signer-
+isolation probe. It refuses (does not simulate) when no cluster is attached.
+`PodDisruptionBudgets` (`pdb.yaml`): the `signers` PDB `minAvailable: 2`
+enforces the 2-of-3 quorum through voluntary node drains. Disaster recovery —
+what to back up (the age identities and signer PVCs matter more than the DB)
+and the PITR options — is in `docs/DISASTER_RECOVERY.md`; a logical-backup
+CronJob template is `base/backup-cronjob.example.yaml` (opt-in).
+
 ## Security controls enforced
 
 - **Digest-pinned images** — server / signer / dkg-setup / postgres all bound

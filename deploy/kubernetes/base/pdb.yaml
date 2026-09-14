@@ -1,0 +1,37 @@
+# PodDisruptionBudgets bound VOLUNTARY disruruption (node drains, upgrades,
+# eviction) - they do nothing for involuntary loss (a crash / node death).
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: signers
+  namespace: broauth
+spec:
+  # Selects all three single-replica signer StatefulSets at once. minAvailable
+  # 2 means a voluntary drain may take AT MOST ONE signer down at a time -
+  # exactly the FROST 2-of-3 quorum floor, so issuance survives a rolling node
+  # drain. A per-signer PDB could not express this: minAvailable:1 on a
+  # 1-replica set blocks every drain, and nothing stops all three draining
+  # together. Requires min_signers=2 / 3 signers (the shipped topology); revisit
+  # the number if you change the threshold.
+  minAvailable: 2
+  selector:
+    matchLabels: { app.kubernetes.io/component: signer }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: coordinator
+  namespace: broauth
+spec:
+  # The coordinator runs ONE replica today, so this PDB provides no real
+  # availability - a singleton cannot be "kept up" during its own eviction.
+  # maxUnavailable:1 is chosen (not minAvailable:1) so it never BLOCKS a node
+  # drain of that single pod; it becomes a genuine rolling-safety control only
+  # once the coordinator is scaled to >=2 replicas, which itself requires
+  # verifying BroAuth's shared-session semantics under the ingress first
+  # (coordinator.yaml). It is included so scaling up does not require also
+  # remembering to add a PDB.
+  maxUnavailable: 1
+  selector:
+    matchLabels: { app.kubernetes.io/component: coordinator }

@@ -63,6 +63,9 @@ spec:
             # a compromised DKG job cannot read the OPAQUE server secret.
             - { name: SECRETS_DIR, value: /secrets }
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } }
+          resources:
+            requests: { cpu: "50m", memory: "64Mi" }
+            limits: { cpu: "500m", memory: "256Mi" }
           volumeMounts:
             - { name: secrets, mountPath: /secrets }
             - { name: tmp, mountPath: /tmp }

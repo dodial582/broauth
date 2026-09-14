@@ -87,6 +87,11 @@ spec:
           volumeMounts:
             - { name: secrets, mountPath: /secrets }
             - { name: tmp, mountPath: /tmp }
+          resources:
+            # UNMEASURED starting point - tune against real load (no capacity
+            # evidence exists for this artifact yet).
+            requests: { cpu: "100m", memory: "128Mi" }
+            limits: { cpu: "1", memory: "512Mi" }
           readinessProbe: { httpGet: { path: /health, port: 8080 }, initialDelaySeconds: 5, periodSeconds: 10 }
           # Liveness is SHALLOW on purpose: /health is deep (it does SELECT 1
           # and fans out to every signer), so using it for liveness would let a

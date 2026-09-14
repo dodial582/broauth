@@ -1,0 +1,74 @@
+# TEMPLATE - opt-in, NOT in kustomization.yaml. A logical-backup baseline:
+# a daily pg_dump to a PVC. This is the SIMPLEST recoverable backup and works
+# with the hardened, read-only postgres StatefulSet unchanged (pg_dump connects
+# over the network in its own pod). It is NOT point-in-time recovery - RPO is
+# one schedule interval - and a dump sitting on an in-cluster PVC on the same
+# failure domain is not disaster recovery. See docs/DISASTER_RECOVERY.md for
+# the PITR path and for why the DB is only part of what must be backed up.
+#
+# Before enabling: add this file to kustomization.yaml, create the backups PVC,
+# and add a NetworkPolicy allowing this pod (label app.kubernetes.io/component:
+# db-backup) egress to postgres:5432 - the default-deny policy blocks it
+# otherwise. Ship the dumps OFF-cluster (object storage) for real DR.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: broauth-db-backups, namespace: broauth }
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources: { requests: { storage: 20Gi } }
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: db-backup
+  namespace: broauth
+  labels: { app.kubernetes.io/component: db-backup }
+spec:
+  schedule: "17 2 * * *"        # daily 02:17; RPO = 24h with this schedule
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata: { labels: { app.kubernetes.io/component: db-backup } }
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 999
+            fsGroup: 999
+            seccompProfile: { type: RuntimeDefault }
+          containers:
+            - name: pg-dump
+              image: postgres:18@sha256:4ef4dbc939d61acea57712655ddb4b4ab27419c913f94cca0cd57cb3ea3c2280
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  set -euo pipefail
+                  out="/backups/broauth-$(date -u +%Y%m%d-%H%M%S).sql.gz"
+                  pg_dump -h postgres -U broauth -d broauth --no-owner | gzip > "$out"
+                  echo "wrote $out"
+                  # Retain 14 days.
+                  find /backups -name 'broauth-*.sql.gz' -mtime +14 -delete
+              env:
+                - name: PGPASSWORD
+                  valueFrom: { secretKeyRef: { name: broauth-db, key: password } }
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: ["ALL"] }
+              resources:
+                requests: { cpu: "100m", memory: "128Mi" }
+                limits: { cpu: "1", memory: "512Mi" }
+              volumeMounts:
+                - { name: backups, mountPath: /backups }
+                - { name: tmp, mountPath: /tmp }
+          volumes:
+            - { name: backups, persistentVolumeClaim: { claimName: broauth-db-backups } }
+            - { name: tmp, emptyDir: {} }

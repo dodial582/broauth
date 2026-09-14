@@ -19,6 +19,7 @@ resources:
   - signers.yaml
   - coordinator.yaml
   - dkg-job.yaml
+  - pdb.yaml
   - ingress.yaml
 
 # The images are already pinned by @sha256: in each manifest; this block

@@ -28,16 +28,24 @@ before trusting them.
 
 ## Recommended (not enforced by the manifests)
 
-- **Resource requests/limits** — none are set; add them per your cluster's
-  scheduling and the capacity envelope you measure (`docs/DESIGN_DELTA.md`
-  scale entries are Docker-Compose numbers, not K8s-measured).
+- **Resource requests/limits** — now set on every workload, but as **UNMEASURED
+  starting points** (no K8s capacity evidence exists for this artifact). Retune
+  against a real load test before production; the `docs/DESIGN_DELTA.md` scale
+  entries are Docker-Compose numbers, not K8s-measured.
+- **PodDisruptionBudgets** — `pdb.yaml` ships them: `signers` `minAvailable: 2`
+  (holds the 2-of-3 quorum through voluntary drains), `coordinator`
+  `maxUnavailable: 1` (a no-op placeholder at 1 replica — real only once the
+  coordinator is scaled ≥2, which needs shared-session verification first).
 - **cosign verification in admission** (policy-controller / Kyverno) to enforce
   the release-workflow signature on every pinned digest at deploy time.
 - **Postgres HA** — the base is single-node Postgres. The Patroni topology
   (`docker-compose.pg-ha.yml`) is not yet templated for K8s; treat DB node-loss
   tolerance as an open Phase-2 item.
-- **Backups** — the K8s base has no backup scheduler. Whole-volume loss (esp.
-  signer key shares) is unrecoverable without one (`docs/INCIDENT_REPORT.md`).
+- **Backups / DR** — see `docs/DISASTER_RECOVERY.md`. The crown jewels are the
+  age-identity Secrets and signer key-share PVCs (not the DB); back them up
+  off-cluster. A logical-backup CronJob template ships in
+  `deploy/kubernetes/base/backup-cronjob.example.yaml` (opt-in); PITR is not
+  shipped. Whole-volume loss without off-cluster backups is unrecoverable.
 
 ## Bootstrap order (operator-critical)
 

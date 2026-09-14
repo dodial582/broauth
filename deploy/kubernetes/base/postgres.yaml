@@ -56,6 +56,10 @@ spec:
             - { name: data, mountPath: /var/lib/postgresql }
             - { name: run, mountPath: /var/run/postgresql }
             - { name: tmp, mountPath: /tmp }
+          resources:
+            # UNMEASURED starting point - tune to your working set + connections.
+            requests: { cpu: "250m", memory: "256Mi" }
+            limits: { cpu: "1", memory: "1Gi" }
           readinessProbe:
             exec: { command: ["pg_isready", "-U", "broauth", "-d", "broauth"] }
             initialDelaySeconds: 5

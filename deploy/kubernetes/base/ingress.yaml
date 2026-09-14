@@ -1,0 +1,31 @@
+# Public entry point. TLS terminates here; the coordinator speaks HTTP/1.1
+# behind it (its own accept loop bounds slow/idle connections - crates/
+# broauth-serve). Set the real host and a TLS Secret before applying. The
+# ingress controller's namespace must carry the label the coordinator
+# NetworkPolicy allows (app.kubernetes.io/name: ingress-nginx) or the ingress
+# cannot reach the coordinator.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: broauth
+  namespace: broauth
+  annotations:
+    nginx.ingress.kubernetes.io/backend-protocol: "HTTP"
+    # DPoP + OPAQUE payloads are small; the coordinator caps bodies at 64 KiB.
+    nginx.ingress.kubernetes.io/proxy-body-size: "64k"
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: ["REPLACE_ME.example.com"]
+      secretName: broauth-tls
+  rules:
+    - host: REPLACE_ME.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: broauth-server
+                port: { number: 8080 }

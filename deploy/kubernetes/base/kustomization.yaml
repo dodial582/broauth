@@ -1,0 +1,33 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# BroAuth base, pinned to the locked release candidate 341ef842 by GHCR
+# manifest-list digest. Digests, not tags, are the supply-chain anchor: a tag
+# can be repointed, a digest cannot. Verify each with cosign against the
+# release workflow identity before deploying (docs/EXTERNAL_AUDIT_MATRIX.md).
+#
+# secrets.example.yaml is intentionally NOT listed - it is a template. Create
+# the real Secrets out-of-band and they satisfy the secretKeyRefs here.
+
+namespace: broauth
+
+resources:
+  - namespace.yaml
+  - networkpolicies.yaml
+  - configmap.yaml
+  - postgres.yaml
+  - signers.yaml
+  - coordinator.yaml
+  - dkg-job.yaml
+  - ingress.yaml
+
+# The images are already pinned by @sha256: in each manifest; this block
+# re-declares them so `kustomize edit set image` and audit tooling see the
+# single source of truth.
+images:
+  - name: ghcr.io/dodialfayed583-source/broauth-server
+    digest: sha256:c81a2b0654f77b1c78334027787c448926e602cfea09c4448a73101e1a257f91
+  - name: ghcr.io/dodialfayed583-source/broauth-signer
+    digest: sha256:bffb15b414a0b81e345a0d11eb02aba5486fe80be91d871b8a1e6357000f1fa8
+  - name: ghcr.io/dodialfayed583-source/broauth-dkg-setup
+    digest: sha256:b5aacfa45e7ea2cdede7bd93731f95e3cee2fd267fbdd1ebb5f41fc3ce8e6de7

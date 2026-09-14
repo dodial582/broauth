@@ -1,0 +1,85 @@
+# The coordinator (broauth-server): OPAQUE server, DPoP verification, OIDC,
+# and the sole party that decides what the FROST quorum signs. Single writer;
+# horizontal scaling is possible (stateless except Postgres) but out of scope
+# for this base - run one replica unless you have verified the shared-session
+# semantics under your ingress.
+#
+# It reads SECRETS_DIR (/secrets) for: signers.json (which signers exist +
+# bearer tokens), issuer-frost.json (the DKG group public key, written by the
+# dkg Job), and its age-encrypted OPAQUE server config. That directory is a
+# shared RWX PVC populated by the dkg Job; an initContainer drops signers.json
+# into it from the broauth-signers-json Secret so the coordinator and the job
+# agree on the signer set.
+apiVersion: v1
+kind: Service
+metadata:
+  name: broauth-server
+  namespace: broauth
+  labels: { app.kubernetes.io/component: coordinator }
+spec:
+  selector: { app.kubernetes.io/component: coordinator }
+  ports: [{ name: http, port: 8080, targetPort: 8080 }]
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: coordinator-secrets, namespace: broauth }
+spec:
+  # RWX so the dkg Job and the coordinator can both mount it. On a single-node
+  # cluster RWO works; multi-node needs a RWX-capable StorageClass.
+  accessModes: ["ReadWriteMany"]
+  resources: { requests: { storage: 128Mi } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: broauth-server
+  namespace: broauth
+  labels: { app.kubernetes.io/component: coordinator }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app.kubernetes.io/component: coordinator } }
+  template:
+    metadata: { labels: { app.kubernetes.io/component: coordinator } }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        # Render signers.json into the shared secrets volume. Runs as the same
+        # non-root user; only writes the one file if absent-or-changed.
+        - name: install-signers-json
+          image: ghcr.io/dodialfayed583-source/broauth-server@sha256:c81a2b0654f77b1c78334027787c448926e602cfea09c4448a73101e1a257f91
+          command: ["/bin/sh", "-c", "cp /config/signers.json /secrets/signers.json"]
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } }
+          volumeMounts:
+            - { name: secrets, mountPath: /secrets }
+            - { name: signers-json, mountPath: /config, readOnly: true }
+      containers:
+        - name: broauth-server
+          image: ghcr.io/dodialfayed583-source/broauth-server@sha256:c81a2b0654f77b1c78334027787c448926e602cfea09c4448a73101e1a257f91
+          ports: [{ containerPort: 8080 }]
+          env:
+            - { name: BIND_ADDR, value: 0.0.0.0:8080 }
+            - { name: SECRETS_DIR, value: /secrets }
+            - { name: DATABASE_URL, valueFrom: { secretKeyRef: { name: broauth-db, key: url } } }
+            - { name: BROAUTH_AGE_IDENTITY, valueFrom: { secretKeyRef: { name: broauth-coordinator, key: age-identity } } }
+            - { name: ISSUER_URL, valueFrom: { configMapKeyRef: { name: broauth-config, key: ISSUER_URL } } }
+            - { name: TRUSTED_PROXY_IPS, valueFrom: { configMapKeyRef: { name: broauth-config, key: TRUSTED_PROXY_IPS } } }
+            - { name: CORS_ALLOWED_ORIGINS, valueFrom: { configMapKeyRef: { name: broauth-config, key: CORS_ALLOWED_ORIGINS } } }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: secrets, mountPath: /secrets }
+            - { name: tmp, mountPath: /tmp }
+          readinessProbe: { httpGet: { path: /health, port: 8080 }, initialDelaySeconds: 5, periodSeconds: 10 }
+          livenessProbe:  { httpGet: { path: /health, port: 8080 }, initialDelaySeconds: 20, periodSeconds: 15 }
+      volumes:
+        - { name: secrets, persistentVolumeClaim: { claimName: coordinator-secrets } }
+        - { name: signers-json, secret: { secretName: broauth-signers-json } }
+        - { name: tmp, emptyDir: {} }

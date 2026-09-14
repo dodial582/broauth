@@ -1,0 +1,128 @@
+# Zero-trust network isolation. The load-bearing property: the FROST signers
+# are reachable ONLY from the coordinator and the one-shot DKG job, never from
+# ingress or any other pod. BroAuth relays DKG round-2 traffic through the
+# coordinator (age-encrypted), so signers never talk to each other or the
+# internet directly - their egress is DNS only.
+#
+# Requires a CNI that enforces NetworkPolicy (Calico, Cilium, etc.). On a CNI
+# that ignores NetworkPolicy these are silently inert - verify with a real
+# connectivity test before trusting the isolation.
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: broauth
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  # No rules => deny everything. Every allowance below is additive.
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns-egress
+  namespace: broauth
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: coordinator
+  namespace: broauth
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/component: coordinator }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    # Public HTTP(S) surface, from the ingress controller only.
+    - from:
+        - namespaceSelector:
+            matchLabels: { app.kubernetes.io/name: ingress-nginx }
+      ports:
+        - { protocol: TCP, port: 8080 }
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: { app.kubernetes.io/component: signer }
+      ports:
+        - { protocol: TCP, port: 9100 }
+    - to:
+        - podSelector:
+            matchLabels: { app.kubernetes.io/component: postgres }
+      ports:
+        - { protocol: TCP, port: 5432 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: signers-internal-only
+  namespace: broauth
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/component: signer }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    # ONLY the coordinator and the DKG job may reach a signer. Nothing else -
+    # not ingress, not another signer.
+    - from:
+        - podSelector:
+            matchLabels: { app.kubernetes.io/component: coordinator }
+        - podSelector:
+            matchLabels: { app.kubernetes.io/component: dkg }
+      ports:
+        - { protocol: TCP, port: 9100 }
+  # Egress: DNS only (allow-dns-egress). A signer never initiates any other
+  # connection - it has no reason to reach the database, the internet, or
+  # another signer.
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres
+  namespace: broauth
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/component: postgres }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { app.kubernetes.io/component: coordinator }
+        - podSelector:
+            matchLabels: { app.kubernetes.io/component: dkg }
+      ports:
+        - { protocol: TCP, port: 5432 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dkg-job
+  namespace: broauth
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/component: dkg }
+  policyTypes: [Ingress, Egress]
+  # No ingress. Egress to signers (round1/round2 orchestration), postgres, DNS.
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: { app.kubernetes.io/component: signer }
+      ports:
+        - { protocol: TCP, port: 9100 }
+    - to:
+        - podSelector:
+            matchLabels: { app.kubernetes.io/component: postgres }
+      ports:
+        - { protocol: TCP, port: 5432 }

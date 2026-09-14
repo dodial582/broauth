@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: broauth
+  labels:
+    app.kubernetes.io/part-of: broauth
+    # Baseline for the whole namespace; individual pods are stricter still.
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest

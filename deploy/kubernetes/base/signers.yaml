@@ -1,0 +1,148 @@
+# Three FROST signers, each a single-replica StatefulSet so it keeps a stable
+# identity and its own persistent /secrets volume (key-package.age, written
+# once at DKG and reloaded on restart - never regenerable if lost). Each has a
+# DISTINCT identifier, bearer token, and age identity; they are not
+# interchangeable replicas of one Deployment.
+#
+# Network isolation (networkpolicies.yaml): reachable only from the coordinator
+# and the DKG job, egress DNS-only.
+#
+# --- signer 1 -------------------------------------------------------------
+apiVersion: v1
+kind: Service
+metadata: { name: signer1, namespace: broauth, labels: { app.kubernetes.io/component: signer } }
+spec:
+  clusterIP: None
+  selector: { app.kubernetes.io/component: signer, app.kubernetes.io/instance: signer1 }
+  ports: [{ name: sign, port: 9100, targetPort: 9100 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: signer1, namespace: broauth, labels: { app.kubernetes.io/component: signer, app.kubernetes.io/instance: signer1 } }
+spec:
+  serviceName: signer1
+  replicas: 1
+  selector: { matchLabels: { app.kubernetes.io/component: signer, app.kubernetes.io/instance: signer1 } }
+  template:
+    metadata: { labels: { app.kubernetes.io/component: signer, app.kubernetes.io/instance: signer1 } }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: signer
+          image: ghcr.io/dodialfayed583-source/broauth-signer@sha256:bffb15b414a0b81e345a0d11eb02aba5486fe80be91d871b8a1e6357000f1fa8
+          ports: [{ containerPort: 9100 }]
+          env:
+            - { name: SIGNER_IDENTIFIER, value: "1" }
+            - { name: SIGNER_MAX_SIGNERS, value: "3" }
+            - { name: SIGNER_MIN_SIGNERS, value: "2" }
+            - { name: SIGNER_SECRETS_DIR, value: /secrets }
+            - { name: SIGNER_BIND_ADDR, value: 0.0.0.0:9100 }
+            - { name: SIGNER_BEARER_TOKEN, valueFrom: { secretKeyRef: { name: broauth-signer1, key: bearer-token } } }
+            - { name: BROAUTH_AGE_IDENTITY, valueFrom: { secretKeyRef: { name: broauth-signer1, key: age-identity } } }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: secrets, mountPath: /secrets }
+            - { name: tmp, mountPath: /tmp }
+          readinessProbe: { tcpSocket: { port: 9100 }, initialDelaySeconds: 3, periodSeconds: 5 }
+          livenessProbe:  { tcpSocket: { port: 9100 }, initialDelaySeconds: 10, periodSeconds: 10 }
+      volumes: [{ name: tmp, emptyDir: {} }]
+  volumeClaimTemplates:
+    - metadata: { name: secrets }
+      spec: { accessModes: ["ReadWriteOnce"], resources: { requests: { storage: 128Mi } } }
+---
+# --- signer 2 -------------------------------------------------------------
+apiVersion: v1
+kind: Service
+metadata: { name: signer2, namespace: broauth, labels: { app.kubernetes.io/component: signer } }
+spec:
+  clusterIP: None
+  selector: { app.kubernetes.io/component: signer, app.kubernetes.io/instance: signer2 }
+  ports: [{ name: sign, port: 9100, targetPort: 9100 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: signer2, namespace: broauth, labels: { app.kubernetes.io/component: signer, app.kubernetes.io/instance: signer2 } }
+spec:
+  serviceName: signer2
+  replicas: 1
+  selector: { matchLabels: { app.kubernetes.io/component: signer, app.kubernetes.io/instance: signer2 } }
+  template:
+    metadata: { labels: { app.kubernetes.io/component: signer, app.kubernetes.io/instance: signer2 } }
+    spec:
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: signer
+          image: ghcr.io/dodialfayed583-source/broauth-signer@sha256:bffb15b414a0b81e345a0d11eb02aba5486fe80be91d871b8a1e6357000f1fa8
+          ports: [{ containerPort: 9100 }]
+          env:
+            - { name: SIGNER_IDENTIFIER, value: "2" }
+            - { name: SIGNER_MAX_SIGNERS, value: "3" }
+            - { name: SIGNER_MIN_SIGNERS, value: "2" }
+            - { name: SIGNER_SECRETS_DIR, value: /secrets }
+            - { name: SIGNER_BIND_ADDR, value: 0.0.0.0:9100 }
+            - { name: SIGNER_BEARER_TOKEN, valueFrom: { secretKeyRef: { name: broauth-signer2, key: bearer-token } } }
+            - { name: BROAUTH_AGE_IDENTITY, valueFrom: { secretKeyRef: { name: broauth-signer2, key: age-identity } } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } }
+          volumeMounts:
+            - { name: secrets, mountPath: /secrets }
+            - { name: tmp, mountPath: /tmp }
+          readinessProbe: { tcpSocket: { port: 9100 }, initialDelaySeconds: 3, periodSeconds: 5 }
+          livenessProbe:  { tcpSocket: { port: 9100 }, initialDelaySeconds: 10, periodSeconds: 10 }
+      volumes: [{ name: tmp, emptyDir: {} }]
+  volumeClaimTemplates:
+    - metadata: { name: secrets }
+      spec: { accessModes: ["ReadWriteOnce"], resources: { requests: { storage: 128Mi } } }
+---
+# --- signer 3 -------------------------------------------------------------
+apiVersion: v1
+kind: Service
+metadata: { name: signer3, namespace: broauth, labels: { app.kubernetes.io/component: signer } }
+spec:
+  clusterIP: None
+  selector: { app.kubernetes.io/component: signer, app.kubernetes.io/instance: signer3 }
+  ports: [{ name: sign, port: 9100, targetPort: 9100 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: signer3, namespace: broauth, labels: { app.kubernetes.io/component: signer, app.kubernetes.io/instance: signer3 } }
+spec:
+  serviceName: signer3
+  replicas: 1
+  selector: { matchLabels: { app.kubernetes.io/component: signer, app.kubernetes.io/instance: signer3 } }
+  template:
+    metadata: { labels: { app.kubernetes.io/component: signer, app.kubernetes.io/instance: signer3 } }
+    spec:
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: signer
+          image: ghcr.io/dodialfayed583-source/broauth-signer@sha256:bffb15b414a0b81e345a0d11eb02aba5486fe80be91d871b8a1e6357000f1fa8
+          ports: [{ containerPort: 9100 }]
+          env:
+            - { name: SIGNER_IDENTIFIER, value: "3" }
+            - { name: SIGNER_MAX_SIGNERS, value: "3" }
+            - { name: SIGNER_MIN_SIGNERS, value: "2" }
+            - { name: SIGNER_SECRETS_DIR, value: /secrets }
+            - { name: SIGNER_BIND_ADDR, value: 0.0.0.0:9100 }
+            - { name: SIGNER_BEARER_TOKEN, valueFrom: { secretKeyRef: { name: broauth-signer3, key: bearer-token } } }
+            - { name: BROAUTH_AGE_IDENTITY, valueFrom: { secretKeyRef: { name: broauth-signer3, key: age-identity } } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } }
+          volumeMounts:
+            - { name: secrets, mountPath: /secrets }
+            - { name: tmp, mountPath: /tmp }
+          readinessProbe: { tcpSocket: { port: 9100 }, initialDelaySeconds: 3, periodSeconds: 5 }
+          livenessProbe:  { tcpSocket: { port: 9100 }, initialDelaySeconds: 10, periodSeconds: 10 }
+      volumes: [{ name: tmp, emptyDir: {} }]
+  volumeClaimTemplates:
+    - metadata: { name: secrets }
+      spec: { accessModes: ["ReadWriteOnce"], resources: { requests: { storage: 128Mi } } }

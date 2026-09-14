@@ -1,0 +1,67 @@
+# One-shot DKG bootstrap. Runs the distributed key-generation ceremony across
+# the three signers and writes the group public key (issuer-frost.json) into
+# the shared coordinator-secrets volume. Run ONCE, on a fresh install, after
+# the signers are up and before (or alongside first start of) the coordinator.
+#
+# **Operator-critical and NOT validated on a live cluster here.** DKG writes
+# each signer's key share to that signer's own PVC and the group key to the
+# coordinator PVC; re-running it against signers that already hold shares, or
+# losing those PVCs afterwards, invalidates every credential ever issued. Treat
+# this Job as a template to review against docs/DEPLOYMENT.md's ceremony order,
+# not a turnkey step. `restartPolicy: Never` and a low backoffLimit are
+# deliberate - a half-run DKG must be investigated, not silently retried.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: dkg-setup
+  namespace: broauth
+  labels: { app.kubernetes.io/component: dkg }
+spec:
+  backoffLimit: 0
+  template:
+    metadata: { labels: { app.kubernetes.io/component: dkg } }
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        # Wait until all three signers accept connections before the ceremony.
+        - name: wait-for-signers
+          image: ghcr.io/dodialfayed583-source/broauth-dkg-setup@sha256:b5aacfa45e7ea2cdede7bd93731f95e3cee2fd267fbdd1ebb5f41fc3ce8e6de7
+          command:
+            - /bin/sh
+            - -c
+            - |
+              for s in signer1 signer2 signer3; do
+                until (exec 3<>/dev/tcp/$s.broauth.svc.cluster.local/9100) 2>/dev/null; do
+                  echo "waiting for $s:9100"; sleep 2
+                done
+              done
+              echo "all signers reachable"
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } }
+        - name: install-signers-json
+          image: ghcr.io/dodialfayed583-source/broauth-dkg-setup@sha256:b5aacfa45e7ea2cdede7bd93731f95e3cee2fd267fbdd1ebb5f41fc3ce8e6de7
+          command: ["/bin/sh", "-c", "cp /config/signers.json /secrets/signers.json"]
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } }
+          volumeMounts:
+            - { name: secrets, mountPath: /secrets }
+            - { name: signers-json, mountPath: /config, readOnly: true }
+      containers:
+        - name: dkg-setup
+          image: ghcr.io/dodialfayed583-source/broauth-dkg-setup@sha256:b5aacfa45e7ea2cdede7bd93731f95e3cee2fd267fbdd1ebb5f41fc3ce8e6de7
+          env:
+            - { name: SECRETS_DIR, value: /secrets }
+            - { name: BROAUTH_AGE_IDENTITY, valueFrom: { secretKeyRef: { name: broauth-coordinator, key: age-identity } } }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } }
+          volumeMounts:
+            - { name: secrets, mountPath: /secrets }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: secrets, persistentVolumeClaim: { claimName: coordinator-secrets } }
+        - { name: signers-json, secret: { secretName: broauth-signers-json } }
+        - { name: tmp, emptyDir: {} }

@@ -87,6 +87,13 @@ fn random_signing_key() -> SigningKey {
 }
 
 async fn test_state(pool: PgPool) -> (AppState, common::SignerGuard) {
+    test_state_with(pool, TEST_RATE_LIMITS).await
+}
+
+async fn test_state_with(
+    pool: PgPool,
+    rate_limits: broauth_server::rate_limit::RateLimitConfig,
+) -> (AppState, common::SignerGuard) {
     let (issuer, http_client, signers) = common::spawn_test_issuer().await;
     (
         AppState {
@@ -101,7 +108,7 @@ async fn test_state(pool: PgPool) -> (AppState, common::SignerGuard) {
             dpop_prune_interval_seconds: 300,
             trusted_proxy_ips: Arc::new(Vec::new()),
             cors_allowed_origins: Arc::new(Vec::new()),
-            rate_limits: TEST_RATE_LIMITS,
+            rate_limits,
         },
         signers,
     )
@@ -305,7 +312,18 @@ async fn rate_limit_hit_on_instance_a_is_enforced_by_instance_b(pool: PgPool) ->
 async fn service_protection_bucket_exhausted_on_instance_a_is_enforced_by_instance_b(
     pool: PgPool,
 ) -> sqlx::Result<()> {
-    let (state, _secrets) = test_state(pool).await;
+    // Zero refill for this test only. With the production-ratio refill
+    // (250/60/s) the exhaustion loop races the bucket's own refill: it drained
+    // the bucket in ~1.46s locally (right at the ~1.44s margin) and lost the
+    // race on a slower CI runner, where refill kept a token available and
+    // instance B saw 400 (handler) instead of 429 (limiter). Cross-instance
+    // shared enforcement - what this test checks - does not depend on refill;
+    // refill is exercised by the other tests in this file.
+    let no_refill = broauth_server::rate_limit::RateLimitConfig {
+        service_cheap_refill_per_second: 0.0,
+        ..TEST_RATE_LIMITS
+    };
+    let (state, _secrets) = test_state_with(pool, no_refill).await;
     let instance_a = router(state.clone());
     let instance_b = router(state.clone());
 

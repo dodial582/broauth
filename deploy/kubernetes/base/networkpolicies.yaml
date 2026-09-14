@@ -97,11 +97,10 @@ spec:
     matchLabels: { app.kubernetes.io/component: postgres }
   policyTypes: [Ingress, Egress]
   ingress:
+    # Coordinator only. The DKG job does not touch the database.
     - from:
         - podSelector:
             matchLabels: { app.kubernetes.io/component: coordinator }
-        - podSelector:
-            matchLabels: { app.kubernetes.io/component: dkg }
       ports:
         - { protocol: TCP, port: 5432 }
 ---
@@ -114,15 +113,12 @@ spec:
   podSelector:
     matchLabels: { app.kubernetes.io/component: dkg }
   policyTypes: [Ingress, Egress]
-  # No ingress. Egress to signers (round1/round2 orchestration), postgres, DNS.
+  # No ingress. Egress to signers (round1/round2 orchestration) and DNS only.
+  # dkg-setup never touches Postgres - it reads signers.json and writes the
+  # public issuer-frost.json - so no database egress is granted.
   egress:
     - to:
         - podSelector:
             matchLabels: { app.kubernetes.io/component: signer }
       ports:
         - { protocol: TCP, port: 9100 }
-    - to:
-        - podSelector:
-            matchLabels: { app.kubernetes.io/component: postgres }
-      ports:
-        - { protocol: TCP, port: 5432 }

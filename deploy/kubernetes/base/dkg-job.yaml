@@ -55,8 +55,13 @@ spec:
         - name: dkg-setup
           image: ghcr.io/dodialfayed583-source/broauth-dkg-setup@sha256:b5aacfa45e7ea2cdede7bd93731f95e3cee2fd267fbdd1ebb5f41fc3ce8e6de7
           env:
+            # NO age identity. dkg-setup reads signers.json and writes the
+            # PUBLIC issuer-frost.json only - it never encrypts/decrypts. It
+            # shares the coordinator-secrets PVC (to write that file), which
+            # also holds the coordinator's age-encrypted opaque-server-config;
+            # withholding the age identity means this pod cannot decrypt it, so
+            # a compromised DKG job cannot read the OPAQUE server secret.
             - { name: SECRETS_DIR, value: /secrets }
-            - { name: BROAUTH_AGE_IDENTITY, valueFrom: { secretKeyRef: { name: broauth-coordinator, key: age-identity } } }
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } }
           volumeMounts:
             - { name: secrets, mountPath: /secrets }

@@ -58,6 +58,16 @@ spec:
           volumeMounts:
             - { name: secrets, mountPath: /secrets }
             - { name: signers-json, mountPath: /config, readOnly: true }
+        # config::load() has NO generation fallback for the FROST half: it
+        # errors (and the process exits) if issuer-frost.json is absent. Wait
+        # for the DKG Job to write it into the shared PVC so the coordinator
+        # does not crash-loop through the whole ceremony window on first start.
+        - name: wait-for-dkg
+          image: ghcr.io/dodialfayed583-source/broauth-server@sha256:c81a2b0654f77b1c78334027787c448926e602cfea09c4448a73101e1a257f91
+          command: ["/bin/sh", "-c", "until [ -f /secrets/issuer-frost.json ]; do echo 'waiting for DKG (issuer-frost.json)'; sleep 3; done"]
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } }
+          volumeMounts:
+            - { name: secrets, mountPath: /secrets }
       containers:
         - name: broauth-server
           image: ghcr.io/dodialfayed583-source/broauth-server@sha256:c81a2b0654f77b1c78334027787c448926e602cfea09c4448a73101e1a257f91
@@ -78,7 +88,13 @@ spec:
             - { name: secrets, mountPath: /secrets }
             - { name: tmp, mountPath: /tmp }
           readinessProbe: { httpGet: { path: /health, port: 8080 }, initialDelaySeconds: 5, periodSeconds: 10 }
-          livenessProbe:  { httpGet: { path: /health, port: 8080 }, initialDelaySeconds: 20, periodSeconds: 15 }
+          # Liveness is SHALLOW on purpose: /health is deep (it does SELECT 1
+          # and fans out to every signer), so using it for liveness would let a
+          # transient DB or signer outage restart the coordinator - a
+          # dependency blip becoming a restart loop. tcpSocket restarts only a
+          # truly dead/hung listener; readiness (deep /health) is what removes
+          # a coordinator with unhealthy dependencies from the Service.
+          livenessProbe:  { tcpSocket: { port: 8080 }, initialDelaySeconds: 20, periodSeconds: 15 }
       volumes:
         - { name: secrets, persistentVolumeClaim: { claimName: coordinator-secrets } }
         - { name: signers-json, secret: { secretName: broauth-signers-json } }

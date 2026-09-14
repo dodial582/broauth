@@ -46,7 +46,7 @@ pub const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024;
 /// running container; `ls` on this exact compiled path fails.) Docker
 /// sets `LOGIN_PAGE_DIR` to the real, `COPY`-verified runtime path to
 /// override this default - see that Dockerfile's own comment.
-fn login_page_dir() -> String {
+pub(crate) fn login_page_dir() -> String {
     std::env::var("LOGIN_PAGE_DIR").unwrap_or_else(|_| {
         concat!(env!("CARGO_MANIFEST_DIR"), "/../broauth-web/static").to_string()
     })
@@ -267,6 +267,9 @@ pub fn router(state: AppState) -> Router {
         // logged `path` is the route template rather than a concrete URL with
         // identifiers in it.
         .layer(from_fn(crate::request_context::request_context))
+        // Outermost: security headers on every response, static assets and
+        // error responses included (crate::security).
+        .layer(from_fn(crate::security::security_headers))
 }
 
 /// The exact same routes as `router`, **without** any rate limiting -
@@ -304,4 +307,5 @@ pub fn router_without_rate_limits(state: AppState) -> Router {
             "/v1/oidc/login",
             ServeDir::new(login_page_dir()).append_index_html_on_directories(true),
         )
+        .layer(from_fn(crate::security::security_headers))
 }

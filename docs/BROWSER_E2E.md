@@ -88,7 +88,7 @@ FACT, live this session against the running container:
 
 | Header | Present? | Note |
 |---|---|---|
-| `Content-Security-Policy` | **No** | Not set anywhere checked (login page, static assets). No live XSS sink found this phase, but this is a defense-in-depth gap, not a clean bill — see CSRF/CSP note below. |
+| `Content-Security-Policy` | **Yes** (2026-09-14, `docs/DESIGN_DELTA.md` #164) | Set on the login page and admin console: `default-src 'self'`, `script-src 'self' 'wasm-unsafe-eval'` plus each page's inline-script SHA-256, no external origin. Verified live and in a browser (no violations, register/login work). `crates/broauth-server/src/security.rs`. |
 | `X-Frame-Options` / `frame-ancestors` | **No** | The login page can be framed by any origin; no live clickjacking PoC attempted this phase (out of budget), but the header simply isn't there to prevent it. |
 | `X-Content-Type-Options: nosniff` | **No** | Content-Type is correctly set on JS (`text/javascript`) and WASM (`application/wasm`) assets, which is the primary protection; `nosniff` would be defense-in-depth on top of that, absent. |
 | `Referrer-Policy` | **No** | Not set. Low practical severity today (the login page doesn't link anywhere external), but worth setting given the callback URL carries a short-lived authorization code in its query string. |
@@ -191,7 +191,7 @@ found in what was checked.
 | Cookie flags (Secure/HttpOnly/SameSite) | PASS, source-verified this phase |
 | Login CSRF | PASS by design (DPoP+OPAQUE binding), not independently attacked live |
 | Logout | PASS, live-verified (Phase 3): revocation is real and immediate |
-| CSP | **FAIL** — absent, defense-in-depth gap |
+| CSP | **PASS** — set on HTML pages, hash-based, no external origin (#164) |
 | X-Frame-Options / clickjacking protection | **FAIL** — absent |
 | CORS | **FAIL** — absent everywhere, blocks an entire client architecture class |
 | Token exposure to JS | PASS — correct by design |

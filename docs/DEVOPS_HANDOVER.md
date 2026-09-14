@@ -1,0 +1,62 @@
+# DevOps Handover — provisioning before `kubectl apply -k`
+
+Phase 1 (development) ends at commit `9f91cb4`. This lists the physical
+infrastructure the `deploy/kubernetes/base` manifests **assume but cannot
+create**, plus the pre-apply checks. It is derived from the manifests
+themselves, not from memory. See `deploy/kubernetes/README.md` for the apply
+flow and `docs/EXTERNAL_AUDIT_MATRIX.md` for the security targets.
+
+**Untested caveat carried forward:** these manifests passed YAML/schema and
+digest validation only — never a live `kubectl apply`/`kustomize build`. The
+items below are what must exist for them to have a chance of working; DevOps
+must validate on a scratch namespace (`kubectl apply --dry-run=server -k`)
+before trusting them.
+
+## Hard requirements (the manifests fail or are silently insecure without these)
+
+| Requirement | Why | Fails how if missing |
+|---|---|---|
+| **CNI that enforces NetworkPolicy** (Calico, Cilium, Antrea, …) | The signer isolation (signers reachable only from coordinator + DKG) is expressed purely as NetworkPolicy | On a non-enforcing CNI (e.g. stock flannel) the policies are silently inert — signers become reachable in-cluster. **Verify with a real deny test, not by assuming.** |
+| **RWX-capable StorageClass** for `coordinator-secrets` | The DKG Job and the coordinator both mount that PVC (`ReadWriteMany`) | PVC stays `Pending`; coordinator/DKG never start. RWO works only if both pods are pinned to one node. |
+| **RWO StorageClass** for signer + postgres PVCs | Per-pod persistent key shares and DB data | PVCs `Pending`. |
+| **Ingress controller** whose namespace carries label `app.kubernetes.io/name: ingress-nginx` | The coordinator NetworkPolicy allows ingress only from that labelled namespace | Ingress cannot reach the coordinator (connection refused at the policy). Adjust the label in `networkpolicies.yaml` if you use a different controller. |
+| **TLS**: a `broauth-tls` Secret + real host in `ingress.yaml` | OIDC over plain HTTP is a credential-interception risk; `ISSUER_URL` must be HTTPS | Ingress admission error / insecure issuer. |
+| **kube-dns / CoreDNS** reachable on 53 | `allow-dns-egress` targets `k8s-app: kube-dns`; DKG waits on signer DNS names | If your DNS pods use a different label, all egress (incl. DNS) is denied → nothing resolves. |
+| **Pod Security Admission `restricted`-compatible nodes** | Namespace is labelled `enforce: restricted`; all pods run non-root uid 10001, RO rootfs, drop ALL caps, seccomp RuntimeDefault | Admission rejects the pods if a policy/webhook conflicts. |
+| **Secrets created out-of-band** (not in git) | `secrets.example.yaml` is placeholders; each signer needs a distinct bearer token + age identity, plus coordinator age identity, DB URL/password, and `signers.json` | `secretKeyRef` unresolved → pods stuck `CreateContainerConfigError`. |
+| **Registry pull access to GHCR** for the pinned digests | Images are private on `ghcr.io/dodialfayed583-source` | `ImagePullBackOff`. Provide an `imagePullSecret` or make the packages readable. |
+
+## Recommended (not enforced by the manifests)
+
+- **Resource requests/limits** — none are set; add them per your cluster's
+  scheduling and the capacity envelope you measure (`docs/DESIGN_DELTA.md`
+  scale entries are Docker-Compose numbers, not K8s-measured).
+- **cosign verification in admission** (policy-controller / Kyverno) to enforce
+  the release-workflow signature on every pinned digest at deploy time.
+- **Postgres HA** — the base is single-node Postgres. The Patroni topology
+  (`docker-compose.pg-ha.yml`) is not yet templated for K8s; treat DB node-loss
+  tolerance as an open Phase-2 item.
+- **Backups** — the K8s base has no backup scheduler. Whole-volume loss (esp.
+  signer key shares) is unrecoverable without one (`docs/INCIDENT_REPORT.md`).
+
+## Bootstrap order (operator-critical)
+
+1. Provision StorageClasses, CNI, ingress+TLS, DNS labels; create all Secrets.
+2. `kubectl apply -k deploy/kubernetes/base` — Postgres + signers come up.
+3. The `dkg-setup` Job runs the **one-time** key ceremony (waits for signers,
+   writes `issuer-frost.json` to the shared PVC). Confirm it completed exactly
+   once. **Never re-run it against signers that already hold shares** — that
+   invalidates every credential ever issued.
+4. Coordinator becomes ready; verify `GET /health` through the ingress and one
+   real login before opening traffic.
+
+## Pre-apply checklist
+
+- [ ] `kubectl apply --dry-run=server -k deploy/kubernetes/base` clean in a scratch namespace
+- [ ] NetworkPolicy enforcement proven (a pod outside coordinator/DKG **cannot** reach a signer:9100)
+- [ ] All Secrets present with distinct, real values; no `REPLACE_ME` remains
+- [ ] `ISSUER_URL`, ingress host, and `broauth-tls` set to real values
+- [ ] cosign-verified each pinned digest against the release-workflow identity
+- [ ] DKG Job completed once; signer PVCs and `coordinator-secrets` backed up
+
+Readiness gate: **`NO-GO — audit`** — unchanged and independent of deployment.

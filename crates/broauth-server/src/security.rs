@@ -49,7 +49,7 @@ pub fn inline_script_hash(html: &str) -> Option<String> {
     const OPEN: &str = "<script type=\"module\">";
     let start = html.find(OPEN)? + OPEN.len();
     let end = start + html[start..].find("</script>")?;
-    let digest = Sha256::digest(html[start..end].as_bytes());
+    let digest = Sha256::digest(&html.as_bytes()[start..end]);
     Some(format!("sha256-{}", BASE64.encode(digest)))
 }
 

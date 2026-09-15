@@ -88,10 +88,16 @@ spec:
             - { name: secrets, mountPath: /secrets }
             - { name: tmp, mountPath: /tmp }
           resources:
-            # UNMEASURED starting point - tune against real load (no capacity
-            # evidence exists for this artifact yet).
-            requests: { cpu: "100m", memory: "128Mi" }
-            limits: { cpu: "1", memory: "512Mi" }
+            # Requests: from a live kind measurement (docs/DESIGN_DELTA.md).
+            # Under a single-source ~1200 rps flood the coordinator held
+            # ~0.47 cores and peaked at 19 MiB RSS. Requests are that floor
+            # plus headroom; the 64Mi request is ~3x the measured peak.
+            requests: { cpu: "150m", memory: "64Mi" }
+            # Limits stay a generous safety envelope, NOT a measured ceiling:
+            # the per-IP rate limiter prevents single-source saturation, so
+            # true multi-client + signing-path peak was not measured. 256Mi is
+            # ~13x the measured peak; keep well above any real working set.
+            limits: { cpu: "1", memory: "256Mi" }
           readinessProbe: { httpGet: { path: /health, port: 8080 }, initialDelaySeconds: 5, periodSeconds: 10 }
           # Liveness is SHALLOW on purpose: /health is deep (it does SELECT 1
           # and fans out to every signer), so using it for liveness would let a

@@ -60,6 +60,28 @@
 
   async function main() {
     await init();
+    // Guardrail against a dead-end 400. This page is only ever the OIDC
+    // authorize "no browser session yet" login step, which always arrives
+    // carrying the authorize query params. Opened directly - a stale
+    // bookmark, a hand-typed URL, a back-button into a discarded flow - those
+    // params are absent, and every submit path below would then POST
+    // /v1/oidc/authorize/complete with an empty query and dead-end at a 400
+    // (missing response_type). Detect that up front and explain it, instead
+    // of showing a form whose only possible outcome is that 400. (Diagnosed
+    // from a real browser 400 traced to stale state, not a product bug -
+    // docs/DESIGN_DELTA.md.)
+    const required = ["response_type", "client_id", "redirect_uri"];
+    const missing = required.filter((k) => !params.get(k));
+    if (missing.length > 0) {
+      statusEl.textContent = "This login page was opened directly.";
+      errorEl.textContent =
+        "BroAuth's login page only works when an application sends you here " +
+        "through its “Sign in” button (an OIDC authorize request). " +
+        "It was reached without that request (missing: " + missing.join(", ") +
+        "), so there is nothing to sign in to. Return to the application and " +
+        "start sign-in again.";
+      return; // auth-form stays hidden: no dead-end submit, no 400
+    }
     statusEl.textContent = "Enter your email and password.";
     document.getElementById("auth-form").style.display = "block";
   }

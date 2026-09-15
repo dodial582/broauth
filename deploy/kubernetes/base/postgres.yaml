@@ -57,7 +57,14 @@ spec:
             - { name: run, mountPath: /var/run/postgresql }
             - { name: tmp, mountPath: /tmp }
           resources:
-            # UNMEASURED starting point - tune to your working set + connections.
+            # Live kind measurement (docs/DESIGN_DELTA.md): under a mostly-429
+            # flood Postgres held ~0.8 cores (the rate limiter persists per-IP
+            # counters to the DB, so even shed traffic writes) and peaked at
+            # ~136 MiB - with a near-empty database. These requests are kept
+            # generous and the limits UNCHANGED: real Postgres sizing scales
+            # with dataset, shared_buffers and connection count, none of which
+            # this synthetic run exercised. Do NOT tighten these to the
+            # measured floor - size against a production-like dataset.
             requests: { cpu: "250m", memory: "256Mi" }
             limits: { cpu: "1", memory: "1Gi" }
           readinessProbe:

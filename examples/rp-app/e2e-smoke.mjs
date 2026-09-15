@@ -7,7 +7,12 @@ import init, { DpopKey, login_start, register_start, generate_device_public_key 
 import { readFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 await init({ module_or_path: await readFile(new URL("../../sdk/broauth-client/vendor/broauth_web_bg.wasm", import.meta.url)) });
-const RP = "http://localhost:3000", I = "http://localhost:8080";
+// Endpoints are env-overridable so this driver can run against a local stack
+// (defaults) or a deployed one (e.g. a Kubernetes coordinator reached on a
+// forwarded port): BROAUTH_ISSUER must match the coordinator's own ISSUER_URL
+// (DPoP htu is checked against it), and RP_URL is where the rp-app listens.
+const RP = process.env.RP_URL ?? "http://localhost:3000";
+const I = process.env.BROAUTH_ISSUER ?? "http://localhost:8080";
 const fail = m => { console.error("E2E FAIL:", m); process.exit(1); };
 const email = `rp-e2e-${randomBytes(4).toString("hex")}@broauth.local`, pw = "correct horse battery staple";
 const jj = async (p, body, h={}) => (await fetch(I+p,{method:"POST",headers:{"content-type":"application/json",...h},body:JSON.stringify(body)})).json();

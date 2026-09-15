@@ -19,8 +19,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let signers_json = std::fs::read_to_string(&signers_path).map_err(|e| {
         format!(
-            "cannot read {} ({e}) - write this file first: \
-             {{\"min_signers\": 3, \"signers\": [{{\"identifier\": 1, \"base_url\": \"http://127.0.0.1:9101\", \"bearer_token\": \"...\"}}, ...]}}",
+            "cannot read {} ({e}) - write this file first (identifier is a \
+             FROST Identifier: the 64-hex little-endian scalar, e.g. signer 1 \
+             is \"0100...00\", NOT the integer 1): \
+             {{\"min_signers\": 2, \"signers\": [{{\"identifier\": \"0100000000000000000000000000000000000000000000000000000000000000\", \"base_url\": \"http://127.0.0.1:9101\", \"bearer_token\": \"...\"}}, ...]}}",
             signers_path.display()
         )
     })?;

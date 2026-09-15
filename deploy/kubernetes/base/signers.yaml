@@ -53,9 +53,13 @@ spec:
             - { name: secrets, mountPath: /secrets }
             - { name: tmp, mountPath: /tmp }
           resources:
-            # UNMEASURED starting point - signing is CPU-light, memory small.
-            requests: { cpu: "50m", memory: "64Mi" }
-            limits: { cpu: "500m", memory: "256Mi" }
+            # Live kind measurement (docs/DESIGN_DELTA.md): each signer held
+            # ~0.04 cores and peaked at ~12 MiB RSS under load. Requests are
+            # that measured floor plus headroom; limits stay a generous
+            # envelope (the FROST signing path under real quorum load was not
+            # saturation-tested - see DESIGN_DELTA).
+            requests: { cpu: "25m", memory: "32Mi" }
+            limits: { cpu: "500m", memory: "128Mi" }
           readinessProbe: { tcpSocket: { port: 9100 }, initialDelaySeconds: 3, periodSeconds: 5 }
           livenessProbe:  { tcpSocket: { port: 9100 }, initialDelaySeconds: 10, periodSeconds: 10 }
       volumes: [{ name: tmp, emptyDir: {} }]
@@ -101,9 +105,13 @@ spec:
             - { name: secrets, mountPath: /secrets }
             - { name: tmp, mountPath: /tmp }
           resources:
-            # UNMEASURED starting point - signing is CPU-light, memory small.
-            requests: { cpu: "50m", memory: "64Mi" }
-            limits: { cpu: "500m", memory: "256Mi" }
+            # Live kind measurement (docs/DESIGN_DELTA.md): each signer held
+            # ~0.04 cores and peaked at ~12 MiB RSS under load. Requests are
+            # that measured floor plus headroom; limits stay a generous
+            # envelope (the FROST signing path under real quorum load was not
+            # saturation-tested - see DESIGN_DELTA).
+            requests: { cpu: "25m", memory: "32Mi" }
+            limits: { cpu: "500m", memory: "128Mi" }
           readinessProbe: { tcpSocket: { port: 9100 }, initialDelaySeconds: 3, periodSeconds: 5 }
           livenessProbe:  { tcpSocket: { port: 9100 }, initialDelaySeconds: 10, periodSeconds: 10 }
       volumes: [{ name: tmp, emptyDir: {} }]
@@ -149,9 +157,13 @@ spec:
             - { name: secrets, mountPath: /secrets }
             - { name: tmp, mountPath: /tmp }
           resources:
-            # UNMEASURED starting point - signing is CPU-light, memory small.
-            requests: { cpu: "50m", memory: "64Mi" }
-            limits: { cpu: "500m", memory: "256Mi" }
+            # Live kind measurement (docs/DESIGN_DELTA.md): each signer held
+            # ~0.04 cores and peaked at ~12 MiB RSS under load. Requests are
+            # that measured floor plus headroom; limits stay a generous
+            # envelope (the FROST signing path under real quorum load was not
+            # saturation-tested - see DESIGN_DELTA).
+            requests: { cpu: "25m", memory: "32Mi" }
+            limits: { cpu: "500m", memory: "128Mi" }
           readinessProbe: { tcpSocket: { port: 9100 }, initialDelaySeconds: 3, periodSeconds: 5 }
           livenessProbe:  { tcpSocket: { port: 9100 }, initialDelaySeconds: 10, periodSeconds: 10 }
       volumes: [{ name: tmp, emptyDir: {} }]

@@ -33,8 +33,12 @@ spec:
         # Wait until all three signers accept connections before the ceremony.
         - name: wait-for-signers
           image: ghcr.io/dodialfayed583-source/broauth-dkg-setup@sha256:b5aacfa45e7ea2cdede7bd93731f95e3cee2fd267fbdd1ebb5f41fc3ce8e6de7
+          # MUST be bash: the /dev/tcp/<host>/<port> pseudo-device is a bash
+          # builtin, absent in the image's /bin/sh (dash). Under /bin/sh this
+          # loop can never succeed and DKG never starts. (Proven on a live kind
+          # cluster - the image ships /bin/bash; nc/curl/python are not present.)
           command:
-            - /bin/sh
+            - /bin/bash
             - -c
             - |
               for s in signer1 signer2 signer3; do

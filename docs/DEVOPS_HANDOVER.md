@@ -6,11 +6,20 @@ create**, plus the pre-apply checks. It is derived from the manifests
 themselves, not from memory. See `deploy/kubernetes/README.md` for the apply
 flow and `docs/EXTERNAL_AUDIT_MATRIX.md` for the security targets.
 
-**Untested caveat carried forward:** these manifests passed YAML/schema and
-digest validation only — never a live `kubectl apply`/`kustomize build`. The
-items below are what must exist for them to have a chance of working; DevOps
-must validate on a scratch namespace (`kubectl apply --dry-run=server -k`)
-before trusting them.
+**Validation status (updated):** the base has now been deployed and exercised
+on a live multi-node kind cluster with Calico enforcing NetworkPolicy — DKG ran
+end to end, key shares persisted to the per-signer PVCs, signer isolation was
+proven with a real deny probe, RO-rootfs held, and a full OIDC/OPAQUE/DPoP flow
+issued a FROST-quorum-signed token (see `docs/DESIGN_DELTA.md` #165). That run
+also found two defects that dry-run/schema validation had passed — the DKG
+`wait-for-signers` init needed `/bin/bash` (dash has no `/dev/tcp`), and
+`signers.json` identifiers must be the 64-hex FROST scalar, not an integer —
+both fixed. What was **not** validated: a real ingress-nginx path (reached the
+coordinator by port-forward), saturation capacity (per-IP rate limiting blocks
+single-source saturation), and anything on your own cluster. DevOps must still
+validate on the target cluster (`kubectl apply --dry-run=server -k`, then a live
+deny probe) before trusting these — kind is not your production CNI, storage, or
+ingress.
 
 ## Hard requirements (the manifests fail or are silently insecure without these)
 

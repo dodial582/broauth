@@ -59,15 +59,23 @@ investigated, not silently retried.
 
 ## What is and isn't verified
 
-- **Verified:** every manifest parses as valid multi-document YAML; images are
-  pinned to digests that exist in GHCR and were smoke-tested by the release
-  workflow on amd64 and arm64.
-- **NOT verified:** no `kubectl apply` / `kustomize build` / `kubeconform` ran
-  (no cluster or tooling on the build host). Pod scheduling, the RO-rootfs
-  writable-path set for the postgres image, the RWX PVC sharing, and above all
-  the DKG ceremony orchestration are **untested here**. Validate on a real
-  cluster (start with `kubectl apply --dry-run=server -k` and a scratch
-  namespace) before trusting this in production.
+- **Verified on a live multi-node kind cluster** (Calico enforcing
+  NetworkPolicy; see `docs/DESIGN_DELTA.md` #165): `kustomize build` +
+  server-side dry-run clean; pods schedule and run under RO-rootfs; the DKG
+  ceremony completes end to end and persists shares to the per-signer PVCs plus
+  `issuer-frost.json` to the shared PVC; signer isolation holds under a real
+  deny probe (an unauthorized pod cannot reach `signer:9100`, `postgres:5432`,
+  or `coordinator:8080`); and a full OIDC/OPAQUE/DPoP flow issues a
+  FROST-quorum-signed ID token that verifies against the live JWKS. Images are
+  pinned to GHCR digests smoke-tested by the release workflow on amd64/arm64.
+- **NOT verified:** a real ingress-nginx path (the kind run reached the
+  coordinator by port-forward, which bypasses the ingress NetworkPolicy);
+  saturation/peak capacity (per-IP rate limiting blocks single-source
+  saturation, so `resources` limits are a safety envelope, not a measured
+  ceiling); Postgres HA; recovery/DR drills; and **your** cluster's CNI,
+  storage class (kind's `local-path` is RWO-only — the RWX `coordinator-secrets`
+  PVC needed co-location there), and ingress. Re-validate on the target cluster
+  (`kubectl apply --dry-run=server -k` + a live deny probe) before production.
 
 ## Not covered
 

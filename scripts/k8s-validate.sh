@@ -16,6 +16,48 @@ fail=0
 step() { printf '\n== %s\n' "$1"; }
 need() { command -v "$1" >/dev/null 2>&1 || { echo "MISSING: $1 - install it and re-run"; exit 2; }; }
 
+# --- static manifest assertions: need NO cluster, gate on their own ---
+# Regression guard (docs/DESIGN_DELTA.md #165). The DKG `wait-for-signers` init
+# probes the signers with the bash `/dev/tcp/<host>/<port>` pseudo-device, which
+# the image's `/bin/sh` (dash) does NOT support - under `/bin/sh` the loop can
+# never succeed and the DKG ceremony hangs forever (Init:0/2). That was only
+# caught by a live kind run; nothing else exercises this manifest. Assert it
+# here so reverting the shell fails fast, with or without a cluster.
+assert_manifests() {
+  step "static manifest assertions (no cluster needed)"
+  local dkg="$BASE/dkg-job.yaml"
+  # The wait-for-signers container block, up to the next container.
+  local wfs
+  wfs="$(awk '/- name: wait-for-signers/{c=1} c&&/- name: install-signers-json/{c=0} c' "$dkg")"
+  if [ -z "$wfs" ]; then
+    echo "FAIL: could not find the wait-for-signers init container in dkg-job.yaml"; fail=1; return
+  fi
+  # Inspect only the real command, never comments (which mention both shells):
+  # strip whole-line YAML comments first, then read the interpreter and probe.
+  local code shell
+  code="$(printf '%s\n' "$wfs" | grep -vE '^[[:space:]]*#')"
+  shell="$(printf '%s\n' "$code" | grep -oE '/bin/(bash|sh)' | head -1)"
+  if printf '%s\n' "$code" | grep -q '/dev/tcp'; then
+    if [ "$shell" = "/bin/bash" ]; then
+      echo "OK: DKG wait-for-signers probes with /dev/tcp under /bin/bash"
+    else
+      echo "FAIL: DKG wait-for-signers uses /dev/tcp under '${shell:-unknown}', not /bin/bash -"
+      echo "      dash has no /dev/tcp, so the ceremony hangs forever. See DESIGN_DELTA #165."
+      fail=1
+    fi
+  else
+    echo "NOTE: wait-for-signers no longer uses /dev/tcp - shell-builtin guard N/A"
+    echo "      (if it now uses nc/curl/python, confirm the image actually ships it)."
+  fi
+}
+assert_manifests
+if [ "$fail" != 0 ]; then
+  echo; echo "STATIC MANIFEST ASSERTIONS FAILED (independent of any cluster)."
+  echo "This check needs no cluster and can run in CI: scripts/k8s-validate.sh exits"
+  echo "non-zero here even when no cluster is attached."
+  exit 1
+fi
+
 need kubectl
 if ! kubectl cluster-info >/dev/null 2>&1; then
   echo "NO CLUSTER: kubectl cannot reach a cluster. Nothing validated (not simulated)."

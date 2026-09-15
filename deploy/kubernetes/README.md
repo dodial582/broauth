@@ -11,6 +11,15 @@ kubectl apply -k deploy/kubernetes/base      # after creating the Secrets
 Validate against a real cluster first — `scripts/k8s-validate.sh` runs
 server-side dry-run + kustomize render, and with `--netpol` a live signer-
 isolation probe. It refuses (does not simulate) when no cluster is attached.
+It also runs a **static** manifest assertion that needs no cluster and exits
+non-zero on its own: it fails if the DKG `wait-for-signers` init ever reverts
+from `/bin/bash` to `/bin/sh` (the image's dash has no `/dev/tcp`, so the
+ceremony would hang — see `docs/DESIGN_DELTA.md` #165). **Coverage caveat:**
+this script is operator-/pre-apply-run and is **not yet wired into CI**, so
+these manifests still have no automated CI regression coverage; the static
+assertion is written to run cluster-free precisely so it *can* be added as a
+CI step (and the kind drill in #165 remains the only thing that exercises the
+manifests live).
 `PodDisruptionBudgets` (`pdb.yaml`): the `signers` PDB `minAvailable: 2`
 enforces the 2-of-3 quorum through voluntary node drains. Disaster recovery —
 what to back up (the age identities and signer PVCs matter more than the DB)

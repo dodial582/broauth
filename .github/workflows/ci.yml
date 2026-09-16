@@ -96,6 +96,17 @@ jobs:
           node-version: "24"
       - name: verifier regression suites ran, and none were skipped
         run: ./scripts/check-verifier-tests.sh
+      # The Kubernetes base manifests are exercised by no test: cargo test does
+      # not touch them and the full k8s-validate.sh needs a live cluster. A live
+      # kind run (docs/DESIGN_DELTA.md #165) found the DKG wait-for-signers init
+      # hangs forever under /bin/sh (the image's dash has no /dev/tcp builtin);
+      # a revert would pass every other check and only break on a real deploy.
+      # This runs the cluster-free static assertions and, like the guards above,
+      # asserts on the SHAPE of the run: it fails if an assertion is SKIPPED (a
+      # manifest drifting so the check can no longer find its target), not only
+      # if one fails. Falsified: reverting the DKG init to /bin/sh turns it red.
+      - name: k8s manifest static assertions ran, and none were skipped
+        run: ./scripts/check-k8s-manifests.sh
 
   ignored-integration-tests:
     name: security-critical #[ignore]d tests (Byzantine signers, real process boundaries, mid-ceremony failure)

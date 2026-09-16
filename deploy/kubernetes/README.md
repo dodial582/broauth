@@ -11,15 +11,19 @@ kubectl apply -k deploy/kubernetes/base      # after creating the Secrets
 Validate against a real cluster first — `scripts/k8s-validate.sh` runs
 server-side dry-run + kustomize render, and with `--netpol` a live signer-
 isolation probe. It refuses (does not simulate) when no cluster is attached.
-It also runs a **static** manifest assertion that needs no cluster and exits
-non-zero on its own: it fails if the DKG `wait-for-signers` init ever reverts
-from `/bin/bash` to `/bin/sh` (the image's dash has no `/dev/tcp`, so the
-ceremony would hang — see `docs/DESIGN_DELTA.md` #165). **Coverage caveat:**
-this script is operator-/pre-apply-run and is **not yet wired into CI**, so
-these manifests still have no automated CI regression coverage; the static
-assertion is written to run cluster-free precisely so it *can* be added as a
-CI step (and the kind drill in #165 remains the only thing that exercises the
-manifests live).
+The cluster-free **static** assertions live in `scripts/check-k8s-manifests.sh`
+and **run in CI on every push and PR** (the `fmt, clippy, test` job in
+`.github/workflows/ci.yml`, alongside the policy-sandbox and DPoP-verifier
+guards). They fail — with no cluster needed — if the DKG `wait-for-signers`
+init ever reverts from `/bin/bash` to `/bin/sh` (the image's dash has no
+`/dev/tcp`, so the ceremony would hang — see `docs/DESIGN_DELTA.md` #165), and,
+in the same run-shape discipline as the other guards, they fail if an assertion
+is *skipped* (e.g. a manifest drifts so the check can no longer find its
+target), not only if one fails. `k8s-validate.sh` runs the same script, so the
+operator check is a superset of CI's. **Still needs a live cluster** (no CI
+coverage): the `--netpol` signer-isolation probe and the full DKG /
+reschedule / recovery behaviour — the kind drill in #165 remains the only thing
+that exercises those.
 `PodDisruptionBudgets` (`pdb.yaml`): the `signers` PDB `minAvailable: 2`
 enforces the 2-of-3 quorum through voluntary node drains. Disaster recovery —
 what to back up (the age identities and signer PVCs matter more than the DB)

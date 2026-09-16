@@ -1,0 +1,71 @@
+# Scheduled security-advisory scan — SEPARATE from the push gate on purpose.
+#
+# Why this exists, specifically
+# ----------------------------
+# RUSTSEC-2026-0285 (rustls) turned a green project red with zero code change,
+# mid-release: the RustSec advisory database moves on its own schedule, so a new
+# advisory against an already-shipped dependency only surfaces when a push
+# happens to coincide with it. This job asks the question on a fixed daily
+# cadence instead of by luck.
+#
+# It is deliberately NOT folded into the push-gate `deny` job in ci.yml: a new
+# advisory published at 02:00 must not block an unrelated developer's push - it
+# must open a visible signal that a human triages. Two jobs, two purposes.
+#
+# How the failure is seen (not a red tab nobody opens):
+#   * the job FAILS loudly (cargo deny exits non-zero on any advisory), and
+#   * on failure it opens/updates a tracked GitHub issue with the output, and
+#   * GitHub additionally emails the owner on scheduled-workflow failure by
+#     default (personal setting; verify at github.com Settings -> Notifications
+#     -> Actions -> "Send notifications for failed workflows only" - it is a
+#     per-account toggle, not readable from CI, so confirm it by hand).
+name: Security Advisories
+
+on:
+  schedule:
+    # Daily at 06:37 UTC. Off the top of the hour, which GitHub delays most.
+    - cron: "37 6 * * *"
+  workflow_dispatch: {}
+
+# Least privilege: read the code, and write issues so a failure is visible.
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: advisories-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  advisories:
+    name: cargo-deny advisories (scheduled, main)
+    # Same runner as the push-gate `deny` job in ci.yml.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: install cargo-deny
+        run: cargo install cargo-deny --locked
+      # Only the advisories check - the time-moving one. bans/licenses/sources
+      # are code-change-gated and stay in the push job.
+      - name: cargo deny check advisories
+        run: |
+          set -o pipefail
+          cargo deny check advisories 2>&1 | tee advisories.log
+      - name: open or update a tracked issue on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Scheduled advisory scan failed on main"
+          body="$(printf '`cargo deny check advisories` failed on `%s` (run %s, %s).\n\nTriage the advisory below; this issue is updated each day the scan stays red.\n\n```\n%s\n```\n' \
+            "${GITHUB_REF_NAME}" "${GITHUB_RUN_ID}" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$(tail -c 4000 advisories.log)")"
+          existing="$(gh issue list --state open --search "in:title $title" --json number,title \
+            -q ".[] | select(.title==\"$title\") | .number" | head -1 || true)"
+          if [ -n "$existing" ]; then
+            echo "updating existing issue #$existing"
+            gh issue comment "$existing" --body "$body"
+          else
+            echo "opening a new issue"
+            gh issue create --title "$title" --body "$body"
+          fi

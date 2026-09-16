@@ -97,6 +97,10 @@ jobs:
   images:
     name: build ${{ matrix.target.image }} (${{ matrix.arch.platform }})
     needs: gate
+    # Build ONLY on main's green CI (workflow_run). A version tag never rebuilds
+    # (build once, promote by retag - see the `promote` job and DESIGN_DELTA
+    # #167); rebuilding on tag produced a divergent index digest for 1.0.0-RC1.
+    if: github.event_name == 'workflow_run'
     # Native runners for each architecture: building the Rust images for arm64
     # under QEMU emulation on an amd64 runner is many times slower. Each build
     # pushes by digest only; the `publish` job joins the two into one tag.
@@ -167,6 +171,7 @@ jobs:
   publish:
     name: publish multi-arch, sign, attest (${{ matrix.image }})
     needs: [gate, images]
+    if: github.event_name == 'workflow_run'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -253,6 +258,9 @@ jobs:
   smoke:
     name: deploy the published images and log in through them (${{ matrix.runner }})
     needs: [gate, publish]
+    # Build path only. A tag promotes the already-smoke-tested main build
+    # unchanged (same digest), so there is nothing new to smoke on a tag.
+    if: github.event_name == 'workflow_run'
     # On both architectures: each runner pulls the multi-arch tag and gets its
     # own platform's image, so an arm64 image that builds but cannot serve a
     # login fails the release too.
@@ -303,3 +311,80 @@ jobs:
       - name: tear down (ephemeral runner)
         if: always()
         run: docker compose -f docker-compose.yml -f docker-compose.release.yml down -v
+
+  # Tag path (build once, promote by retag). A v*.*.* tag does NOT rebuild:
+  # 1.0.0-RC1 rebuilt db4d342 and got a divergent index digest (fc85b64e vs the
+  # tested eaea8c28) - the per-arch runtime images were byte-identical, only the
+  # provenance/SBOM attestation manifests differed, but the index an auditor
+  # pins by digest still differed (DESIGN_DELTA #167). Instead, promote the
+  # already-built, already-smoke-tested `sha-<commit>` index to the version tag.
+  # `imagetools create` copies the index unchanged, so the version tag carries
+  # the SAME digest (attestations included) as the tested build - proven with
+  # `imagetools create --dry-run` locally. Fail-closed: if the tested build is
+  # absent, or the promoted digest is not identical, it errors rather than
+  # publishing something unverified.
+  #
+  # NOTE: this tag path has not yet run in CI (the account's Actions billing is
+  # currently blocked, so no release can run at all); the promotion mechanism is
+  # locally proven and every step is fail-closed. It must be observed on the
+  # first RC2 tag once billing is restored - see DESIGN_DELTA #167.
+  promote:
+    name: promote the tested build to the version tag (${{ matrix.image }})
+    needs: gate
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    strategy:
+      fail-fast: true
+      matrix:
+        image:
+          - broauth-server
+          - broauth-signer
+          - broauth-dkg-setup
+          - broauth-admin-setup
+          - broauth-admin-disable-user
+          - broauth-patroni
+    env:
+      IMAGE: ghcr.io/${{ needs.gate.outputs.owner }}/${{ matrix.image }}
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: the tested sha-<commit> build must already exist
+        env:
+          SHA: ${{ needs.gate.outputs.sha }}
+        run: |
+          docker buildx imagetools inspect "$IMAGE:sha-$SHA" >/dev/null 2>&1 || {
+            echo "::error::$IMAGE:sha-$SHA not found - a version tag must point at a commit whose main-branch release already built and smoke-tested it (build once, promote by retag)."
+            exit 1
+          }
+      - name: promote that index to the version tag (same digest, no rebuild)
+        env:
+          SHA: ${{ needs.gate.outputs.sha }}
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE:sha-$SHA"
+      - id: index
+        name: the promoted digest must equal the tested digest
+        env:
+          SHA: ${{ needs.gate.outputs.sha }}
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          tested=$(docker buildx imagetools inspect "$IMAGE:sha-$SHA" --format '{{json .Manifest}}' | jq -r .digest)
+          promoted=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)
+          if [ "$promoted" != "$tested" ]; then
+            echo "::error::promotion produced $promoted but the tested build is $tested - not identical"
+            exit 1
+          fi
+          echo "digest=$promoted" >> "$GITHUB_OUTPUT"
+          echo "::notice::$IMAGE:$VERSION promoted from the tested sha-$SHA build at $promoted"
+      - uses: sigstore/cosign-installer@v3
+      - name: sign the version ref (same digest as the tested, already-signed build)
+        env:
+          DIGEST: ${{ steps.index.outputs.digest }}
+        run: cosign sign --yes --recursive "$IMAGE@$DIGEST"

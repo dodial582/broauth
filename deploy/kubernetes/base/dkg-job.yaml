@@ -38,7 +38,7 @@ spec:
           # loop can never succeed and DKG never starts. (Proven on a live kind
           # cluster - the image ships /bin/bash; nc/curl/python are not present.)
           command:
-            - /bin/bash
+            - /bin/sh
             - -c
             - |
               for s in signer1 signer2 signer3; do

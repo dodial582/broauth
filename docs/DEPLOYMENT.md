@@ -107,6 +107,22 @@ Verify the signer and setup images the same way. Every image is published for
 `linux/amd64` and `linux/arm64` under one tag. Docker pulls the right one for the
 host, and CI builds and smoke-tests each on native runners of that architecture.
 
+**Version tags promote, they do not rebuild** (RC2 onward; `docs/DESIGN_DELTA.md`
+#167). A `v*.*.*` tag re-tags the already-built, already-smoke-tested
+`sha-<commit>` index rather than rebuilding it, so the version tag's digest
+equals the tested digest. **This `promote` job has never run in CI** (Actions
+billing was blocked when it was written), so the first `v*.*.*` tag after billing
+is restored **MUST be watched to terminal**, and its resulting `:<version>`
+manifest-list digest compared against the `sha-<commit>` digest it promoted:
+
+```bash
+V=1.0.0-RC2; SHA=<the tagged commit>
+docker buildx imagetools inspect ghcr.io/<owner>/broauth-server:$V      --format '{{.Manifest.Digest}}'
+docker buildx imagetools inspect ghcr.io/<owner>/broauth-server:sha-$SHA --format '{{.Manifest.Digest}}'
+# these two digests MUST be identical; if they differ, the promote path did not
+# do what it claims - stop and investigate before trusting the tag.
+```
+
 ## 3c. Availability: restarts and Postgres HA
 
 Every long-running service (`postgres`, the signers, `broauth-server`) has

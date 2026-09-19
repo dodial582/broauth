@@ -22,7 +22,15 @@ been externally reviewed — see "Never externally reviewed" below.
   build-provenance/SBOM attestations ([`DESIGN_DELTA.md` #167](DESIGN_DELTA.md)).
   The authoritative (`eaea…`/`2b88…`) digests are the ones that were tested.
 
-- **Verify a signature:**
+- **Access (current):** these GHCR packages are **private**. An unauthenticated
+  `docker pull` / `cosign verify` fails — GHCR issues no anonymous pull token
+  (HTTP 401). To make this package usable by an external reviewer the owner must
+  either set each container package's GHCR visibility to **public** (per-package,
+  independent of repo visibility; public GHCR packages are free and unaffected by
+  the Actions billing state) or grant the reviewer `read:packages` access. Until
+  then, the digests below are a reference, not a fetchable artifact.
+
+- **Verify a signature** (once access exists):
   ```bash
   cosign verify ghcr.io/dodialfayed583-source/broauth-server@sha256:eaea8c286d6c6d2660ab559127521ec0fd290c7b31986b846a42ca14c6abd7c1 \
     --certificate-identity-regexp '^https://github.com/dodialfayed583-source/broauth/.github/workflows/release.yml@' \

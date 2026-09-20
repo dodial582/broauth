@@ -63,8 +63,10 @@ third-party. The published, signed images were pulled, deployed and exercised
 verified against the live JWKS) (#163, #167); the Kubernetes base was run on a
 live kind + Calico cluster with DKG, NetworkPolicy isolation and RO-rootfs
 exercised (#165); the login-page CSP/guardrail was checked in a real browser
-(#166, #167); CI guards for the policy sandbox, DPoP verifiers, and the k8s DKG
-shell have each been observed failing on an injected regression.
+(#166, #167). The policy-sandbox and DPoP-verifier guards have been observed
+failing on an injected regression **in CI**; the k8s DKG-shell guard and the
+committed-secret guard were falsified **locally only** — Actions billing is
+blocked, so CI has never executed them (#167, #168).
 
 ## Never externally reviewed — read before relying on anything above
 
@@ -86,6 +88,15 @@ shell have each been observed failing on an injected regression.
   fail-closed, but unobserved — the first `v*.*.*` tag after billing is restored
   must be watched and its digest compared (`DEPLOYMENT.md` §3b, `DESIGN_DELTA.md`
   #167).
+- The committed-secret verification covered the **linux/amd64 images only**.
+  A binary-inclusive scan of `broauth-server`/`broauth-signer` `1.0.0-RC1`
+  found no age private key, but the **linux/arm64 images were not separately
+  scanned** (`docs/DESIGN_DELTA.md` #168). To close it, run the same scan
+  against the arm64 digest on an arm64 host (or under emulation):
+  `docker run --rm --platform linux/arm64 --entrypoint sh <image>@<arm64-digest> -c`
+  `'for d in /build /usr /etc /opt /srv /var /root /home /app /secrets /lib /bin /sbin; do`
+  `[ -e "$d" ] && grep -raoE "AGE-SECRET-KEY-1[023456789ACDEFGHJKLMNPQRSTUVWXYZ]{20}" "$d"; done'`
+  — expect no output.
 - Build-provenance attestations are **not persisted for this private repository**
   (a GitHub limitation); the cosign signatures and the buildx SBOM/provenance are
   (#162, #163).

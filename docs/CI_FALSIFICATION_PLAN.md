@@ -1,6 +1,6 @@
 # CI falsification plan — run only once Actions billing is restored
 
-**Status: not yet executed — but now executable.** Actions runs again on the new
+~~**Status: not yet executed — but now executable.**~~ **Status: EXECUTED 2026-09-21 — all nine injections failed in CI as predicted** (runs `35648001772`, `35648007859`, `35648013255`, `35648018189`, `35648049561`, `35648022111`, `35648027401`, `35648032144`, `35648037336`, against the green baseline `35645360686`; DESIGN_DELTA #174). Every predicted job, step and message matched what CI printed (the plan's `<line>` placeholders resolved to `docs/RUNBOOK.md:251` and `docs/OPERATIONS.md:146`). One thing was not predicted: guard 3's run also failed `cargo test`, on an unrelated wall-clock flake. *(Earlier status, kept:)* Actions runs again on the new
 repository, `reasonable582-collab/broauth`: run `35641574726` (advisory scan,
 2026-09-21T18:55Z UTC) executed 7 of 8 steps and succeeded (DESIGN_DELTA #173).
 Next: a baseline CI run on `main`, then the branches below. *(History:)* GitHub Actions stopped executing work on

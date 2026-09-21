@@ -48,6 +48,8 @@ Each signer persists its own `KeyPackage` share to `SIGNER_SECRETS_DIR/key-packa
 
 The real, complete, live-verified procedure:
 
+> **UNVERIFIED (reconciliation 2026-09-21):** "live-verified" names no run, commit, or drill. Would be verified by the command and commit of the rotation drill that exercised this procedure.
+
 1. Move the coordinator's `issuer-frost.json` aside (as item 3 above already said).
 2. **Move aside (or delete, after backing up) every signer's own `SIGNER_SECRETS_DIR/key-package.age`.** This step was previously undocumented and is not optional — without it, step 4 below fails every time, on every signer topology, no exceptions.
 3. **Restart every signer process.** Deleting the file alone does not reset an already-running signer's in-memory DKG state; only a fresh process start (which reloads `key-package.age`, now absent, and initializes to "not started") does.

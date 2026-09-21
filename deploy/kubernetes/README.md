@@ -12,9 +12,13 @@ Validate against a real cluster first — `scripts/k8s-validate.sh` runs
 server-side dry-run + kustomize render, and with `--netpol` a live signer-
 isolation probe. It refuses (does not simulate) when no cluster is attached.
 The cluster-free **static** assertions live in `scripts/check-k8s-manifests.sh`
-and **run in CI on every push and PR** (the `fmt, clippy, test` job in
-`.github/workflows/ci.yml`, alongside the policy-sandbox and DPoP-verifier
-guards). They fail — with no cluster needed — if the DKG `wait-for-signers`
+and are **wired into CI** as their own job, `k8s-manifests` in
+`.github/workflows/ci.yml`, to run on every push and PR — **but they have never
+executed there.** The job was added in `b1c87e3` (2026-09-16T03:02Z), the first
+run after GitHub Actions billing stopped all work, so every run of it has
+executed 0 steps (see `docs/AUDIT_PACKAGE.md`). *(Corrected 2026-09-21: this
+paragraph previously said they "run in CI" and named the `fmt, clippy, test`
+job, which they left in `45952a4`.)* They fail — with no cluster needed — if the DKG `wait-for-signers`
 init ever reverts from `/bin/bash` to `/bin/sh` (the image's dash has no
 `/dev/tcp`, so the ceremony would hang — see `docs/DESIGN_DELTA.md` #165), and,
 in the same run-shape discipline as the other guards, they fail if an assertion

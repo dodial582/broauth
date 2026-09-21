@@ -69,8 +69,8 @@ exercised (#165); the login-page CSP/guardrail was checked in a real browser
 
 Corrected 2026-09-21. An earlier version of this page said the policy-sandbox
 and DPoP-verifier guards "have been observed failing on an injected regression
-in CI". **Neither has.** Every entry below is traced to a commit or an Actions
-run ID; "never" means no run on record, not an unexamined gap.
+in CI". **Neither has.** Six guards; every entry below is traced to a commit or an
+Actions run ID; "never" means no run on record, not an unexamined gap.
 
 | Guard | Failed locally (commit) | Failed in CI (run ID) | Why never |
 |---|---|---|---|
@@ -78,6 +78,7 @@ run ID; "never" means no run on record, not an unexamined gap.
 | DPoP verifier suites — `scripts/check-verifier-tests.sh` | `ce9fb47` — skipping one Node test, or deleting one Python test, turns it red | **never on an injected regression.** Red once, in `34784447906` (`8765f8c`), on a harness defect | That red was the guard refusing a run it could not verify: Node 20 printed TAP instead of the spec summary, so the guard reported `FAIL: no test summary from node --test - the suite did not run at all` (log L8053); the tests themselves were not failing. Fixed by `9a7774a`, a harness-only change. No regression was ever injected in CI. |
 | K8s manifest assertions — `scripts/check-k8s-manifests.sh` | `b1c87e3` — reverting the DKG init to `/bin/sh` exits 1 | **never — never executed at all** | Introduced in `b1c87e3`, whose run (`35050267620`, 2026-09-16T03:02Z) was the first billing-blocked run. The falsification PR's run `35050386642` executed 0 steps. |
 | Committed-secret scan — `scripts/check-no-secrets.sh` | `017ad64` — an age key in `docs/RUNBOOK.md` exits 1 naming the file; a vacuous regex fails its control and the checks-run count | **never — never executed at all** | Introduced in `017ad64` (2026-09-20); its run `35528384753` executed 0 steps. |
+| Compose restart policy — `scripts/check-compose-restart.sh` | `a6b5134` — removing `signer2`'s `restart:` policy turns it red (DESIGN_DELTA #159) | **never** | Green in every run that executed (a step of `fmt, clippy, test`). No injected regression was ever pushed to CI. *(Row added 2026-09-21: this guard was missing from the table's first version.)* |
 | Scheduled advisory scan — `.github/workflows/advisories.yml` | `a226a8a` — removing the real `RUSTSEC-2023-0089` ignore gives `advisories FAILED` | **never — never executed at all** | Five runs on record (dispatch `35071454530`, schedules `35218655594`, `35340984720`, `35440098471`, `35508698772`); every one executed 0 steps. |
 
 **The one guard that has been observed red in CI on a real defect** is the

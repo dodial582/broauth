@@ -103,6 +103,8 @@ client-side crypto timing during the live-Chrome pass below —
 order-of-magnitude with the server-side numbers above (Argon2 dominates
 both sides, as expected).
 
+> **UNVERIFIED (reconciliation 2026-09-21):** `register_start` 12.0 ms / `register_finish` 94.1 ms cite no command or commit, and they **disagree with DESIGN_DELTA #43**, which records the same `register_finish` measurement as **94.8 ms**. Would be verified by a committed browser-timing harness run at a named commit.
+
 **No load/throughput ceiling was found or measured** — every number
 above is single-request latency, not concurrent capacity; genuinely
 stress-testing throughput was not attempted (would itself require
@@ -251,6 +253,8 @@ not attempt to actually forge a cross-site authorize request against a
 real victim session) — this is reasoned from the protocol mechanics
 and confirmed-present controls, not an empirical attack attempt.
 
+> **UNVERIFIED (reconciliation 2026-09-21):** "confirmed live" names no run, commit, or command. Would be verified by citing the test or drill that exercises this binding and the commit it ran on.
+
 FACT: **one real transient tool hiccup**, disclosed for completeness —
 `Page.captureScreenshot` twice timed out (30s) immediately after clicks
 that triggered navigation; `read_console_messages`, `read_network_requests`,
@@ -329,6 +333,8 @@ limiter on these specific endpoints at all, since it hands an
 unauthenticated caller a free, zero-cost, indefinitely-repeatable
 denial-of-service switch for core account functionality.
 
+> **UNVERIFIED (reconciliation 2026-09-21):** "re-confirmed live this session" is not a retrievable artifact. Would be verified by a run ID or commit plus the command used.
+
 **Deliberately not fixed in this session.** This needs a real design
 decision, not a mechanical patch: keying on caller IP is the obvious
 first instinct, but this deployment has no reverse-proxy example yet
@@ -364,6 +370,8 @@ to mean, and it's now a confirmed, live-demonstrated, zero-cost,
 unauthenticated denial-of-service vector against core account
 functionality for the whole deployment.
 
+> **UNVERIFIED (reconciliation 2026-09-21):** "confirmed, live-demonstrated" cites no run, commit, or command. Would be verified by naming the drill and the commit it was run on.
+
 ## 6. U/V — recommend, don't build
 
 **U — Multi-tenancy/isolation.** Confirmed again this session
@@ -380,6 +388,8 @@ at the infrastructure level) — requires zero code changes and inherits
 every existing security property without adding a new cross-tenant-leak
 risk class. If real in-app multi-tenancy is ever needed, it is a new
 project, not a small addition.
+
+> **UNVERIFIED (reconciliation 2026-09-21):** "confirmed again this session" is not a retrievable artifact. Would be verified by a run ID or commit plus the command used.
 
 **V — Developer UX / SDK.** Confirmed again this session: no
 general-purpose relying-party SDK exists. `broauth-cli` is dev-only,

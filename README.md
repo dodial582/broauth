@@ -61,24 +61,37 @@ Postgres as three synchronously replicated nodes (§3c).
 
 ## Measured
 
-Every number below was produced by a drill or benchmark in this repository and
-is linked to the report that recorded it. Nothing here is projected or
-extrapolated.
+Every number below was measured on this project's own infrastructure and is
+linked to the report that recorded it. The table states the commit each was
+measured at and whether a committed command reproduces it — three do not.
+Nothing here is projected or extrapolated.
 
-| | Measured | Recorded in |
-|---|---|---|
-| Login, server-side cost | **~11 ms** (`login/start` 3.0–3.7 ms + `login/finish` 6.0–7.7 ms) | [PRODUCTION_CONTRACT](docs/PRODUCTION_CONTRACT.md) |
-| Sustained login rate | **9.84 logins/s at 0.00% errors**, coordinator under 5% CPU | [PRODUCTION_CONTRACT](docs/PRODUCTION_CONTRACT.md) |
-| Token refresh (a full FROST ceremony per request) | **1,795 req/s, p99 28.8 ms, 0.00% errors — 64× a 100k-user deployment's refresh floor** | [FROST_SCALE_REPORT](docs/FROST_SCALE_REPORT.md) |
-| Rolling restart of both replicas under continuous traffic | **1,101/1,101 healthy, 0.00% unavailability** | [PRODUCTION_CONTRACT](docs/PRODUCTION_CONTRACT.md) |
-| Custom authorization policy, non-terminating guest | halted at **50.86 ms** against a 50 ms cap | [POLICY_SANDBOX](docs/POLICY_SANDBOX.md) |
-| Restore after destroying the database volume | **RTO 20.29 s**, 0 restore errors, JWKS byte-identical, real password login works | [OPERABILITY_DRILLS](docs/OPERABILITY_DRILLS.md) |
-| Rollback to the previous image | **7.07 s** to healthy, real login 200 | [OPERABILITY_DRILLS](docs/OPERABILITY_DRILLS.md) |
-| Test suite | ~~191 passed, 0 failed, 34 ignored~~ → **264 passed, 0 failed, 35 ignored** (`cargo test --workspace`, RC1 commit `db4d342`) | CI run [`34915004022`](https://github.com/dodialfayed583-source/broauth/actions/runs/34915004022) — job total 275/0/35 over 82 binaries, which includes the policy-sandbox guard's second run of its 11 tests (both `11 passed` result lines are in the log) |
+| | Measured | Measured at | Reproduced by | Recorded in |
+|---|---|---|---|---|
+| Login, server-side cost | **~11 ms** (`login/start` 3.0–3.7 ms + `login/finish` 6.0–7.7 ms) | `c6d6704` (2026-09-04) | `crates/broauth-server/tests/frost_scale_load_gen.rs``::login_single_sequential_timing` (`--ignored`, live stack) | [PRODUCTION_CONTRACT](docs/PRODUCTION_CONTRACT.md), DESIGN_DELTA #143 |
+| Sustained login rate | **9.84 logins/s at 0.00% errors**, coordinator under 5% CPU | `c6d6704` (2026-09-04) | `crates/broauth-server/tests/frost_scale_load_gen.rs``::login_capacity_ramp` (`--ignored`, live stack) | [PRODUCTION_CONTRACT](docs/PRODUCTION_CONTRACT.md), DESIGN_DELTA #143 |
+| Token refresh (a full FROST ceremony per request) | **1,795 req/s, p99 28.8 ms, 0.00% errors — 64× a 100k-user deployment's refresh floor** | `223ba08` (2026-09-04) | `crates/broauth-server/tests/frost_scale_load_gen.rs``::level_c_ramp` / `level_c_ramp_high` / `level_c_bisect` (`--ignored`, `docker-compose.loadtest.yml`); which of the three produced 1,795 is not pinned in #140 | [FROST_SCALE_REPORT](docs/FROST_SCALE_REPORT.md), DESIGN_DELTA #140 |
+| Rolling restart of both replicas under continuous traffic | **1,101/1,101 healthy, 0.00% unavailability** | `d1cbdca` (2026-09-04) | **no committed reproduction.** #142's restart-under-continuous-traffic drill is not committed as a command. `::post_during_rolling_restart` does automate a rolling restart, but it measures the later POST figure (#144), not this one. | [PRODUCTION_CONTRACT](docs/PRODUCTION_CONTRACT.md), DESIGN_DELTA #142 |
+| Custom authorization policy, non-terminating guest | halted at **50.86 ms** against a 50 ms cap | `c00954a` (2026-09-05) | `crates/broauth-policy-host/tests/sandbox_tests.rs::infinite_loop_guest_is_terminated_within_the_timeout_and_denied` **prints** the elapsed time as an `[evidence]` line; it **asserts only** `elapsed < 20 × 50 ms`. 50.86 ms is one recorded observation and varies per run. | [POLICY_SANDBOX](docs/POLICY_SANDBOX.md) |
+| Restore after destroying the database volume | **RTO 20.29 s**, 0 restore errors, JWKS byte-identical, real password login works | `0d23715` (2026-09-07) | **no committed reproduction of the timing.** `crates/broauth-server/tests/operability_drills.rs::drill_seed` / `drill_verify` seed and verify state around the restore; they do not time it. | [OPERABILITY_DRILLS](docs/OPERABILITY_DRILLS.md) |
+| Rollback to the previous image | **7.07 s** to healthy, real login 200 | `0d23715` (2026-09-07) | **no committed reproduction of the timing** — as above; nothing committed times the rollback. | [OPERABILITY_DRILLS](docs/OPERABILITY_DRILLS.md) |
+| Test suite | ~~191 passed, 0 failed, 34 ignored~~ → **264 passed, 0 failed, 35 ignored** (`cargo test --workspace`) | `db4d342` (RC1) | CI run [`34915004022`](https://github.com/dodialfayed583-source/broauth/actions/runs/34915004022) — job total 275/0/35 over 82 binaries, which includes the policy-sandbox guard's second run of its 11 tests (both `11 passed` lines are in the log) | — |
 
-The ~~34~~ 35 ignored tests are live-stack drills that need a running Compose
-deployment; each names the environment it requires and is run explicitly rather
-than skipped silently.
+**None of the first seven rows was re-measured at the RC1 commit (`db4d342`).**
+Each is the value recorded at the commit shown, on the build of that time; only
+the test-suite row was taken at RC1.
+
+Of the 35 `#[ignore]`d tests: **20** are live-stack drills whose `#[ignore]`
+names the environment they need; **8** are live-stack drills (their files are
+named `*_live_docker.rs`) whose `#[ignore]` names **no** environment; **5** need
+real ports and OS processes rather than a Compose deployment —
+`byzantine_signer_tests` (2), `mid_ceremony_failure_tests` (2) and
+`e2e_real_processes` (1), which CI's `ignored-integration-tests` job runs with
+`--ignored`; and **2** are operability drills with a specific precondition
+(`drill_verify_after_rotation`, after an issuer-key rotation; `drill_seed_totp`,
+for the TOTP browser drill). *(Corrected 2026-09-21: this paragraph previously
+said all of them need a running Compose deployment and each names its
+environment. Neither was true.)*
 
 On a fresh clone, build the wasm32 guest policy once before running the suite —
 `cd crates/policies/default-policy && cargo build --release --target
@@ -157,3 +170,10 @@ Please report privately via **GitHub Security Advisories** on this repository
 (Security tab → Report a vulnerability) rather than opening a public issue.
 [docs/AUDIT_COMMISSION.md](docs/AUDIT_COMMISSION.md) has the current state of
 external review.
+
+## License
+
+Licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or
+the [MIT license](LICENSE-MIT), at your option. This matches
+`license = "MIT OR Apache-2.0"` in the workspace `Cargo.toml`, which every
+publishable crate inherits.

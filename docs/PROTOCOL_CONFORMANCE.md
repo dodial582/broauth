@@ -129,6 +129,8 @@ RFC 9449-shaped proof (`alg: "EdDSA"`, OKP/Ed25519, correct `htm`/`htu`/
 - Post-revoke `GET /v1/me`: `401 dpop_invalid` — revocation genuinely takes
   effect immediately, confirmed live, not just a decorative `204`.
 
+> **UNVERIFIED (reconciliation 2026-09-21):** this whole results block rests on "live this session" — it names no commit, image digest, or Actions run, so it cannot be re-checked. Would be verified by re-running the same exchange against a named image digest and recording the commit: `examples/quickstart.mjs` independently verifies the `id_token` against the live JWKS, and `crates/broauth-server/tests/api_tests.rs::full_register_login_me_revoke_flow_succeeds` asserts the post-revoke `401`.
+
 **Once past the alg-identifier defects, the rest of the flow is fully
 protocol-correct and was proven so this session with live evidence, not
 assumption.**

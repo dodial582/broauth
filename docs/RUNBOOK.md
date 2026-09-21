@@ -180,6 +180,8 @@ the issuer — RFC 5861 `stale-if-error` applied to authorization. Measured on
 the same drill, that holds the fallback to **14.5 introspections/s** and keeps
 **both** resource servers at **100% success**.
 
+> **UNVERIFIED (reconciliation 2026-09-21):** 14.5 introspections/s and 100% success appear **only here** — no DESIGN_DELTA entry, run ID, or commit records them. `examples/protected-api/cascade-drill.mjs` is the drill in this repository matching the description, but no recorded run ties it to these numbers: **no committed reproduction.**
+
 If you see the cascade anyway, check that resource servers are actually
 running verifiers with those defaults, and that
 `instances × maxIntrospectionsPerSecond` is under 160.
@@ -218,6 +220,8 @@ does this with `.policy-live/policy.wasm` mounted read-only. Once set, it is
 fail-closed at both ends: a policy that cannot be loaded stops the process from
 starting, and a policy that denies, traps, times out or exhausts memory
 produces `403 policy_denied`.
+
+> **UNVERIFIED (reconciliation 2026-09-21):** the policy-off 401 behaviour names no test, run, or commit. Would be verified by citing the test that asserts it and the commit it passed on.
 
 **A caveat worth naming.** Because `authorize()` returns `Ok(())` when no
 policy is configured, a *future* call site added on the assumption that the

@@ -98,7 +98,7 @@ jobs:
         run: ./scripts/check-verifier-tests.sh
 
   ignored-integration-tests:
-    name: security-critical #[ignore]d tests (Byzantine signers, real process boundaries, mid-ceremony failure)
+    name: "security-critical #[ignore]d tests (Byzantine signers, real process boundaries, mid-ceremony failure)"
     # Release-gate re-verification, P7: these were previously never run in
     # CI at all - `test`'s `cargo test --workspace` has no `--ignored` flag,
     # so `byzantine_signer_tests.rs`'s two coordinator-vs-compromised-signer
@@ -357,11 +357,11 @@ jobs:
   # #[ignore], an empty reason, a broken classifier, and a zero-file scan each
   # turn it red.
   ignore-reasons:
-    name: every #[ignore] carries a reason
+    name: "every #[ignore] carries a reason"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: no bare #[ignore], controlled, count-checked
+      - name: "no bare #[ignore], controlled, count-checked"
         run: ./scripts/check-ignore-reasons.sh
 
   # Every commit hash and Actions run ID cited in the docs must exist, and a

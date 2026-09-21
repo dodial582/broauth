@@ -69,19 +69,7 @@ feature-depth = 1
 #db-urls = ["https://github.com/rustsec/advisory-db"]
 # A list of advisory IDs to ignore. Note that ignored advisories will still
 # output a note when they are encountered.
-ignore = [
-    # atomic-polyfill (unmaintained, archived upstream) is a transitive
-    # dependency of frost-core (via heapless -> postcard), pulled in for
-    # no_std atomic support. Not a vulnerability - an "unmaintained" advisory,
-    # no CVE, no known exploit. Verified `cargo update -p heapless --dry-run`
-    # finds no compatible newer version within frost-core's own declared
-    # constraint (heapless 0.9.x exists upstream but frost-core hasn't moved
-    # to it), so there is nothing broauth-frost itself can do to remove
-    # this short of frost-core updating its own dependency. Documented in
-    # docs/IMPL_STATUS.md; revisit when frost-core releases a version that
-    # drops it.
-    { id = "RUSTSEC-2023-0089", reason = "transitive via frost-core -> heapless -> atomic-polyfill; no compatible upgrade available upstream; not a vulnerability" },
-]
+ignore = []
 # If this is true, then cargo deny will use the git executable to fetch advisory database.
 # If this is false, then it uses a built-in git library.
 # Setting this to true can be helpful if you have special authentication requirements that cargo-deny does not support.

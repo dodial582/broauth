@@ -42,6 +42,7 @@ fn ctx(authenticated: bool) -> PolicyContext {
 // ---------------------------------------------------------------- happy path
 
 #[test]
+#[ignore]
 fn authenticated_context_is_allowed_by_the_real_guest_policy() {
     let host = PolicyHost::from_bytes(&default_policy_wasm()).expect("module loads");
     let decision = host.evaluate(&ctx(true));

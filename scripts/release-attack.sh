@@ -29,8 +29,8 @@ set -uo pipefail
 : "${BROAUTH_VERSION:?set BROAUTH_VERSION to a published tag, e.g. sha-<commit>}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-REGISTRY="${BROAUTH_REGISTRY:-ghcr.io/dodialfayed583-source}"
-REPO_SLUG="${BROAUTH_REPO_SLUG:-dodialfayed583-source/broauth}"
+REGISTRY="${BROAUTH_REGISTRY:-ghcr.io/reasonable582-collab}"
+REPO_SLUG="${BROAUTH_REPO_SLUG:-reasonable582-collab/broauth}"
 COSIGN_IMAGE="ghcr.io/sigstore/cosign/cosign:v2.4.1"
 PROJECT=broauth-release
 ISSUER="http://localhost:8080"

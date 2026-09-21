@@ -86,6 +86,14 @@ fn access_token_hash(token: &str) -> String {
 }
 
 fn build_proof(key: &SigningKey, htm: &str, htu: &str, ath: Option<&str>) -> String {
+    // RFC 9449 §4.3: `htu` is the full request URI. The server has enforced
+    // issuer + path since e51bfee/8961452 (2026-09-13); this harness still sent
+    // bare paths, so every drill here failed against RC1 (DESIGN_DELTA #172).
+    let htu = if htu.starts_with('/') {
+        format!("{}{htu}", base())
+    } else {
+        htu.to_string()
+    };
     let header = serde_json::json!({
         "alg": "EdDSA", "typ": "dpop+jwt",
         "jwk": {"kty": "OKP", "crv": "Ed25519", "x": b64(key.verifying_key().as_bytes())},
@@ -165,6 +173,11 @@ fn verify_jws(token: &str, keys: &serde_json::Value) -> (bool, bool) {
 #[tokio::test]
 #[ignore = "operability drill: run against the live stack, see docs/OPERABILITY_DRILLS.md"]
 async fn drill_seed() {
+    seed().await;
+}
+
+/// Body of `drill_seed`, shared with the timed drills.
+async fn seed() {
     let c = client();
     let b = base();
     let mut rng = rand::rngs::OsRng;
@@ -369,6 +382,11 @@ async fn drill_seed() {
 #[tokio::test]
 #[ignore = "operability drill: run against the live stack, see docs/OPERABILITY_DRILLS.md"]
 async fn drill_verify() {
+    verify().await;
+}
+
+/// Body of `drill_verify`, shared with the timed drills.
+async fn verify() {
     let c = client();
     let b = base();
     let mut rng = rand::rngs::OsRng;
@@ -754,4 +772,297 @@ async fn drill_seed_totp() {
     });
     std::fs::write(state_path(), serde_json::to_vec_pretty(&state).unwrap()).unwrap();
     println!("[totp-seed] enrolled (pending) account={email}");
+}
+
+// ---------------------------------------------------------------------------
+// Timed drills. The RTO and rollback figures in the README used to come from a
+// hand-held stopwatch around shell commands, with nothing committed that could
+// reproduce the timing (docs/DESIGN_DELTA.md #172). These two tests do the
+// destruction/recovery themselves, through `docker compose`, and time each
+// phase with `Instant`, so the numbers come from committed code.
+//
+// They act on ONE Compose project, named by BROAUTH_DRILL_PROJECT, which must
+// already be up (see docker-compose.drill.yml). They refuse the default project
+// name `broauth`, so a developer's stack is never the target:
+//
+//   export BROAUTH_REGISTRY=ghcr.io/<owner> BROAUTH_VERSION=sha-<40 hex>
+//   export BROAUTH_DRILL_PROJECT=broauth-drill BROAUTH_DRILL_BASE=http://localhost:18080
+//   docker compose -p $BROAUTH_DRILL_PROJECT -f docker-compose.yml \
+//     -f docker-compose.release.yml -f docker-compose.drill.yml up -d --wait
+//   BROAUTH_DRILL_FILE=/tmp/drill.json cargo test --test operability_drills \
+//     drill_restore_timed -- --ignored --nocapture
+//   BROAUTH_DRILL_FILE=/tmp/drill.json BROAUTH_DRILL_ROLLBACK_IMAGE=<prior> \
+//     BROAUTH_DRILL_CURRENT_IMAGE=<current> cargo test --test operability_drills \
+//     drill_rollback_timed -- --ignored --nocapture
+// ---------------------------------------------------------------------------
+
+use std::io::Write;
+use std::process::{Command, Stdio};
+use std::time::Instant;
+
+fn drill_project() -> String {
+    let p = std::env::var("BROAUTH_DRILL_PROJECT")
+        .expect("set BROAUTH_DRILL_PROJECT to a dedicated Compose project (not `broauth`)");
+    assert!(
+        !p.is_empty() && p != "broauth",
+        "refusing to run a destructive drill against the default `broauth` project"
+    );
+    p
+}
+
+fn repo_root() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
+}
+
+/// `docker compose -p <project> -f ... <args>`, run from the repository root.
+fn dc(args: &[&str]) -> Command {
+    let files = std::env::var("BROAUTH_DRILL_COMPOSE_FILES").unwrap_or_else(|_| {
+        "docker-compose.yml:docker-compose.release.yml:docker-compose.drill.yml".to_string()
+    });
+    let mut c = Command::new("docker");
+    c.current_dir(repo_root())
+        .arg("compose")
+        .arg("-p")
+        .arg(drill_project());
+    for f in files.split(':') {
+        c.arg("-f").arg(f);
+    }
+    c.args(args);
+    c
+}
+
+fn run_ok(mut cmd: Command, what: &str) -> Vec<u8> {
+    let out = cmd.stderr(Stdio::inherit()).output().expect(what);
+    assert!(out.status.success(), "{what} failed: {}", out.status);
+    out.stdout
+}
+
+fn run_with_stdin(mut cmd: Command, input: &[u8], what: &str) {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect(what);
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    let st = child.wait().unwrap();
+    assert!(st.success(), "{what} failed: {st}");
+}
+
+fn psql_scalar(sql: &str) -> String {
+    let cmd = format!("psql -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" -tAc \"{sql}\"");
+    let out = run_ok(dc(&["exec", "-T", "postgres", "sh", "-c", &cmd]), "psql");
+    String::from_utf8(out).unwrap().trim().to_string()
+}
+
+/// Polls `/health` every 100 ms until it returns 200. `/health` fans out to the
+/// signers, so 200 means the coordinator, its database and a signing quorum
+/// are all up.
+async fn wait_healthy(c: &reqwest::Client, limit: Duration) {
+    let start = Instant::now();
+    loop {
+        let probe = c
+            .get(format!("{}/health", base()))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await;
+        if probe.is_ok_and(|r| r.status().as_u16() == 200) {
+            return;
+        }
+        assert!(start.elapsed() < limit, "not healthy within {limit:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn jwks_text(c: &reqwest::Client) -> String {
+    c.get(format!("{}/.well-known/jwks.json", base()))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap()
+}
+
+fn secs(d: Duration) -> String {
+    format!("{:.2} s", d.as_secs_f64())
+}
+
+/// Backup -> prove the backup restores -> destroy the database volume ->
+/// restore -> healthy, timed from the moment the volume is gone.
+#[tokio::test]
+#[ignore = "timed drill: destroys and restores the database of the Compose project in BROAUTH_DRILL_PROJECT (never `broauth`); see the comment above"]
+async fn drill_restore_timed() {
+    let c = client();
+    let project = drill_project();
+    wait_healthy(&c, Duration::from_secs(60)).await;
+    seed().await;
+
+    let users_before = psql_scalar("select count(*) from users");
+    let tables =
+        psql_scalar("select count(*) from information_schema.tables where table_schema='public'");
+    let jwks_before = jwks_text(&c).await;
+
+    let t = Instant::now();
+    let dump = run_ok(
+        dc(&[
+            "exec",
+            "-T",
+            "postgres",
+            "sh",
+            "-c",
+            "pg_dump -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" --format=custom",
+        ]),
+        "pg_dump",
+    );
+    let dump_time = t.elapsed();
+    assert!(!dump.is_empty(), "empty dump");
+
+    // Prove the backup restores BEFORE destroying anything.
+    run_with_stdin(
+        dc(&[
+            "exec",
+            "-T",
+            "postgres",
+            "sh",
+            "-c",
+            "dropdb --if-exists -U \"$POSTGRES_USER\" drill_scratch && \
+             createdb -U \"$POSTGRES_USER\" drill_scratch && \
+             pg_restore -U \"$POSTGRES_USER\" -d drill_scratch --exit-on-error && \
+             dropdb -U \"$POSTGRES_USER\" drill_scratch",
+        ]),
+        &dump,
+        "scratch restore of the backup",
+    );
+
+    // Destroy: the database volume, nothing else (a database disaster, not a
+    // key disaster - signer and coordinator-secrets volumes are untouched).
+    run_ok(dc(&["stop", "broauth-server", "postgres"]), "stop");
+    run_ok(dc(&["rm", "-f", "postgres"]), "rm postgres");
+    let volume = format!("{project}_pgdata");
+    let mut rm = Command::new("docker");
+    rm.args(["volume", "rm", &volume]);
+    run_ok(rm, "docker volume rm");
+
+    let t0 = Instant::now(); // RTO clock: the database is gone.
+    run_ok(
+        dc(&["up", "-d", "--wait", "--no-deps", "postgres"]),
+        "postgres up",
+    );
+    // The image's init runs a socket-only temporary server that also answers
+    // pg_isready; wait for TCP, which only the real server listens on.
+    let probe = "until pg_isready -h 127.0.0.1 -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" -q; do sleep 0.1; done";
+    run_ok(
+        dc(&["exec", "-T", "postgres", "sh", "-c", probe]),
+        "postgres TCP ready",
+    );
+    let pg_up = t0.elapsed();
+    run_with_stdin(
+        dc(&[
+            "exec",
+            "-T",
+            "postgres",
+            "sh",
+            "-c",
+            "pg_restore -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" --exit-on-error",
+        ]),
+        &dump,
+        "pg_restore",
+    );
+    let restored = t0.elapsed();
+    run_ok(
+        dc(&["up", "-d", "--no-deps", "broauth-server"]),
+        "server up",
+    );
+    wait_healthy(&c, Duration::from_secs(180)).await;
+    let rto = t0.elapsed();
+
+    let users_after = psql_scalar("select count(*) from users");
+    let jwks_after = jwks_text(&c).await;
+    verify().await;
+
+    println!("\n=== TIMED RESTORE DRILL ===");
+    println!("project={project} tables={tables} users={users_before}");
+    println!(
+        "pg_dump --format=custom: {} bytes in {}",
+        dump.len(),
+        secs(dump_time)
+    );
+    println!("backup proven restorable into a scratch DB before the destroy: yes");
+    println!(
+        "RTO {} = postgres up {} + pg_restore {} + stack healthy {}",
+        secs(rto),
+        secs(pg_up),
+        secs(restored - pg_up),
+        secs(rto - restored)
+    );
+    println!("users before={users_before} after={users_after}");
+    println!("JWKS byte-identical: {}", jwks_before == jwks_after);
+    assert_eq!(users_before, users_after, "rows lost in the restore");
+    assert_eq!(
+        jwks_before, jwks_after,
+        "JWKS changed across a database restore"
+    );
+}
+
+/// Recreate the coordinator on the prior image, then on the current one,
+/// each timed from the recreate command to `/health` 200, with all four
+/// `verify()` invariants checked on each binary.
+#[tokio::test]
+#[ignore = "timed drill: recreates the coordinator of BROAUTH_DRILL_PROJECT on BROAUTH_DRILL_ROLLBACK_IMAGE, then BROAUTH_DRILL_CURRENT_IMAGE; see the comment above"]
+async fn drill_rollback_timed() {
+    let c = client();
+    let prior =
+        std::env::var("BROAUTH_DRILL_ROLLBACK_IMAGE").expect("set BROAUTH_DRILL_ROLLBACK_IMAGE");
+    let current =
+        std::env::var("BROAUTH_DRILL_CURRENT_IMAGE").expect("set BROAUTH_DRILL_CURRENT_IMAGE");
+    wait_healthy(&c, Duration::from_secs(60)).await;
+    seed().await;
+    let jwks_before = jwks_text(&c).await;
+
+    println!("\n=== TIMED ROLLBACK DRILL ===");
+    for (label, image) in [("roll back", &prior), ("roll forward", &current)] {
+        let t = Instant::now();
+        let mut up = dc(&[
+            "up",
+            "-d",
+            "--no-deps",
+            "--force-recreate",
+            "broauth-server",
+        ]);
+        up.env("BROAUTH_DRILL_SERVER_IMAGE", image);
+        run_ok(up, "recreate broauth-server");
+        wait_healthy(&c, Duration::from_secs(180)).await;
+        let took = t.elapsed();
+
+        // Prove which binary answered: the container's image ID must be the
+        // requested image's ID.
+        let cid = String::from_utf8(run_ok(dc(&["ps", "-q", "broauth-server"]), "ps")).unwrap();
+        let mut ci = Command::new("docker");
+        ci.args(["inspect", "-f", "{{.Image}}", cid.trim()]);
+        let running = String::from_utf8(run_ok(ci, "inspect container")).unwrap();
+        let mut ii = Command::new("docker");
+        ii.args(["image", "inspect", "-f", "{{.Id}}", image]);
+        let wanted = String::from_utf8(run_ok(ii, "inspect image")).unwrap();
+        assert_eq!(
+            running.trim(),
+            wanted.trim(),
+            "{label}: wrong image running"
+        );
+
+        verify().await;
+        println!(
+            "{label}: {} to healthy on {image} ({}), all four invariants pass",
+            secs(took),
+            &wanted.trim()[..19]
+        );
+    }
+    assert_eq!(
+        jwks_before,
+        jwks_text(&c).await,
+        "JWKS changed across rollback"
+    );
+    println!("JWKS byte-identical across both: true");
 }

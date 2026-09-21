@@ -1,0 +1,38 @@
+# Overlay for the TIMED operability drills (crates/broauth-server/tests/
+# operability_drills.rs: drill_restore_timed, drill_rollback_timed). Use it as a
+# separate Compose project so a drill can never touch a developer's stack:
+#
+#   export BROAUTH_REGISTRY=ghcr.io/<owner> BROAUTH_VERSION=sha-<40 hex>
+#   docker compose -p broauth-drill -f docker-compose.yml \
+#     -f docker-compose.release.yml -f docker-compose.drill.yml up -d --wait
+#
+# What it changes, and only this:
+#   * the coordinator listens on host port 18080, not 8080 (a dev stack on 8080
+#     keeps running), and ISSUER_URL follows it;
+#   * the coordinator image can be swapped per run with BROAUTH_DRILL_SERVER_IMAGE
+#     (the rollback drill's prior/current image); by default it is the release
+#     image;
+#   * images already on the host are used (`pull_policy: missing`) instead of the
+#     release overlay's `always`, so a drill measures the artifact you have, not
+#     a registry round trip.
+x-local: &local
+  pull_policy: missing
+
+services:
+  broauth-server:
+    <<: *local
+    image: ${BROAUTH_DRILL_SERVER_IMAGE:-${BROAUTH_REGISTRY:-ghcr.io/reasonable582-collab}/broauth-server:${BROAUTH_VERSION:?set BROAUTH_VERSION}}
+    ports: !override
+      - "18080:8080"
+    environment:
+      ISSUER_URL: http://localhost:18080
+  dkg-setup:
+    <<: *local
+  signer1:
+    <<: *local
+  signer2:
+    <<: *local
+  signer3:
+    <<: *local
+  admin-setup:
+    <<: *local

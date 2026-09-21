@@ -19,18 +19,15 @@
 #
 # Run shape: a scan that walks zero files, or a pattern that silently stops
 # matching, would report "no bare ignores" and pass. So (1) the matcher must
-# still classify two inline fixtures correctly (a POSITIVE CONTROL), and (2) at
-# least EXPECTED_MIN ignore attributes must be found - fewer means the scan is
-# broken or tests were deleted, and a human must look.
+# still classify two inline fixtures correctly (a POSITIVE CONTROL), and (2) the
+# scan must walk at least one .rs file and find at least one ignore attribute.
+# There is deliberately no fixed floor (an earlier version required >= 35, the
+# RC1 count): un-ignoring a test is an improvement and must not turn this red.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$REPO_ROOT"
-
-# 35 at RC1 (db4d342; CI run 34915004022 reports "35 ignored"). Raise it when
-# ignored tests are added; never lower it to make a red build green.
-EXPECTED_MIN=35
 
 ANY='^[[:space:]]*#\[(ignore|cfg_attr\(.*ignore)'
 GOOD='#\[(ignore|cfg_attr\(.*ignore)[[:space:]]*=[[:space:]]*"[^"]*[^"[:space:]][^"]*"'
@@ -47,14 +44,14 @@ if ! printf '    #[ignore]\n' | grep -qE "$ANY" \
 fi
 echo "==> OK: control - bare and empty-reason ignores rejected, reasoned ignore accepted"
 
+rs_files="$(git ls-files -- '*.rs' ':!target' | wc -l | tr -d ' ')"
 all="$(git grep -nE "$ANY" -- '*.rs' ':!target' || true)"
 total=0
 [ -n "$all" ] && total="$(printf '%s\n' "$all" | wc -l | tr -d ' ')"
 
-if [ "$total" -lt "$EXPECTED_MIN" ]; then
-    echo "FAIL: found $total #[ignore] attributes, expected at least $EXPECTED_MIN." >&2
-    echo "      Either the scan is broken or ignored tests were removed; a human must" >&2
-    echo "      confirm which, then adjust EXPECTED_MIN deliberately." >&2
+if [ "$rs_files" -eq 0 ] || [ "$total" -eq 0 ]; then
+    echo "FAIL: vacuous scan - $rs_files .rs files walked, $total #[ignore] attributes found." >&2
+    echo "      The scan is broken (or every ignore was removed - then delete this guard)." >&2
     exit 1
 fi
 
@@ -65,4 +62,4 @@ if [ -n "$bare" ]; then
     exit 1
 fi
 
-echo "==> OK: all $total #[ignore] attributes carry a reason (expected at least $EXPECTED_MIN)"
+echo "==> OK: all $total #[ignore] attributes carry a reason ($rs_files .rs files scanned)"

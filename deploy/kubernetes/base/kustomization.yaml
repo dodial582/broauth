@@ -25,10 +25,18 @@ resources:
 # The images are already pinned by @sha256: in each manifest; this block
 # re-declares them so `kustomize edit set image` and audit tooling see the
 # single source of truth.
+#
+# Registry path moved to ghcr.io/reasonable582-collab on 2026-09-21 (repository
+# migration). The digests are unchanged: they are the RC1-era images built and
+# signed under ghcr.io/dodialfayed583-source. They resolve at the new path only
+# after each image is copied there digest-preserving (e.g. `crane copy
+# ghcr.io/dodialfayed583-source/<img>@sha256:... ghcr.io/reasonable582-collab/<img>`);
+# until then `kubectl apply` will fail to pull. Their cosign signatures remain
+# bound to the old repository's release workflow.
 images:
-  - name: ghcr.io/dodialfayed583-source/broauth-server
+  - name: ghcr.io/reasonable582-collab/broauth-server
     digest: sha256:c81a2b0654f77b1c78334027787c448926e602cfea09c4448a73101e1a257f91
-  - name: ghcr.io/dodialfayed583-source/broauth-signer
+  - name: ghcr.io/reasonable582-collab/broauth-signer
     digest: sha256:bffb15b414a0b81e345a0d11eb02aba5486fe80be91d871b8a1e6357000f1fa8
-  - name: ghcr.io/dodialfayed583-source/broauth-dkg-setup
+  - name: ghcr.io/reasonable582-collab/broauth-dkg-setup
     digest: sha256:b5aacfa45e7ea2cdede7bd93731f95e3cee2fd267fbdd1ebb5f41fc3ce8e6de7

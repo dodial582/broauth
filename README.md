@@ -63,7 +63,7 @@ Postgres as three synchronously replicated nodes (§3c).
 
 Every number below was measured on this project's own infrastructure and is
 linked to the report that recorded it. The table states the commit each was
-measured at and whether a committed command reproduces it — two do not.
+measured at and whether a committed command reproduces it. ~~two do not~~ — since 2026-09-21 every row has one (DESIGN_DELTA #172).
 Nothing here is projected or extrapolated.
 
 | | Measured | Measured at | Reproduced by | Recorded in |
@@ -73,23 +73,25 @@ Nothing here is projected or extrapolated.
 | Token refresh (a full FROST ceremony per request) | **1,795 req/s, p99 28.8 ms, 0.00% errors — 64× a 100k-user deployment's refresh floor** | `223ba08` (2026-09-04) | `crates/broauth-server/tests/frost_scale_load_gen.rs``::level_c_ramp` / `level_c_ramp_high` / `level_c_bisect` (`--ignored`, `docker-compose.loadtest.yml`); which of the three produced 1,795 is not pinned in #140 | [FROST_SCALE_REPORT](docs/FROST_SCALE_REPORT.md), DESIGN_DELTA #140 |
 | Rolling restart of both replicas, one at a time, with `GET /health` probed continuously through the LB | **1,101/1,101 `/health` probes returned 200, 0.00% unavailability** | `d1cbdca` (2026-09-04) | `crates/broauth-server/tests/lb_rolling_upgrade_tests.rs::rolling_restart_of_both_replicas_under_continuous_traffic` (`--ignored`, `docker-compose.lb.yml` two-replica stack), which prints `probe=/health via LB total=… healthy(200)=…`. **Scope:** the probe is a read-only `GET /health`, so this measures availability of the health path, not of logins or token issuance; POST availability during a restart is the separate `frost_scale_load_gen.rs::post_during_rolling_restart` (#144). *(Corrected 2026-09-21: this cell previously said "no committed reproduction" — that was wrong; the test was committed in `d1cbdca` and is at HEAD. The search that missed it looked only at DESIGN_DELTA #142 and the load generator.)* | [PRODUCTION_CONTRACT](docs/PRODUCTION_CONTRACT.md), DESIGN_DELTA #142 |
 | Custom authorization policy, non-terminating guest | halted at **50.86 ms** against a 50 ms cap | `c00954a` (2026-09-05) | `crates/broauth-policy-host/tests/sandbox_tests.rs::infinite_loop_guest_is_terminated_within_the_timeout_and_denied` **prints** the elapsed time as an `[evidence]` line; it **asserts only** `elapsed < 20 × 50 ms`. 50.86 ms is one recorded observation and varies per run. | [POLICY_SANDBOX](docs/POLICY_SANDBOX.md) |
-| Restore after destroying the database volume | **RTO 20.29 s**, 0 restore errors, JWKS byte-identical, real password login works | `0d23715` (2026-09-07) | **no committed reproduction of the timing.** `crates/broauth-server/tests/operability_drills.rs::drill_seed` / `drill_verify` seed and verify state around the restore; they do not time it. An earlier run (`465a77b`, 2026-09-04, DESIGN_DELTA #145) measured RTO 20.88 s. | [OPERABILITY_DRILLS](docs/OPERABILITY_DRILLS.md) |
-| Rollback to the previous image | **7.07 s** to healthy, real login 200 | `0d23715` (2026-09-07) | **no committed reproduction of the timing** — as above; nothing committed times the rollback. An earlier run on different images (`465a77b`, 2026-09-04, DESIGN_DELTA #145) measured 7.20 s back, 7.15 s forward. | [OPERABILITY_DRILLS](docs/OPERABILITY_DRILLS.md) |
+| Restore after destroying the database volume | **RTO 4.50 s, 4.40 s, 4.43 s** (three runs) = postgres up ~3.9 s + `pg_restore` ~0.2 s + stack healthy ~0.3 s; 0 restore errors, rows and JWKS byte-identical, all four `drill_verify` invariants pass. **Scope:** a fresh 20-table database of ~45 KB (2–4 users), so `pg_restore` is negligible here and grows with data. **History** (hand stopwatch, commands not recorded): RTO 20.29 s at `0d23715` (2026-09-07, 105 MB dump, 7,356 users, OPERABILITY_DRILLS); RTO 20.88 s at `465a77b` (2026-09-04, 241 MB dump, DESIGN_DELTA #145). | RC1 images (`db4d342`), 2026-09-21 | `crates/broauth-server/tests/operability_drills.rs::drill_restore_timed` (`--ignored`; a dedicated Compose project via `docker-compose.drill.yml`, which it times phase by phase with `Instant`) | DESIGN_DELTA #172 |
+| Rollback to the previous image | **0.59 s back / 0.62 s forward; 0.63 / 0.56; 0.57 / 0.61** (three runs), from the recreate command to `/health` 200, `c97ed52` ↔ `db4d342` coordinator images, all four invariants pass on each binary, JWKS byte-identical. No migration differs between the two images, so this says nothing about rolling back across one. **History** (hand stopwatch, commands not recorded): 7.07 s back / 7.09 s forward at `0d23715` (2026-09-07, `bc7bfb3` ↔ `89d58ed`); 7.20 s / 7.15 s at `465a77b` (2026-09-04, DESIGN_DELTA #145). The ~12× gap is not explained: the old start/stop points were never recorded. | RC1 images (`db4d342`), 2026-09-21 | `crates/broauth-server/tests/operability_drills.rs::drill_rollback_timed` (`--ignored`, same project) | DESIGN_DELTA #172 |
 | Test suite | ~~191 passed, 0 failed, 34 ignored~~ → **264 passed, 0 failed, 35 ignored** (`cargo test --workspace`) | `db4d342` (RC1) | CI run [`34915004022`](https://github.com/dodialfayed583-source/broauth/actions/runs/34915004022) — job total 275/0/35 over 82 binaries, which includes the policy-sandbox guard's second run of its 11 tests (both `11 passed` lines are in the log) | — |
 
-**None of the first seven rows was re-measured at the RC1 commit (`db4d342`).**
+**The first five rows were not re-measured at the RC1 commit (`db4d342`);** the restore and rollback rows were re-measured against the RC1 images on 2026-09-21. ~~None of the first seven rows was re-measured at the RC1 commit.~~
 Each is the value recorded at the commit shown, on the build of that time; only
 the test-suite row was taken at RC1.
 
-Of the 35 `#[ignore]`d tests, **every one now states what it needs** as
+Of the ~~35~~ **37** `#[ignore]`d tests (35 at RC1; the two timed recovery drills were added on 2026-09-21), **every one states what it needs** as
 `#[ignore = "..."]` (the runner prints it: `test <name> ... ignored, <reason>`), and
 `scripts/check-ignore-reasons.sh` fails on a bare one. By what they need:
-**30 need a running Compose deployment** — 12 live-stack regression and
+~~30~~ **32 need a running Compose deployment** — 12 live-stack regression and
 end-to-end tests (base stack, the nginx/TLS proxy overlay, the two-coordinator
 HA overlay, or the two-replica LB overlay, as each reason names), 10 capacity
 measurements in `frost_scale_load_gen.rs`, 4 key-rotation drill steps in
 `key_rotation_live_docker.rs` (two before/after pairs with a manual rotation in
-between), and 4 operability drills in `operability_drills.rs` (two of them with
+between), and ~~4~~ **6** operability drills in `operability_drills.rs` (two timed
+recovery drills, `drill_restore_timed` and `drill_rollback_timed`, which act on
+a dedicated Compose project named by `BROAUTH_DRILL_PROJECT`; two with
 a precondition: `drill_verify_after_rotation`, after an issuer-key rotation;
 `drill_seed_totp`, for the TOTP browser drill); **5 need real ports and OS
 processes** rather than a Compose deployment — `byzantine_signer_tests` (2),

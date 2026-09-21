@@ -120,13 +120,20 @@ after the billing block*, not *tried and missed*.
   [`OPERABILITY_DRILLS.md`](OPERABILITY_DRILLS.md)), each restoring a `pg_dump`
   taken moments before the database volume was destroyed — the recovery time
   for an ideal, fresh dump, not a realistic outage. A key-volume restore
-  measured **RTO 14.97 s** (#145). *(Corrected 2026-09-21: this bullet said
+  measured **RTO 14.97 s** (#145). Against the **RC1 images** (2026-09-21), the
+  committed timed drill `operability_drills.rs::drill_restore_timed` measured
+  **RTO 4.50 s, 4.40 s, 4.43 s** on a fresh ~45 KB database (#172) — faster
+  mainly because there was almost nothing to restore, so not comparable. *(Corrected 2026-09-21: this bullet said
   "one drill measured RTO 20.29 s" and cited #145, which records 20.88 s.)* **RPO is
   undefined everywhere:** nothing schedules a backup and there is no
   point-in-time recovery (#130, #145). *(Scope clarified 2026-09-21: this bullet
   read "no RPO/RTO has been measured", which contradicted the README's RTO.)*
 - The Kubernetes manifests reached the coordinator by port-forward, **not a real
   ingress-nginx**; Postgres HA is not yet templated for Kubernetes (#156, #165).
+  In Docker Compose, the default stack runs one Postgres; the optional Patroni
+  overlay runs three and its primary-kill failover was drilled — writes resumed
+  in 21.8 s (#156), and in three runs on the released images in 21.2 s, 20.8 s
+  and 22.7 s with 0 acknowledged writes lost (0/35, 0/35, 0/34; #163).
 - The release **`promote` (build-once, retag) path has never run in CI** (the
   account's GitHub Actions billing is blocked): it is locally proven and
   fail-closed, but unobserved — the first `v*.*.*` tag after billing is restored

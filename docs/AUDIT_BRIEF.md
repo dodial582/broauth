@@ -14,6 +14,15 @@ plus a second pass for `build_id_token`, its one indirect path into
 the surrounding function - not recalled from memory, and not copied from
 an earlier draft of this document without re-checking.
 
+> **Staleness note (2026-09-22).** This brief was written at `f2f2dde`
+> (2026-08-27) and not revised until now. Re-running its own grep against the
+> current tree: 9 of its 13 file:line references had drifted (corrected below,
+> old value struck through), and one call site was missing entirely - the
+> `refresh_token` grant's `build_id_token` call (DESIGN_DELTA #134). The
+> invariant itself and its status are unchanged: still open, still pending
+> external audit. As the brief itself says, re-run the grep rather than trust
+> these references.
+
 ## The coordinator invariant, stated precisely
 
 `broauth_frost::aggregate` (via `credential::frost_sign`) proves that at
@@ -34,15 +43,17 @@ one's inputs are legitimately authorized, not merely well-typed.
 
 ## Every real call site
 
-**`claims_as_map` (`crates/broauth-server/src/routes/register.rs:111`,
+*(Section as of DESIGN_DELTA #154 — call sites re-derived from the current tree; #134 added one; re-checked 2026-09-22 against the tree and the ledger through #172.)*
+
+**`claims_as_map` (`crates/broauth-server/src/routes/register.rs:~~111~~ 155`,
 the single enforcement point both authenticated-input paths funnel
 through):**
 
-- `crates/broauth-server/src/routes/register.rs:143` - `register_finish`,
+- `crates/broauth-server/src/routes/register.rs:~~143~~ 204` - `register_finish`,
   called with `req.claims`, the unauthenticated caller's own JSON request
   body. This is the exact call site the admin-bypass vulnerability lived
   in (see below).
-- `crates/broauth-server/src/routes/recovery.rs:141` - `redeem`, called
+- `crates/broauth-server/src/routes/recovery.rs:~~141~~ 176` - `redeem`, called
   with `req.claims`, again the unauthenticated caller's own JSON request
   body (recovery-secret possession-gated, but the request body itself is
   not otherwise authenticated). The second, independently-discovered
@@ -51,16 +62,16 @@ through):**
 **`issue_credential`/`issue_credential_with_lifetime`
 (`crates/broauth-server/src/credential.rs:52`, `:81`):**
 
-- `crates/broauth-server/src/routes/register.rs:151` - `register_finish`,
-  called with `claims` from `claims_as_map` immediately above (line 143)
+- `crates/broauth-server/src/routes/register.rs:~~151~~ 206` - `register_finish`,
+  called with `claims` from `claims_as_map` immediately above (line ~~143~~ 204)
   and `device_pk` decoded directly from the same unauthenticated request
   body. **Unauthenticated caller input reaches a real FROST signing
   ceremony on this path.**
-- `crates/broauth-server/src/routes/recovery.rs:148` - `redeem`, same
-  shape: `claims` from `claims_as_map` (line 141), `device_pk` decoded
+- `crates/broauth-server/src/routes/recovery.rs:~~148~~ 183` - `redeem`, same
+  shape: `claims` from `claims_as_map` (line ~~141~~ 176), `device_pk` decoded
   from the unauthenticated request body. **Unauthenticated caller input
   reaches a real FROST signing ceremony on this path.**
-- `crates/broauth-server/src/bin/admin-setup.rs:76` - `main`, called with
+- `crates/broauth-server/src/bin/admin-setup.rs:~~76~~ 77` - `main`, called with
   `claims` built directly in Rust from local values only (`admin_id:
   Uuid::new_v4()`, a `jkt` computed locally via `broauth_token::create_dpop_proof`/`verify_dpop_proof`,
   `role: "admin"` as a literal) - confirmed by reading this file in full:
@@ -76,7 +87,7 @@ through):**
   1-hour lifetime. Not an independent caller; listed for completeness
   since it's a real call site of the `_with_lifetime` function.
 
-**`frost_sign` (`crates/broauth-server/src/credential.rs:174`, called by
+**`frost_sign` (`crates/broauth-server/src/credential.rs:~~174~~ 200`, called by
 name at two points, plus one indirect path):**
 
 - `crates/broauth-server/src/credential.rs:99` -
@@ -86,7 +97,7 @@ name at two points, plus one indirect path):**
   path (the RS256 path, `BROAUTH_SIGNING_ALG=RS256`, bypasses this
   function entirely - see `rsa_signing`'s own module doc comment;
   `docs/DESIGN_DELTA.md` item 109). `build_id_token` itself is called
-  from exactly one place: `crates/broauth-server/src/routes/oidc/token.rs:121`,
+  from ~~exactly one place~~ **two places** (see the refresh-grant bullet below): `crates/broauth-server/src/routes/oidc/token.rs:~~121~~ 227`,
   with `user_id: code_row.user_id` (a value this server itself wrote into
   `authorization_codes` when `/authorize` issued the code to an
   already-cookie-authenticated user - never taken from this request's own
@@ -98,8 +109,20 @@ name at two points, plus one indirect path):**
   structural difference from the credential-issuance paths above, worth
   an auditor's explicit note: the ID-token path's exposure is entirely
   about `user_id`/`nonce` provenance, not about a claims-filtering check.
+- **Added 2026-09-22 — missing from this brief since the refresh grant landed
+  (DESIGN_DELTA #134, hardened in #135):**
+  `crates/broauth-server/src/routes/oidc/token.rs:362`, the `refresh_token`
+  grant, is a second caller of `build_id_token`. Its inputs: `user_id:
+  refresh_row.user_id` (a row this server wrote when it issued the refresh
+  token), `client_id: req.client_id` - taken from the request, but rejected
+  unless it equals `refresh_row.client_id` (`token.rs:296`), so `aud` is still
+  server-bound - and `nonce: None` (OIDC Core §12.2). The same provenance
+  question applies: trace `refresh_row` back to the code exchange that created
+  it.
 
 ## Concrete risk example: the admin-bypass vulnerability
+
+*(Section as of DESIGN_DELTA #98 — the `ReservedClaimKey` rejection is still at `register.rs:159`; re-checked 2026-09-22 against the tree and the ledger through #172.)*
 
 A real, confirmed, now-fixed instance of exactly the class of bug this
 invariant names as hardest to catch by code review. Before
@@ -130,6 +153,8 @@ document's file:line references to still be current, is the correct first
 step.
 
 ## The Kani attempt: what it did and did not close
+
+*(Section as of DESIGN_DELTA #59 — no later Kani work; re-checked 2026-09-22 against the tree and the ledger through #172.)*
 
 `docs/DESIGN_DELTA.md` items 55-59 have the full, honest account; summarized
 precisely here because an auditor's time budget depends on knowing exactly
@@ -162,11 +187,14 @@ never the tool that could have.
 
 ## Recommended audit scope and entry point
 
-**Start here**: the five real call sites listed under "Every real call
+*(Section as of DESIGN_DELTA #154; B5 still pending — no external audit has happened (#152, #170); re-checked 2026-09-22 against the tree and the ledger through #172.)*
+
+**Start here**: the ~~five~~ six real call sites listed under "Every real call
 site" above, in this order - `routes::register::register_finish`,
 `routes::recovery::redeem`, `bin/admin-setup.rs`, `routes::oidc::token::token`
-(the `build_id_token` path), then `credential::frost_sign_ceremony` itself
-(release blocker B3's failover logic, `docs/DESIGN_DELTA.md` item 107 -
+(both `build_id_token` paths: the code exchange and the refresh grant), then `credential::frost_sign_ceremony` itself
+(release blocker B3's failover logic, `docs/DESIGN_DELTA.md` item 107, extended
+to round-2 failover in item 154 (`frost_sign_attempt`, `credential.rs:279`) -
 new since the last audit-facing review, changes *which* signers are
 contacted but not the authorization question above). For each, confirm:
 does every value fed into `claims`/`device_pk`/`user_id`/`nonce` trace

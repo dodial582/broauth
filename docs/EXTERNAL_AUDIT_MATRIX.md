@@ -34,7 +34,7 @@ are marked as such, not hidden.
 |---|---|---|---|
 |1.1| Only authorized fields are ever handed to the signer quorum | Any input path that gets a valid credential/ID-token signed over attacker-chosen `claims`/`sub`/`device_pk` | `credential::issue_credential`, `id_token::build_id_token`, `broauth-signing-input`; every caller of `frost_sign` |
 |1.2| Registration/recovery cannot inject privileged claims | An anonymous flow yields a credential with `role`/`admin_id`/`jkt` set | `routes::register::claims_as_map` (the closed admin-bypass; prove no sibling path reopens it) |
-|1.3| The signed byte-encoding cannot alias two distinct authorized identities | Two different (user_id, claims) tuples serialize to identical signed bytes | `broauth-signing-input` (Kani attempt was inconclusive — CBMC OOM; this is open to manual proof) |
+|1.3| The signed byte-encoding cannot alias two distinct authorized identities | Two different (user_id, claims) tuples serialize to identical signed bytes | `broauth-signing-input` (Kani attempt was inconclusive — CBMC OOM; this is open to manual proof) *(as of DESIGN_DELTA #59; re-checked 2026-09-22 against DESIGN_DELTA through #172)* |
 
 ## §2 — FROST / DKG / key custody  (RFC 9591)
 
@@ -85,18 +85,20 @@ are marked as such, not hidden.
 |6.1| Cipher suite is standard, not hand-rolled | A deviation from Ristretto255 / TripleDH-SHA512 / Argon2 | `broauth-opaque::cipher_suite` (delegates to `opaque-ke` 4.0.1) |
 |6.2| Flow correlation is single-use and expiring | A `login_id`/`registration_id` reused, or state confusion across start/finish | `repository::flow_correlation` (300s TTL) |
 |6.3| No user enumeration via timing/error shape | Register/login distinguishes existing vs absent accounts | login/register error paths; introspection `{"active":false}` uniformity |
-|6.4| Argon2 parameters are adequate | The un-tuned `opaque-ke` defaults are too weak for the threat budget | `broauth-opaque` (params never independently benchmarked — **UNKNOWN**, flagged for the auditor) |
+|6.4| Argon2 parameters are adequate | The un-tuned `opaque-ke` defaults are too weak for the threat budget | `broauth-opaque` (params never independently benchmarked — **UNKNOWN**, flagged for the auditor; the only later data point is a timing, not an adequacy benchmark: ~430 ms of client-side Argon2 per login on the test host, #143) *(as of DESIGN_DELTA #143; re-checked 2026-09-22 against DESIGN_DELTA through #172)* |
 
 ## §7 — Boundaries, deployment, and known-weaker modes
 
+*Each status below carries an "as of" marker: the latest DESIGN_DELTA entry that bears on it. A reader can see staleness directly — any later entry on the same topic means the cell must be re-checked.*
+
 | # | Item | Status |
 |---|---|---|
-|7.1| RS256 id-token mode (`BROAUTH_SIGNING_ALG=RS256`) signs with one coordinator RSA key, **bypassing the FROST quorum** | Off by default; assess as a separate, weaker trust model (`rsa_signing.rs`) |
-|7.2| Rate-limit / service-protection valves | Correctness of the token-bucket refill SQL and the shed-load thresholds (`repository::service_protection`, `rate_limit`) |
-|7.3| Wasm authorization policy sandbox | Escape / resource-exhaustion of the guest (`broauth-policy-host`, wasmtime) |
-|7.4| Kubernetes NetworkPolicy isolation of signers | ~~**UNTESTED on a live cluster**~~ → **Exercised once, on a disposable two-node kind cluster with Calico** (`DESIGN_DELTA.md` #165): an unauthorized pod could not reach `signer:9100`, `postgres:5432` or `coordinator:8080`. **Not tested:** a real ingress-nginx path (the kind run used port-forward, which bypasses the ingress policy) or any production CNI. Verify signers are unreachable from ingress under the target CNI (`scripts/k8s-validate.sh --netpol`). *(Corrected 2026-09-21: the row predated #165.)* |
-|7.5| DKG bootstrap orchestration on K8s | ~~**UNTESTED**~~ → **The happy path ran once, on the same kind cluster** (`DESIGN_DELTA.md` #165): the ceremony completed and persisted shares to the per-signer PVCs and `issuer-frost.json` to the shared PVC; that run is also what exposed the `/bin/sh` init defect now guarded by `scripts/check-k8s-manifests.sh`. **Still UNTESTED:** the key-material-loss risk on PVC loss or a DKG re-run over signers already holding shares — no drill has exercised either. *(Corrected 2026-09-21: the row predated #165.)* |
-|7.6| Argon2 tuning, formal proof of §1.3, external audit itself | **UNKNOWN / PENDING** — the reasons the readiness gate is `NO-GO — audit` |
+|7.1| RS256 id-token mode (`BROAUTH_SIGNING_ALG=RS256`) signs with one coordinator RSA key, **bypassing the FROST quorum** | Off by default; assess as a separate, weaker trust model (`rsa_signing.rs`) *(as of DESIGN_DELTA #109; re-checked 2026-09-22 against DESIGN_DELTA through #172)* |
+|7.2| Rate-limit / service-protection valves | Correctness of the token-bucket refill SQL and the shed-load thresholds (`repository::service_protection`, `rate_limit`). Valves added or redesigned after this row was written, all in scope: the per-client limiter redesign (#113), a concurrent-connection ceiling and a separate `/health`/`/metrics` limit (#151), and per-client limits at the nginx edge (#152) *(as of DESIGN_DELTA #152; re-checked 2026-09-22 against DESIGN_DELTA through #172)* |
+|7.3| Wasm authorization policy sandbox | Escape / resource-exhaustion of the guest (`broauth-policy-host`, wasmtime) *(as of `c00954a`, 2026-09-05 — this gate has **no** DESIGN_DELTA entry; its evidence is [`POLICY_SANDBOX.md`](POLICY_SANDBOX.md), and its CI guard's runs are traced in #170; re-checked 2026-09-22)* |
+|7.4| Kubernetes NetworkPolicy isolation of signers | ~~**UNTESTED on a live cluster**~~ → **Exercised once, on a disposable two-node kind cluster with Calico** (`DESIGN_DELTA.md` #165): an unauthorized pod could not reach `signer:9100`, `postgres:5432` or `coordinator:8080`. **Not tested:** a real ingress-nginx path (the kind run used port-forward, which bypasses the ingress policy) or any production CNI. Verify signers are unreachable from ingress under the target CNI (`scripts/k8s-validate.sh --netpol`). *(Corrected 2026-09-21: the row predated #165.)* *(as of DESIGN_DELTA #165; re-checked 2026-09-22 against DESIGN_DELTA through #172)* |
+|7.5| DKG bootstrap orchestration on K8s | ~~**UNTESTED**~~ → **The happy path ran once, on the same kind cluster** (`DESIGN_DELTA.md` #165): the ceremony completed and persisted shares to the per-signer PVCs and `issuer-frost.json` to the shared PVC; that run is also what exposed the `/bin/sh` init defect now guarded by `scripts/check-k8s-manifests.sh`. **Still UNTESTED:** the key-material-loss risk on PVC loss or a DKG re-run over signers already holding shares — no drill has exercised either. *(Corrected 2026-09-21: the row predated #165.)* *(as of DESIGN_DELTA #165; re-checked 2026-09-22 against DESIGN_DELTA through #172)* |
+|7.6| Argon2 tuning, formal proof of §1.3, external audit itself | **UNKNOWN / PENDING** — the reasons the readiness gate is `NO-GO — audit`; a request to flip the gate was declined in #152, and no audit has happened since (#170) *(as of DESIGN_DELTA #152; re-checked 2026-09-22 against DESIGN_DELTA through #172)* |
 
 ## Mathematical assumptions inherited (verify the versions, not just the names)
 

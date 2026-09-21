@@ -350,8 +350,9 @@ jobs:
   # eight were bare, and the README's description of the ignored set was wrong
   # because nothing recorded what they needed (docs/DESIGN_DELTA.md #170). Own
   # fast job, no toolchain. Run-shape: an inline positive control must classify
-  # a bare vs a reasoned ignore correctly, and at least EXPECTED_MIN ignore
-  # attributes must be found, so a scan that walks nothing fails.
+  # a bare vs a reasoned ignore correctly, and the scan must walk at least one
+  # .rs file and find at least one ignore attribute (no fixed floor: un-ignoring
+  # a test must not turn this red; DESIGN_DELTA #171).
   # Falsified locally (never in CI; see docs/CI_FALSIFICATION_PLAN.md): a bare
   # #[ignore], an empty reason, a broken classifier, and a zero-file scan each
   # turn it red.
@@ -362,3 +363,21 @@ jobs:
       - uses: actions/checkout@v7
       - name: no bare #[ignore], controlled, count-checked
         run: ./scripts/check-ignore-reasons.sh
+
+  # Every commit hash and Actions run ID cited in the docs must exist, and a
+  # run that executed 0 steps may only be cited as such (docs/DESIGN_DELTA.md
+  # #171). Run IDs are checked against the committed snapshot
+  # docs/evidence/actions-runs.tsv, because the runs live in a repository this
+  # job's token cannot read; `--live` re-verifies that snapshot and is run by
+  # hand. Needs full history, or no hash resolves (the script refuses a shallow
+  # clone rather than passing).
+  # Falsified locally (never in CI; see docs/CI_FALSIFICATION_PLAN.md).
+  references:
+    name: cited commits and runs exist
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: every cited commit resolves; every cited run is recorded, 0-step runs cited as such
+        run: ./scripts/check-references.sh

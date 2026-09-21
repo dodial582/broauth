@@ -46,7 +46,7 @@ esac
 UP_ARGS=(--build)
 if [ -n "${BROAUTH_VERSION:-}" ]; then
     FILES+=(-f docker-compose.release.yml)
-    export BROAUTH_PATRONI_IMAGE="${BROAUTH_PATRONI_IMAGE:-${BROAUTH_REGISTRY:-ghcr.io/dodialfayed583-source}/broauth-patroni:$BROAUTH_VERSION}"
+    export BROAUTH_PATRONI_IMAGE="${BROAUTH_PATRONI_IMAGE:-${BROAUTH_REGISTRY:-ghcr.io/reasonable582-collab}/broauth-patroni:$BROAUTH_VERSION}"
     UP_ARGS=(--no-build)
     PROJECT="$PROJECT-release"
 fi

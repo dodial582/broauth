@@ -27,11 +27,12 @@ been observed failing, with run IDs.
 Never inject a real secret. Item 4 uses a synthetic string that matches the
 pattern but is not a valid key.
 
-## The ~~six~~ seven guards
+## The ~~six~~ ~~seven~~ eight guards
 
 The brief named five; a sixth CI guard (`check-compose-restart.sh`) was found
 during the 2026-09-21 reconciliation and is included. A seventh
-(`check-ignore-reasons.sh`) was added in the same reconciliation, after RC1.
+(`check-ignore-reasons.sh`) was added in the same reconciliation, after RC1,
+and an eighth (`check-references.sh`) in the pass after it.
 
 ### 1. Policy sandbox — `scripts/check-policy-sandbox.sh`
 
@@ -72,10 +73,10 @@ during the 2026-09-21 reconciliation and is included. A seventh
 
 | | |
 |---|---|
-| **Inject** | Append the line `AGE-SECRET-KEY-1TESTTESTTESTTESTTESTTEST` to `docs/RUNBOOK.md`. It matches the pattern but is **not** a valid key. |
+| **Inject** | `printf 'AGE-SECRET-KEY-1%s\n' TESTTESTTESTTESTTESTTEST >> docs/RUNBOOK.md` — a synthetic string that matches the pattern but is **not** a valid key. *(Corrected 2026-09-22: this cell used to spell the synthetic key out in full, so this plan itself tripped the secret guard from `23dfaa2` onward; it is now assembled at injection time.)* |
 | **Branch** | `ci-falsify-secret-scan` → PR to `main` |
 | **Expected failure** | job `committed-secret scan (allowlist-based)` · step `secret patterns checked, each controlled, none skipped` |
-| **Expected message** | `FAIL[age-key]: secret-shaped content outside the allowlist:` followed by `docs/RUNBOOK.md:<line>:AGE-SECRET-KEY-1TEST…` |
+| **Expected message** | `FAIL[age-key]: secret-shaped content outside the allowlist:` followed by `docs/RUNBOOK.md:<line>:` and the injected string |
 | **Restore** | `git checkout main -- docs/RUNBOOK.md`; close PR; delete branch |
 | **Locally falsified** | `017ad64` |
 
@@ -111,9 +112,22 @@ during the 2026-09-21 reconciliation and is included. A seventh
 | **Branch** | `ci-falsify-ignore-reasons` → PR to `main` |
 | **Expected failure** | job `every #[ignore] carries a reason` · step `no bare #[ignore], controlled, count-checked` |
 | **Expected message** | `FAIL: #[ignore] without a reason - write #[ignore = "what it needs"]:` followed by `crates/broauth-server/tests/proxy_tls_live_docker.rs:512:#[ignore]` |
-| **Note** | Run-shape guard: an inline positive control, plus a minimum of 35 ignore attributes (the RC1 count, run `34915004022`). The injection does not change the count, so only the bare-ignore check fires. |
+| **Note** | Run-shape guard: an inline positive control, plus a non-vacuous scan (at least one `.rs` file walked and one ignore attribute found). ~~a minimum of 35 ignore attributes (the RC1 count, run `34915004022`)~~ — the fixed floor was removed (DESIGN_DELTA #171) because un-ignoring a test is an improvement and turned it red. |
 | **Restore** | `git checkout main -- crates/broauth-server/tests/proxy_tls_live_docker.rs`; close PR; delete branch |
-| **Locally falsified** | 2026-09-21, in the commit that introduced it (DESIGN_DELTA #170): the injection above exits 1 with exactly the message above; an empty reason (`#[ignore = "  "]`) exits 1 the same way; a classifier that accepts everything fails the positive control; a scan pointed at no files fails with `FAIL: found 0 #[ignore] attributes, expected at least 35.` Each restored and re-run green. **Never in CI** — introduced after the billing block. |
+| **Locally falsified** | 2026-09-21, in the commit that introduced it (DESIGN_DELTA #170): the injection above exits 1 with exactly the message above; an empty reason (`#[ignore = "  "]`) exits 1 the same way; a classifier that accepts everything fails the positive control; a scan pointed at no files fails with `FAIL: found 0 #[ignore] attributes, expected at least 35.` Each restored and re-run green. **Re-falsified after the floor was removed (DESIGN_DELTA #171):** the bare-ignore injection still exits 1 with the message above; a scan pointed at no files now fails with `FAIL: vacuous scan - 0 .rs files walked, 0 #[ignore] attributes found.`; the accept-everything classifier still fails the control; and deleting one `#[ignore]` (34 remain) now stays green, where the floor made it red. **Never in CI** — introduced after the billing block. |
+
+### 8. Cited references exist — `scripts/check-references.sh`
+
+| | |
+|---|---|
+| **Inject** | Append to `docs/OPERATIONS.md` the line ``Fixed in commit `8badf00d1`.`` (a hash that does not exist). |
+| **Branch** | `ci-falsify-references` → PR to `main` |
+| **Expected failure** | job `cited commits and runs exist` · step `every cited commit resolves; every cited run is recorded, 0-step runs cited as such` |
+| **Expected message** | `FAIL: 8badf00d1 is exempt only in docs/CI_FALSIFICATION_PLAN.md but is cited at docs/OPERATIONS.md:<last line>` (this plan quotes the fake hash, so the allowlist exempts it in this file only; any other fake hash gives `FAIL: commit <hash> does not exist in this repository - cited at …`) |
+| **Second injection (separate branch, `ci-falsify-references-0step`)** | Append ``The k8s guard passed in CI run `35050386642`.`` — a real run that executed 0 steps. Expected: `FAIL: run 35050386642 executed 0 steps but is cited as evidence at docs/OPERATIONS.md:<last line> without saying so` |
+| **Note** | Needs `fetch-depth: 0`; the job sets it. Run IDs are checked against `docs/evidence/actions-runs.tsv`, not the live API — the runs live in a repository the CI token cannot read. `--live` re-verifies the snapshot and is run by hand. |
+| **Restore** | `git checkout main -- docs/OPERATIONS.md`; close PR; delete branch |
+| **Locally falsified** | 2026-09-21 (DESIGN_DELTA #171): the fabricated hash, the 0-step citation, a run ID absent from the snapshot, an allowlist entry cited nowhere, and a shallow clone each exit 1 with a specific message; restored and green. `--live` re-verified all 25 snapshot rows against the GitHub API. **Never in CI.** |
 
 ## Related, not a guard
 

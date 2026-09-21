@@ -32,7 +32,7 @@ spec:
       initContainers:
         # Wait until all three signers accept connections before the ceremony.
         - name: wait-for-signers
-          image: ghcr.io/dodialfayed583-source/broauth-dkg-setup@sha256:b5aacfa45e7ea2cdede7bd93731f95e3cee2fd267fbdd1ebb5f41fc3ce8e6de7
+          image: ghcr.io/reasonable582-collab/broauth-dkg-setup@sha256:b5aacfa45e7ea2cdede7bd93731f95e3cee2fd267fbdd1ebb5f41fc3ce8e6de7
           # MUST be bash: the /dev/tcp/<host>/<port> pseudo-device is a bash
           # builtin, absent in the image's /bin/sh (dash). Under /bin/sh this
           # loop can never succeed and DKG never starts. (Proven on a live kind
@@ -49,7 +49,7 @@ spec:
               echo "all signers reachable"
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } }
         - name: install-signers-json
-          image: ghcr.io/dodialfayed583-source/broauth-dkg-setup@sha256:b5aacfa45e7ea2cdede7bd93731f95e3cee2fd267fbdd1ebb5f41fc3ce8e6de7
+          image: ghcr.io/reasonable582-collab/broauth-dkg-setup@sha256:b5aacfa45e7ea2cdede7bd93731f95e3cee2fd267fbdd1ebb5f41fc3ce8e6de7
           command: ["/bin/sh", "-c", "cp /config/signers.json /secrets/signers.json"]
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } }
           volumeMounts:
@@ -57,7 +57,7 @@ spec:
             - { name: signers-json, mountPath: /config, readOnly: true }
       containers:
         - name: dkg-setup
-          image: ghcr.io/dodialfayed583-source/broauth-dkg-setup@sha256:b5aacfa45e7ea2cdede7bd93731f95e3cee2fd267fbdd1ebb5f41fc3ce8e6de7
+          image: ghcr.io/reasonable582-collab/broauth-dkg-setup@sha256:b5aacfa45e7ea2cdede7bd93731f95e3cee2fd267fbdd1ebb5f41fc3ce8e6de7
           env:
             # NO age identity. dkg-setup reads signers.json and writes the
             # PUBLIC issuer-frost.json only - it never encrypts/decrypts. It

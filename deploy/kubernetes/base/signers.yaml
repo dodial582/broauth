@@ -35,7 +35,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: signer
-          image: ghcr.io/dodialfayed583-source/broauth-signer@sha256:bffb15b414a0b81e345a0d11eb02aba5486fe80be91d871b8a1e6357000f1fa8
+          image: ghcr.io/reasonable582-collab/broauth-signer@sha256:bffb15b414a0b81e345a0d11eb02aba5486fe80be91d871b8a1e6357000f1fa8
           ports: [{ containerPort: 9100 }]
           env:
             - { name: SIGNER_IDENTIFIER, value: "1" }
@@ -90,7 +90,7 @@ spec:
       securityContext: { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: signer
-          image: ghcr.io/dodialfayed583-source/broauth-signer@sha256:bffb15b414a0b81e345a0d11eb02aba5486fe80be91d871b8a1e6357000f1fa8
+          image: ghcr.io/reasonable582-collab/broauth-signer@sha256:bffb15b414a0b81e345a0d11eb02aba5486fe80be91d871b8a1e6357000f1fa8
           ports: [{ containerPort: 9100 }]
           env:
             - { name: SIGNER_IDENTIFIER, value: "2" }
@@ -142,7 +142,7 @@ spec:
       securityContext: { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: signer
-          image: ghcr.io/dodialfayed583-source/broauth-signer@sha256:bffb15b414a0b81e345a0d11eb02aba5486fe80be91d871b8a1e6357000f1fa8
+          image: ghcr.io/reasonable582-collab/broauth-signer@sha256:bffb15b414a0b81e345a0d11eb02aba5486fe80be91d871b8a1e6357000f1fa8
           ports: [{ containerPort: 9100 }]
           env:
             - { name: SIGNER_IDENTIFIER, value: "3" }

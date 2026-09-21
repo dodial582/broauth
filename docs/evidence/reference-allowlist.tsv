@@ -1,0 +1,19 @@
+# token	kind	reason	only-in-file (optional) — every entry is a hex-looking token in the docs that is deliberately NOT a commit of this repository.
+# kind: not-a-commit (a digest prefix, file hash, image ID or ordinary word) | cited-as-nonexistent (the doc says it does not exist).
+# check-references.sh fails if a cited-as-nonexistent token ever DOES resolve, or if an entry is no longer cited anywhere.
+2f6f884	cited-as-nonexistent	DESIGN_DELTA #168: the commit a reported age key was said to live in; the entry records that it does not exist in this repository.	docs/DESIGN_DELTA.md
+ed25519	not-a-commit	The signature scheme name (Ed25519), lower-cased.
+4896e05a	not-a-commit	DESIGN_DELTA #162: SHA-256 prefix of the committed broauth_web_bg.wasm.
+ec75383b	not-a-commit	DESIGN_DELTA #162: SHA-256 prefix of CI's fresh broauth_web_bg.wasm build.
+d905778c5c8a	not-a-commit	DESIGN_DELTA #163: broauth-signer image digest prefix.
+4bfc92dcffb7	not-a-commit	DESIGN_DELTA #163: broauth-dkg-setup image digest prefix.
+10190cad8967	not-a-commit	DESIGN_DELTA #163: broauth-admin-setup image digest prefix.
+794b1b75b4ca	not-a-commit	DESIGN_DELTA #163: broauth-patroni image digest prefix.
+8ef90f46	not-a-commit	DESIGN_DELTA #167: amd64 broauth-server image digest prefix.
+eaea8c28	not-a-commit	DESIGN_DELTA #167: RC1 broauth-server index digest prefix (sha256:eaea8c28...).
+e31592bfab53f87b9c80ab4bef544618	not-a-commit	OPERABILITY_DRILLS: hash prefix of the JWKS document before/after restore.
+9747aa27efd76a6b	not-a-commit	OPERABILITY_DRILLS: hash prefix of the prior image's wasm bundle.
+11aef6f2967f962d	not-a-commit	OPERABILITY_DRILLS: hash prefix of the committed wasm bundle.
+09999a938996	not-a-commit	OPERABILITY_DRILLS Drill 3: Docker image ID of the prior image.
+a42c2cff8892	not-a-commit	OPERABILITY_DRILLS Drill 3: Docker image ID of the current image.
+8badf00d1	cited-as-nonexistent	CI_FALSIFICATION_PLAN guard 8: the fabricated hash injected to falsify this guard; must never resolve.	docs/CI_FALSIFICATION_PLAN.md

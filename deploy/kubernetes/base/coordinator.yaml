@@ -52,7 +52,7 @@ spec:
         # Render signers.json into the shared secrets volume. Runs as the same
         # non-root user; only writes the one file if absent-or-changed.
         - name: install-signers-json
-          image: ghcr.io/dodialfayed583-source/broauth-server@sha256:c81a2b0654f77b1c78334027787c448926e602cfea09c4448a73101e1a257f91
+          image: ghcr.io/reasonable582-collab/broauth-server@sha256:c81a2b0654f77b1c78334027787c448926e602cfea09c4448a73101e1a257f91
           command: ["/bin/sh", "-c", "cp /config/signers.json /secrets/signers.json"]
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } }
           volumeMounts:
@@ -63,14 +63,14 @@ spec:
         # for the DKG Job to write it into the shared PVC so the coordinator
         # does not crash-loop through the whole ceremony window on first start.
         - name: wait-for-dkg
-          image: ghcr.io/dodialfayed583-source/broauth-server@sha256:c81a2b0654f77b1c78334027787c448926e602cfea09c4448a73101e1a257f91
+          image: ghcr.io/reasonable582-collab/broauth-server@sha256:c81a2b0654f77b1c78334027787c448926e602cfea09c4448a73101e1a257f91
           command: ["/bin/sh", "-c", "until [ -f /secrets/issuer-frost.json ]; do echo 'waiting for DKG (issuer-frost.json)'; sleep 3; done"]
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } }
           volumeMounts:
             - { name: secrets, mountPath: /secrets }
       containers:
         - name: broauth-server
-          image: ghcr.io/dodialfayed583-source/broauth-server@sha256:c81a2b0654f77b1c78334027787c448926e602cfea09c4448a73101e1a257f91
+          image: ghcr.io/reasonable582-collab/broauth-server@sha256:c81a2b0654f77b1c78334027787c448926e602cfea09c4448a73101e1a257f91
           ports: [{ containerPort: 8080 }]
           env:
             - { name: BIND_ADDR, value: 0.0.0.0:8080 }

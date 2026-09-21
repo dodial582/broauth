@@ -96,7 +96,7 @@ fn docker_compose(args: &[&str]) -> std::process::Output {
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "live: requires the nginx proxy stack (docker-compose.yml + docker-compose.proxy.yml) at https://localhost:8443; stops and restarts signer2"]
 async fn health_survives_connection_churn_and_still_detects_a_real_signer_outage() {
     let client = tls_client();
 

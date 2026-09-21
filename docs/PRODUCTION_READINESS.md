@@ -1,5 +1,21 @@
 # Production Readiness — Phase 2 (Measure, Verify, Red-Team)
 
+> **Superseded statements (reconciliation 2026-09-21).** This document was last
+> revised at `9d61dc0` (2026-08-31). Measurements made after that date make some
+> of its statements out of date; they are left in place and listed here rather
+> than rewritten:
+>
+> - **Throughput "UNKNOWN"** ("No load/throughput ceiling was found or measured", "stays UNKNOWN for *throughput/capacity*", "throughput/concurrency remains UNKNOWN"): sustained throughput was
+>   measured on 2026-09-04 — 1,795 token refreshes/s and 9.84 logins/s
+>   (`DESIGN_DELTA.md` #140, #143). What is still unmeasured is the **saturation
+>   ceiling**: the load generator broke before the server in every case.
+> - **"broader HA/Postgres-failover still untested"** (the section M row): the optional Patroni
+>   overlay's failover was drilled afterwards (#156, #163). It remains untested
+>   for Kubernetes, where it is not templated.
+> - **Test counts** ("124 passed" and "115 passed, 0 failed, 6 ignored"): snapshots at this
+>   document's revision. At the RC1 commit `db4d342`, `cargo test --workspace` is
+>   264 passed, 0 failed, 35 ignored (CI run `34915004022`).
+
 Builds on `docs/READINESS_TRIAGE.md` (Phase 1, read-only triage, 0 areas
 BROKEN). This pass MEASURES the Phase-1 UNKNOWNs (Q performance, P supply
 chain, O Docker hardening), does a real live-browser verification pass,

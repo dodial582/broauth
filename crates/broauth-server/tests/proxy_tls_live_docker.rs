@@ -509,7 +509,7 @@ fn urlencoding_encode(s: &str) -> String {
 /// whether the real, live browser login flow observed getting silently
 /// bounced back to the login page is this exact cause.
 #[tokio::test]
-#[ignore]
+#[ignore = "live: requires the nginx proxy stack at https://localhost:8443 (see module docs)"]
 async fn repro_login_page_omits_authorization_header_on_complete() {
     let client = tls_client();
     let mut rng = rand::rngs::OsRng;

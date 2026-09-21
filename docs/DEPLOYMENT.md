@@ -88,7 +88,10 @@ Order is load-bearing - the coordinator's own `config::load` has **no generation
 
 Every commit that passes CI on `main`, and every `v*.*.*` tag on such a commit,
 is built and published to GitHub Container Registry by
-`.github/workflows/release.yml`. Each image carries an SBOM and build
+`.github/workflows/release.yml`. *(Current state, 2026-09-21: that is the
+design. No CI run has executed since 2026-09-16 — the last was `34997496291`
+— so no later commit has passed CI or been published; see
+[`AUDIT_PACKAGE.md`](AUDIT_PACKAGE.md).)* Each image carries an SBOM and build
 provenance and is signed keyless with Sigstore, and the release is smoke-tested
 by deploying those exact images and completing a real login. To run them
 instead of building from source:

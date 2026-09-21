@@ -54,8 +54,8 @@ Node and Python to copy. Meet that cost at minute five, not at hour two.
 The Compose stack ships local-dev-only secrets. Read
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) and rotate them before real users reach it.
 
-To run the images CI published instead of building them, verify their Sigstore
-signature and use `docker-compose.release.yml` (DEPLOYMENT §3b). Every
+To run the images CI published (for RC1: Release run `34917429974`) instead of
+building them, verify their Sigstore signature and use `docker-compose.release.yml` (DEPLOYMENT §3b). Every
 long-running service restarts after a crash, and `docker-compose.pg-ha.yml` runs
 Postgres as three synchronously replicated nodes (§3c).
 
@@ -63,7 +63,7 @@ Postgres as three synchronously replicated nodes (§3c).
 
 Every number below was measured on this project's own infrastructure and is
 linked to the report that recorded it. The table states the commit each was
-measured at and whether a committed command reproduces it — three do not.
+measured at and whether a committed command reproduces it — two do not.
 Nothing here is projected or extrapolated.
 
 | | Measured | Measured at | Reproduced by | Recorded in |
@@ -71,27 +71,36 @@ Nothing here is projected or extrapolated.
 | Login, server-side cost | **~11 ms** (`login/start` 3.0–3.7 ms + `login/finish` 6.0–7.7 ms) | `c6d6704` (2026-09-04) | `crates/broauth-server/tests/frost_scale_load_gen.rs``::login_single_sequential_timing` (`--ignored`, live stack) | [PRODUCTION_CONTRACT](docs/PRODUCTION_CONTRACT.md), DESIGN_DELTA #143 |
 | Sustained login rate | **9.84 logins/s at 0.00% errors**, coordinator under 5% CPU | `c6d6704` (2026-09-04) | `crates/broauth-server/tests/frost_scale_load_gen.rs``::login_capacity_ramp` (`--ignored`, live stack) | [PRODUCTION_CONTRACT](docs/PRODUCTION_CONTRACT.md), DESIGN_DELTA #143 |
 | Token refresh (a full FROST ceremony per request) | **1,795 req/s, p99 28.8 ms, 0.00% errors — 64× a 100k-user deployment's refresh floor** | `223ba08` (2026-09-04) | `crates/broauth-server/tests/frost_scale_load_gen.rs``::level_c_ramp` / `level_c_ramp_high` / `level_c_bisect` (`--ignored`, `docker-compose.loadtest.yml`); which of the three produced 1,795 is not pinned in #140 | [FROST_SCALE_REPORT](docs/FROST_SCALE_REPORT.md), DESIGN_DELTA #140 |
-| Rolling restart of both replicas under continuous traffic | **1,101/1,101 healthy, 0.00% unavailability** | `d1cbdca` (2026-09-04) | **no committed reproduction.** #142's restart-under-continuous-traffic drill is not committed as a command. `::post_during_rolling_restart` does automate a rolling restart, but it measures the later POST figure (#144), not this one. | [PRODUCTION_CONTRACT](docs/PRODUCTION_CONTRACT.md), DESIGN_DELTA #142 |
+| Rolling restart of both replicas, one at a time, with `GET /health` probed continuously through the LB | **1,101/1,101 `/health` probes returned 200, 0.00% unavailability** | `d1cbdca` (2026-09-04) | `crates/broauth-server/tests/lb_rolling_upgrade_tests.rs::rolling_restart_of_both_replicas_under_continuous_traffic` (`--ignored`, `docker-compose.lb.yml` two-replica stack), which prints `probe=/health via LB total=… healthy(200)=…`. **Scope:** the probe is a read-only `GET /health`, so this measures availability of the health path, not of logins or token issuance; POST availability during a restart is the separate `frost_scale_load_gen.rs::post_during_rolling_restart` (#144). *(Corrected 2026-09-21: this cell previously said "no committed reproduction" — that was wrong; the test was committed in `d1cbdca` and is at HEAD. The search that missed it looked only at DESIGN_DELTA #142 and the load generator.)* | [PRODUCTION_CONTRACT](docs/PRODUCTION_CONTRACT.md), DESIGN_DELTA #142 |
 | Custom authorization policy, non-terminating guest | halted at **50.86 ms** against a 50 ms cap | `c00954a` (2026-09-05) | `crates/broauth-policy-host/tests/sandbox_tests.rs::infinite_loop_guest_is_terminated_within_the_timeout_and_denied` **prints** the elapsed time as an `[evidence]` line; it **asserts only** `elapsed < 20 × 50 ms`. 50.86 ms is one recorded observation and varies per run. | [POLICY_SANDBOX](docs/POLICY_SANDBOX.md) |
-| Restore after destroying the database volume | **RTO 20.29 s**, 0 restore errors, JWKS byte-identical, real password login works | `0d23715` (2026-09-07) | **no committed reproduction of the timing.** `crates/broauth-server/tests/operability_drills.rs::drill_seed` / `drill_verify` seed and verify state around the restore; they do not time it. | [OPERABILITY_DRILLS](docs/OPERABILITY_DRILLS.md) |
-| Rollback to the previous image | **7.07 s** to healthy, real login 200 | `0d23715` (2026-09-07) | **no committed reproduction of the timing** — as above; nothing committed times the rollback. | [OPERABILITY_DRILLS](docs/OPERABILITY_DRILLS.md) |
+| Restore after destroying the database volume | **RTO 20.29 s**, 0 restore errors, JWKS byte-identical, real password login works | `0d23715` (2026-09-07) | **no committed reproduction of the timing.** `crates/broauth-server/tests/operability_drills.rs::drill_seed` / `drill_verify` seed and verify state around the restore; they do not time it. An earlier run (`465a77b`, 2026-09-04, DESIGN_DELTA #145) measured RTO 20.88 s. | [OPERABILITY_DRILLS](docs/OPERABILITY_DRILLS.md) |
+| Rollback to the previous image | **7.07 s** to healthy, real login 200 | `0d23715` (2026-09-07) | **no committed reproduction of the timing** — as above; nothing committed times the rollback. An earlier run on different images (`465a77b`, 2026-09-04, DESIGN_DELTA #145) measured 7.20 s back, 7.15 s forward. | [OPERABILITY_DRILLS](docs/OPERABILITY_DRILLS.md) |
 | Test suite | ~~191 passed, 0 failed, 34 ignored~~ → **264 passed, 0 failed, 35 ignored** (`cargo test --workspace`) | `db4d342` (RC1) | CI run [`34915004022`](https://github.com/dodialfayed583-source/broauth/actions/runs/34915004022) — job total 275/0/35 over 82 binaries, which includes the policy-sandbox guard's second run of its 11 tests (both `11 passed` lines are in the log) | — |
 
 **None of the first seven rows was re-measured at the RC1 commit (`db4d342`).**
 Each is the value recorded at the commit shown, on the build of that time; only
 the test-suite row was taken at RC1.
 
-Of the 35 `#[ignore]`d tests: **20** are live-stack drills whose `#[ignore]`
-names the environment they need; **8** are live-stack drills (their files are
-named `*_live_docker.rs`) whose `#[ignore]` names **no** environment; **5** need
-real ports and OS processes rather than a Compose deployment —
-`byzantine_signer_tests` (2), `mid_ceremony_failure_tests` (2) and
-`e2e_real_processes` (1), which CI's `ignored-integration-tests` job runs with
-`--ignored`; and **2** are operability drills with a specific precondition
-(`drill_verify_after_rotation`, after an issuer-key rotation; `drill_seed_totp`,
-for the TOTP browser drill). *(Corrected 2026-09-21: this paragraph previously
-said all of them need a running Compose deployment and each names its
-environment. Neither was true.)*
+Of the 35 `#[ignore]`d tests, **every one now states what it needs** as
+`#[ignore = "..."]` (the runner prints it: `test <name> ... ignored, <reason>`), and
+`scripts/check-ignore-reasons.sh` fails on a bare one. By what they need:
+**30 need a running Compose deployment** — 12 live-stack regression and
+end-to-end tests (base stack, the nginx/TLS proxy overlay, the two-coordinator
+HA overlay, or the two-replica LB overlay, as each reason names), 10 capacity
+measurements in `frost_scale_load_gen.rs`, 4 key-rotation drill steps in
+`key_rotation_live_docker.rs` (two before/after pairs with a manual rotation in
+between), and 4 operability drills in `operability_drills.rs` (two of them with
+a precondition: `drill_verify_after_rotation`, after an issuer-key rotation;
+`drill_seed_totp`, for the TOTP browser drill); **5 need real ports and OS
+processes** rather than a Compose deployment — `byzantine_signer_tests` (2),
+`mid_ceremony_failure_tests` (2) and `e2e_real_processes` (1), which CI's
+`ignored-integration-tests` job runs with `--ignored` (all three executed and
+passed at RC1: run `34915004022`, job `security-critical`). *(Corrected 2026-09-21,
+twice. First: this paragraph said all of them need a running Compose deployment
+and each names its environment; neither was true. Second, the same day: the
+interim breakdown ~~20 name their environment; 8 live-stack drills name none; 5
+need real ports; 2 are drills with a precondition~~ was accurate at the time,
+but the 8 have since been given reasons, so it no longer describes the tree.)*
 
 On a fresh clone, build the wasm32 guest policy once before running the suite —
 `cd crates/policies/default-policy && cargo build --release --target
@@ -123,10 +132,24 @@ verified by this project on itself. [docs/AUDIT_SUMMARY.md](docs/AUDIT_SUMMARY.m
 lists what that covers — including a real admin-privilege-escalation bug found
 and fixed — and what still needs outside eyes.
 
-**Postgres and the signers are single-instance.** The coordinator tier scales
-horizontally behind a load balancer with no session affinity, verified live (DESIGN_DELTA #142: 40/40 cross-replica DPoP replays rejected). The
-database and signer processes do not. That is a real availability ceiling, not a
-scaling one.
+**Postgres and the signers are single-instance — in the default Compose stack
+and in the Kubernetes base.** The coordinator tier scales horizontally behind a
+load balancer with no session affinity, verified live (DESIGN_DELTA #142: 40/40
+cross-replica DPoP replays rejected). Scope, stated precisely *(reconciled
+2026-09-21 — this paragraph previously said only "single-instance", which
+contradicted the drilled HA below)*:
+
+- **Postgres.** An **optional** overlay, `docker-compose.pg-ha.yml`, runs three
+  Patroni nodes with synchronous replication, and killing the primary under live
+  writes has been drilled: writes resumed in 21.8 s (DESIGN_DELTA #156,
+  `scripts/pg-ha-failover-drill.sh ha`), and in 20.8–22.7 s with 0 acknowledged
+  writes lost across three runs on the released images (#163). It is **not**
+  templated for Kubernetes. Without it, the database is a real availability
+  ceiling.
+- **Signers.** Each key share is held by exactly one process, with no replica of
+  that share. But issuance does not depend on any single signer: the
+  coordinator fails over to a spare when one is unreachable, so it tolerates
+  losing `max_signers − min_signers` of them (#107).
 
 **There is no point-in-time recovery and nothing schedules a backup.** Confirmed
 against the running database: `archive_mode=off`, `wal_level=replica`, no

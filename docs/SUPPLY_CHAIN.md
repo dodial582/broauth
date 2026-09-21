@@ -22,6 +22,8 @@ check` — 0 yanked warnings (was 1); full safety sweep — `cargo test
 --workspace --all-targets -- -D warnings` clean, `cargo fmt --check`
 clean.
 
+> **Dated snapshot (reconciliation 2026-09-21):** this count is from this document's own revision, not current. At the RC1 commit `db4d342`, `cargo test --workspace` is **264 passed, 0 failed, 35 ignored** (CI run `34915004022`).
+
 ### 2. 23 duplicate dependency versions — explicit risk-acceptance, mechanically re-confirmed
 
 FACT: same 23 crates as every prior citation (`base64`, `block-buffer`,
@@ -107,6 +109,8 @@ clippy --workspace --all-targets -- -D warnings` clean. `cargo fmt
 --check` clean. `cargo deny check`: `advisories ok, bans ok, licenses ok,
 sources ok`, 0 yanked-crate warnings (was 1), 23 duplicate-version
 warnings (unchanged, structural, explicitly accepted per above).
+
+> **Dated snapshot (reconciliation 2026-09-21):** this count is from this document's own revision, not current. At the RC1 commit `db4d342`, `cargo test --workspace` is **264 passed, 0 failed, 35 ignored** (CI run `34915004022`).
 
 ## Summary
 

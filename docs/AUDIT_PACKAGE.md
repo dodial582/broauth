@@ -74,11 +74,11 @@ Actions run ID; "never" means no run on record, not an unexamined gap.
 
 | Guard | Failed locally (commit) | Failed in CI (run ID) | Why never |
 |---|---|---|---|
-| Policy sandbox — `scripts/check-policy-sandbox.sh` | `effd657` — `#[ignore]`ing one test exits 1 | **never** | Green in every run that executed (e.g. `34915004022`, log L48443: "11 sandbox falsification tests ran and passed"). No injected regression was ever pushed to CI. |
+| Policy sandbox — `scripts/check-policy-sandbox.sh` | `effd657` — `#[ignore]`ing one test exits 1 | **never** | Green in every run in which the step executed: 14 of the 15 runs whose `fmt, clippy, test` job executed (`34784447906` through `34997496291`; e.g. `34915004022`, log L48443: "11 sandbox falsification tests ran and passed"). In `34837902773` (`1dcc1e5`) it was **skipped** because `cargo clippy` failed first; in `34782800068` the job executed 0 steps. No injected regression was ever pushed to CI. |
 | DPoP verifier suites — `scripts/check-verifier-tests.sh` | `ce9fb47` — skipping one Node test, or deleting one Python test, turns it red | **never on an injected regression.** Red once, in `34784447906` (`8765f8c`), on a harness defect | That red was the guard refusing a run it could not verify: Node 20 printed TAP instead of the spec summary, so the guard reported `FAIL: no test summary from node --test - the suite did not run at all` (log L8053); the tests themselves were not failing. Fixed by `9a7774a`, a harness-only change. No regression was ever injected in CI. |
 | K8s manifest assertions — `scripts/check-k8s-manifests.sh` | `b1c87e3` — reverting the DKG init to `/bin/sh` exits 1 | **never — never executed at all** | Introduced in `b1c87e3`, whose run (`35050267620`, 2026-09-16T03:02Z) was the first billing-blocked run. The falsification PR's run `35050386642` executed 0 steps. |
 | Committed-secret scan — `scripts/check-no-secrets.sh` | `017ad64` — an age key in `docs/RUNBOOK.md` exits 1 naming the file; a vacuous regex fails its control and the checks-run count | **never — never executed at all** | Introduced in `017ad64` (2026-09-20); its run `35528384753` executed 0 steps. |
-| Compose restart policy — `scripts/check-compose-restart.sh` | `a6b5134` — removing `signer2`'s `restart:` policy turns it red (DESIGN_DELTA #159) | **never** | Green in every run that executed (a step of `fmt, clippy, test`). No injected regression was ever pushed to CI. *(Row added 2026-09-21: this guard was missing from the table's first version.)* |
+| Compose restart policy — `scripts/check-compose-restart.sh` | `a6b5134` — removing `signer2`'s `restart:` policy turns it red (DESIGN_DELTA #159) | **never** | Green in all 15 runs whose `fmt, clippy, test` job executed (`34784447906` through `34997496291`); in `34782800068`, the first run to include it, that job executed 0 steps. No injected regression was ever pushed to CI. *(Row added 2026-09-21: this guard was missing from the table's first version.)* |
 | Scheduled advisory scan — `.github/workflows/advisories.yml` | `a226a8a` — removing the real `RUSTSEC-2023-0089` ignore gives `advisories FAILED` | **never — never executed at all** | Five runs on record (dispatch `35071454530`, schedules `35218655594`, `35340984720`, `35440098471`, `35508698772`); every one executed 0 steps. |
 
 **The one guard that has been observed red in CI on a real defect** is the
@@ -103,11 +103,28 @@ after the billing block*, not *tried and missed*.
 - The empirical validation is **self-run on a single developer host / a
   disposable kind cluster**, not a production environment, and is not independently
   reproduced.
-- **Saturation / capacity was not measured** (per-IP rate limiting prevents
-  single-source saturation); the Kubernetes `resources` limits are a safety
-  envelope, not a measured ceiling (`DESIGN_DELTA.md` #165).
-- **Disaster recovery is planned, not proven** — no RPO/RTO has been measured
-  ([`DISASTER_RECOVERY.md`](DISASTER_RECOVERY.md)).
+- **No saturation ceiling has been measured, anywhere.** Sustained throughput
+  *was* measured, in Docker Compose with the rate limiters moved aside: 1,795
+  token refreshes/s and 9.84 logins/s at 0.00% errors (`DESIGN_DELTA.md` #140,
+  #143). In every case the load generator broke before the server did, so the
+  server's ceiling is UNKNOWN (#140, #143). On Kubernetes, per-IP rate limiting
+  prevented single-source saturation, so the `resources` limits are a safety
+  envelope, not a measured ceiling (#165). *(Scope clarified 2026-09-21: this
+  bullet read "capacity was not measured", which contradicted the README's
+  measured throughput.)*
+- **Disaster recovery is planned, not proven, for Kubernetes** — no RPO/RTO has
+  been measured there ([`DISASTER_RECOVERY.md`](DISASTER_RECOVERY.md)). In Docker
+  Compose, two database-restore runs measured ~~**RTO 20.29 s**~~ → **RTO 20.88 s**
+  (`465a77b`, 2026-09-04, `DESIGN_DELTA.md` #145) and **RTO 20.29 s** (re-run
+  at `0d23715`, 2026-09-07, recorded only in
+  [`OPERABILITY_DRILLS.md`](OPERABILITY_DRILLS.md)), each restoring a `pg_dump`
+  taken moments before the database volume was destroyed — the recovery time
+  for an ideal, fresh dump, not a realistic outage. A key-volume restore
+  measured **RTO 14.97 s** (#145). *(Corrected 2026-09-21: this bullet said
+  "one drill measured RTO 20.29 s" and cited #145, which records 20.88 s.)* **RPO is
+  undefined everywhere:** nothing schedules a backup and there is no
+  point-in-time recovery (#130, #145). *(Scope clarified 2026-09-21: this bullet
+  read "no RPO/RTO has been measured", which contradicted the README's RTO.)*
 - The Kubernetes manifests reached the coordinator by port-forward, **not a real
   ingress-nginx**; Postgres HA is not yet templated for Kubernetes (#156, #165).
 - The release **`promote` (build-once, retag) path has never run in CI** (the

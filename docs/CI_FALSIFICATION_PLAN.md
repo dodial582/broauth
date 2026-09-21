@@ -27,10 +27,11 @@ been observed failing, with run IDs.
 Never inject a real secret. Item 4 uses a synthetic string that matches the
 pattern but is not a valid key.
 
-## The six guards
+## The ~~six~~ seven guards
 
 The brief named five; a sixth CI guard (`check-compose-restart.sh`) was found
-during the 2026-09-21 reconciliation and is included.
+during the 2026-09-21 reconciliation and is included. A seventh
+(`check-ignore-reasons.sh`) was added in the same reconciliation, after RC1.
 
 ### 1. Policy sandbox — `scripts/check-policy-sandbox.sh`
 
@@ -40,6 +41,7 @@ during the 2026-09-21 reconciliation and is included.
 | **Branch** | `ci-falsify-policy-sandbox` → PR to `main` |
 | **Expected failure** | job `fmt, clippy, test` · step `policy sandbox falsification suite ran, and none were skipped` |
 | **Expected message** | `FAIL: 1 sandbox test(s) are #[ignore]d. These must always run.` and `FAIL: only 10 sandbox tests passed, expected at least 11.` |
+| **Also red (expected)** | The injection is a *bare* `#[ignore]`, so job `every #[ignore] carries a reason` (guard 7) also fails on this branch, naming `crates/broauth-policy-host/tests/sandbox_tests.rs:45`. It is a separate job, so it cannot mask the policy-sandbox step; record both. To exercise guard 1 alone, inject `#[ignore = "falsify"]` instead — the sandbox guard reports the same two lines. |
 | **Restore** | `git checkout main -- crates/broauth-policy-host/tests/sandbox_tests.rs`; close PR; delete branch |
 | **Locally falsified** | `effd657` |
 
@@ -100,6 +102,18 @@ during the 2026-09-21 reconciliation and is included.
 | **Note** | This is a configuration check, not a run-shape guard: it has no positive control or minimum count, so it cannot detect that it was skipped. |
 | **Restore** | `git checkout main -- docker-compose.yml`; close PR; delete branch |
 | **Locally falsified** | `a6b5134` (DESIGN_DELTA #159); both expected lines above re-observed locally on 2026-09-21 by the same injection |
+
+### 7. Ignore reasons — `scripts/check-ignore-reasons.sh`
+
+| | |
+|---|---|
+| **Inject** | In `crates/broauth-server/tests/proxy_tls_live_docker.rs`, replace the attribute above `fn repro_login_page_omits_authorization_header_on_complete()` (currently line 512) with a bare `#[ignore]`. |
+| **Branch** | `ci-falsify-ignore-reasons` → PR to `main` |
+| **Expected failure** | job `every #[ignore] carries a reason` · step `no bare #[ignore], controlled, count-checked` |
+| **Expected message** | `FAIL: #[ignore] without a reason - write #[ignore = "what it needs"]:` followed by `crates/broauth-server/tests/proxy_tls_live_docker.rs:512:#[ignore]` |
+| **Note** | Run-shape guard: an inline positive control, plus a minimum of 35 ignore attributes (the RC1 count, run `34915004022`). The injection does not change the count, so only the bare-ignore check fires. |
+| **Restore** | `git checkout main -- crates/broauth-server/tests/proxy_tls_live_docker.rs`; close PR; delete branch |
+| **Locally falsified** | 2026-09-21, in the commit that introduced it (DESIGN_DELTA #170): the injection above exits 1 with exactly the message above; an empty reason (`#[ignore = "  "]`) exits 1 the same way; a classifier that accepts everything fails the positive control; a scan pointed at no files fails with `FAIL: found 0 #[ignore] attributes, expected at least 35.` Each restored and re-run green. **Never in CI** — introduced after the billing block. |
 
 ## Related, not a guard
 

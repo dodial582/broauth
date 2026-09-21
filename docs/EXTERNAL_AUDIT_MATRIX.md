@@ -94,8 +94,8 @@ are marked as such, not hidden.
 |7.1| RS256 id-token mode (`BROAUTH_SIGNING_ALG=RS256`) signs with one coordinator RSA key, **bypassing the FROST quorum** | Off by default; assess as a separate, weaker trust model (`rsa_signing.rs`) |
 |7.2| Rate-limit / service-protection valves | Correctness of the token-bucket refill SQL and the shed-load thresholds (`repository::service_protection`, `rate_limit`) |
 |7.3| Wasm authorization policy sandbox | Escape / resource-exhaustion of the guest (`broauth-policy-host`, wasmtime) |
-|7.4| Kubernetes NetworkPolicy isolation of signers | **UNTESTED on a live cluster** (`deploy/kubernetes`); verify signers are unreachable from ingress under the target CNI |
-|7.5| DKG bootstrap orchestration on K8s | **UNTESTED**; key-material-loss risk on PVC loss / re-run |
+|7.4| Kubernetes NetworkPolicy isolation of signers | ~~**UNTESTED on a live cluster**~~ → **Exercised once, on a disposable two-node kind cluster with Calico** (`DESIGN_DELTA.md` #165): an unauthorized pod could not reach `signer:9100`, `postgres:5432` or `coordinator:8080`. **Not tested:** a real ingress-nginx path (the kind run used port-forward, which bypasses the ingress policy) or any production CNI. Verify signers are unreachable from ingress under the target CNI (`scripts/k8s-validate.sh --netpol`). *(Corrected 2026-09-21: the row predated #165.)* |
+|7.5| DKG bootstrap orchestration on K8s | ~~**UNTESTED**~~ → **The happy path ran once, on the same kind cluster** (`DESIGN_DELTA.md` #165): the ceremony completed and persisted shares to the per-signer PVCs and `issuer-frost.json` to the shared PVC; that run is also what exposed the `/bin/sh` init defect now guarded by `scripts/check-k8s-manifests.sh`. **Still UNTESTED:** the key-material-loss risk on PVC loss or a DKG re-run over signers already holding shares — no drill has exercised either. *(Corrected 2026-09-21: the row predated #165.)* |
 |7.6| Argon2 tuning, formal proof of §1.3, external audit itself | **UNKNOWN / PENDING** — the reasons the readiness gate is `NO-GO — audit` |
 
 ## Mathematical assumptions inherited (verify the versions, not just the names)

@@ -339,7 +339,7 @@ fn verify_id_token_against_jwks(id_token: &str, jwks: &serde_json::Value) -> Res
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "rotation drill, step 1 of 2: requires a live stack at localhost:8080; run before a manual FROST issuer-key rotation (see module docs)"]
 async fn capture_before_rotation() {
     let client = reqwest::Client::new();
     let a = full_login_flow(&client, "pre-a").await;
@@ -362,7 +362,7 @@ async fn capture_before_rotation() {
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "rotation drill, step 2 of 2: run only after capture_before_rotation and a manual FROST issuer-key rotation (see module docs)"]
 async fn verify_after_rotation() {
     let raw = std::fs::read(state_file()).expect(
         "no captured pre-rotation state - run capture_before_rotation first, \
@@ -464,7 +464,7 @@ fn identity_rotation_state_file() -> std::path::PathBuf {
 /// cryptographic content must be byte-identical, only its at-rest
 /// encryption changed.
 #[tokio::test]
-#[ignore]
+#[ignore = "rotation drill, step 1 of 2: requires a live stack at localhost:8080; run before a manual age-identity rotation (docs/OPERATIONS.md)"]
 async fn register_user_before_identity_rotation() {
     let client = reqwest::Client::new();
     let email = format!("identity-rotation-{}@broauth.local", random_suffix());
@@ -513,7 +513,7 @@ async fn register_user_before_identity_rotation() {
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "rotation drill, step 2 of 2: run only after register_user_before_identity_rotation and a manual age-identity rotation"]
 async fn login_same_user_after_identity_rotation() {
     let raw = std::fs::read(identity_rotation_state_file()).expect(
         "no captured pre-rotation user - run register_user_before_identity_rotation first, \

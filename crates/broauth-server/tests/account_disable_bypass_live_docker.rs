@@ -381,7 +381,7 @@ async fn redeem_code_at_token(
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "live: requires the proxy stack at https://localhost:8443, ADMIN_ID, and the broauth-admin-disable-user-minimal image (see module docs)"]
 async fn disabled_account_cannot_mint_a_fresh_token_via_stale_browser_cookie() {
     let admin_id = std::env::var("ADMIN_ID")
         .expect("set ADMIN_ID (UUID of an already-minted admin credential - not secret)");

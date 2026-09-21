@@ -85,7 +85,7 @@ fn broauth_server_ip() -> String {
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "live: requires the nginx proxy stack (docker-compose.yml + docker-compose.proxy.yml) at https://localhost:8443; restarts the signers and broauth-server"]
 async fn broauth_server_ip_stays_pinned_across_a_multi_container_restart() {
     let client = tls_client();
 

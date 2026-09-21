@@ -95,6 +95,14 @@ started because recent account payments have failed or your spending limit needs
 to be increased." So "never in CI" for the last three rows means *introduced
 after the billing block*, not *tried and missed*.
 
+**Actions executes again — on the new repository.** On 2026-09-22 the project
+moved to `reasonable582-collab/broauth` (DESIGN_DELTA #171, #173). The first
+run there, `35641574726` (the advisory scan, dispatched by hand, 2026-09-21T18:55Z
+UTC), executed 7 of its 8 steps and succeeded - the first executing run since
+`34997496291`. It is a green run, not a falsification: every "never in CI"
+cell in the table above still stands until the plan in
+[`CI_FALSIFICATION_PLAN.md`](CI_FALSIFICATION_PLAN.md) is carried out.
+
 ## Never externally reviewed — read before relying on anything above
 
 - **No independent third-party cryptographic audit** of the OPAQUE, FROST

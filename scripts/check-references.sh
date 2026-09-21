@@ -98,7 +98,14 @@ if not files or not runs:
 if mode == "--refresh":
     import json
     missing = [r for r in runids if r not in runs]
-    repos = sorted({r[1] for r in runs.values()})
+    # Repositories already in the snapshot, plus this clone's own GitHub
+    # repository (runs move with the repo: 2026-09-22 migration, #173).
+    repos = {r[1] for r in runs.values()}
+    here = subprocess.run(["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"],
+                          capture_output=True, text=True)
+    if here.returncode == 0 and here.stdout.strip():
+        repos.add(here.stdout.strip())
+    repos = sorted(repos)
     with open(RUNS, "a", encoding="utf-8") as out:
         for rid in missing:
             for repo in repos:

@@ -1,6 +1,9 @@
 # CI falsification plan — run only once Actions billing is restored
 
-**Status: not yet executed.** GitHub Actions stopped executing work on
+**Status: not yet executed — but now executable.** Actions runs again on the new
+repository, `reasonable582-collab/broauth`: run `35641574726` (advisory scan,
+2026-09-21T18:55Z UTC) executed 7 of 8 steps and succeeded (DESIGN_DELTA #173).
+Next: a baseline CI run on `main`, then the branches below. *(History:)* GitHub Actions stopped executing work on
 2026-09-16: the last run to execute any step was `34997496291` (`26884e0`,
 2026-09-15T16:50Z); the first that did not was `35050267620` (`b1c87e3`,
 2026-09-16T03:02Z); every run since has executed **0 steps**. A blocked run

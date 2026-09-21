@@ -1,5 +1,20 @@
 # BroAuth — Product Readiness
 
+> **Reconciliation note (2026-09-21).** Last revised at commit `a6b5134`
+> (2026-09-13); this document **predates the RC1 release** (`db4d342`). On
+> 2026-09-21 it was checked against primary artifacts — Actions run IDs,
+> commits, and DESIGN_DELTA entries. Its stale and self-contradictory test-count
+> and verifier-count figures are corrected inline below, and marked
+> **UNVERIFIED** where they cannot be tied to a run. **Scope of that check, stated
+> plainly:** a mechanical pass found 87 lines carrying a numeric or
+> "verified/measured" claim, 46 of them with no trace marker within three lines.
+> Those 46 were reviewed **by sample, not individually**; most sit under a section
+> that cites its own evidence (§9, DESIGN_DELTA items), but none of them should be
+> read as re-verified against RC1. For current, run-traced figures see
+> [`README.md`](../README.md#measured); for which CI guards have actually been
+> observed failing, see [`AUDIT_PACKAGE.md`](AUDIT_PACKAGE.md). Nothing in this
+> document claims a guard was observed failing in CI.
+
 Consolidated evidence across the adoption-readiness pass (P0–P5). Two
 audiences: a developer deciding whether to adopt, and a funder or auditor
 deciding whether to trust.
@@ -452,7 +467,7 @@ the report that recorded it. Nothing projected or extrapolated.
 | `/health` and `/metrics` | **rate-limited on their own bucket** - live flood: `429 rate_limited` from request 102, login unaffected; sharing login's bucket falsified (login then 429s) | [DESIGN_DELTA](DESIGN_DELTA.md) #151, [RUNBOOK](RUNBOOK.md) |
 | Expired token rows | **deleted 7 days past expiry**, batched, audit and revocation trail kept (no foreign key targets the token tables, checked in the live schema); falsified | [DESIGN_DELTA](DESIGN_DELTA.md) #151 |
 | Rust integration path coverage | **decided: no fourth verifier.** `broauth-token`'s boundary is pinned by 6 tests (`crate_boundary`), and the README enumerates which of the nine defects a Rust adopter must handle unaided; Node/Python are named the reference implementations | [protected-api README](../examples/protected-api/README.md) |
-| Verifier regression suites | **14 Node + 11 Python** tests against a stub issuer, run in CI behind a run-shape guard; all nine known defects confirmed to fail their test when reverted | [protected-api README](../examples/protected-api/README.md) |
+| Verifier regression suites | ~~**14 Node + 11 Python**~~ **18 Node + 15 Python** tests against a stub issuer (current count: CI run `34915004022`, log L49580), run in CI behind a run-shape guard; all nine known defects confirmed to fail their test when reverted (locally, commit `ce9fb47` — not observed in CI) | [protected-api README](../examples/protected-api/README.md) |
 | Fallback cascade: a feed outage at one resource server degrading an untouched bystander | **before: bystander 100% → 96.7%**, RS-A introspections 138.5/s against a 160/s shared ceiling. **After the verifier-side brake: both at 100%**, fallback held to 14.5/s | [protected-api README](../examples/protected-api/README.md) |
 | Availability envelope: how long a resource server serves after BroAuth becomes unreachable | **uncached 0.4 s; cached 59.7 s** at shipped defaults (8.6 s with `stale-if-error` disabled), then `503`; recovery 1.4-1.5 s | [protected-api README](../examples/protected-api/README.md) |
 | Feed outage alone, introspection healthy | **no user-visible impact** — 598/598 still `200`, but issuer load jumps from cached to the full request rate (introspections 7 → 502) | [protected-api README](../examples/protected-api/README.md) |
@@ -461,9 +476,9 @@ the report that recorded it. Nothing projected or extrapolated.
 | Uncached ceiling | clean at **160 req/s**, failing at 200 — the global "cheap" service-protection refill | [protected-api README](../examples/protected-api/README.md) |
 | Resource-server ceiling, cached | **3,485 req/s clean** (p99 7.1 ms); asked for 6,000 it delivered 3,337 at ~181% CPU — true ceiling **UNKNOWN**, generator shares the host | [protected-api README](../examples/protected-api/README.md) |
 | Revocation lag, cached with the revocation feed | **892/402/901 ms at a 1 s poll; 2,896 ms at 5 s** — never exceeding the interval | [protected-api README](../examples/protected-api/README.md) |
-| Test suite | **194 passed, 0 failed, 34 ignored** (`cargo test --workspace`) | §9 |
+| Test suite | ~~**194 passed, 0 failed, 34 ignored**~~ **UNVERIFIED as written** — tied to no run ID, and contradicts §9's 191/0/34. Current, traced: **264 passed, 0 failed, 35 ignored** at RC1 commit `db4d342` (CI run `34915004022`) | §9 |
 
-The 34 ignored tests are live-stack drills that need a running Compose
+The ~~34~~ 35 ignored tests (at `db4d342`) are live-stack drills that need a running Compose
 deployment; each names the environment it requires and is run explicitly
 rather than skipped silently.
 
@@ -475,7 +490,7 @@ cd crates/policies/default-policy && cargo build --release --target wasm32-unkno
 ```
 
 Without it, four `broauth-policy-host` sandbox tests fail — loudly, naming
-that exact command. The 191/0/34 above is measured after that one step. Until
+that exact command. The 191/0/34 above is measured after that one step *(UNVERIFIED: no run ID, and it disagrees with the 194/0/34 in §4; superseded by 264/0/35 at `db4d342`, CI run `34915004022`)*. Until
 this pass, CI did not perform it either (§3.9).
 
 ---
@@ -819,7 +834,7 @@ themselves executed **from that same fresh clone**, not from a working tree.
 | `cargo fmt --all --check` | clean |
 | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
 | `cargo deny check` | advisories ok, bans ok, licenses ok, sources ok |
-| `cargo test --workspace` | **191 passed, 0 failed, 34 ignored**, exit 0 |
+| `cargo test --workspace` | ~~**191 passed, 0 failed, 34 ignored**~~, exit 0 — **UNVERIFIED** (no run ID; contradicts §4's 194/0/34). Current, traced: **264/0/35** at `db4d342`, CI run `34915004022` |
 | `./scripts/build-wasm.sh --check` | both committed copies match a fresh build, byte for byte |
 | Live register → login → token → userinfo | see below |
 

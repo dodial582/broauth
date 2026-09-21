@@ -26,17 +26,20 @@ container images. It is not production-ready; see the gate below.
 **Measured, on our own infrastructure (not third-party):**
 
 - Postgres failover under live writes: the primary was killed; writes resumed in
-  ~22.7 s with 0 of 34 acknowledged writes lost.
+  ~22.7 s with 0 of 34 acknowledged writes lost (DESIGN_DELTA #163).
 - The published, signed images were pulled and exercised end to end (register →
   OPAQUE login → DPoP-bound token → FROST-signed ID token verified against the
-  live JWKS); a single client's connection flood was shed 20/20.
+  live JWKS; DESIGN_DELTA #163, #167); a single client's connection flood was
+  shed 20/20 (#163).
 - Deployed to a live Kubernetes cluster (kind + Calico): DKG ran, NetworkPolicy
-  signer isolation and read-only root filesystems held; 264 tests pass.
+  signer isolation and read-only root filesystems held (#165); `cargo test
+  --workspace` passes 264, fails 0, ignores 35 at the RC1 commit (CI run
+  `34915004022`).
 
 **The honest gate: `NO-GO — audit`.** No independent third-party cryptographic
 review of the OPAQUE, FROST, or DPoP implementation has been performed. Every
-number above is self-generated, on a single host or a disposable cluster, not
-independently reproduced. Do not deploy this to production.
+number above is self-generated — on a single host, a disposable cluster, or
+this project's own CI — and none has been independently reproduced. Do not deploy this to production.
 
 **Feedback wanted:** cryptographic review of the three protocol implementations
 and how they compose; scrutiny of the threat model and the shared DPoP verifier

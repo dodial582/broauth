@@ -74,9 +74,9 @@ extrapolated.
 | Custom authorization policy, non-terminating guest | halted at **50.86 ms** against a 50 ms cap | [POLICY_SANDBOX](docs/POLICY_SANDBOX.md) |
 | Restore after destroying the database volume | **RTO 20.29 s**, 0 restore errors, JWKS byte-identical, real password login works | [OPERABILITY_DRILLS](docs/OPERABILITY_DRILLS.md) |
 | Rollback to the previous image | **7.07 s** to healthy, real login 200 | [OPERABILITY_DRILLS](docs/OPERABILITY_DRILLS.md) |
-| Test suite | **191 passed, 0 failed, 34 ignored** (`cargo test --workspace`) | — |
+| Test suite | ~~191 passed, 0 failed, 34 ignored~~ → **264 passed, 0 failed, 35 ignored** (`cargo test --workspace`, RC1 commit `db4d342`) | CI run [`34915004022`](https://github.com/dodialfayed583-source/broauth/actions/runs/34915004022) — job total 275/0/35 over 82 binaries, which includes the policy-sandbox guard's second run of its 11 tests (both `11 passed` result lines are in the log) |
 
-The 34 ignored tests are live-stack drills that need a running Compose
+The ~~34~~ 35 ignored tests are live-stack drills that need a running Compose
 deployment; each names the environment it requires and is run explicitly rather
 than skipped silently.
 
@@ -111,7 +111,7 @@ lists what that covers — including a real admin-privilege-escalation bug found
 and fixed — and what still needs outside eyes.
 
 **Postgres and the signers are single-instance.** The coordinator tier scales
-horizontally behind a load balancer with no session affinity, verified live. The
+horizontally behind a load balancer with no session affinity, verified live (DESIGN_DELTA #142: 40/40 cross-replica DPoP replays rejected). The
 database and signer processes do not. That is a real availability ceiling, not a
 scaling one.
 
@@ -140,7 +140,7 @@ threshold of signers.
 
 **The server's login ceiling is unknown.** OPAQUE puts the password KDF on the
 client by design, so the load generator saturates (~17 logins/s, Argon2-bound)
-before the server does. The 9.84/s above is a sustained measurement, not a limit.
+before the server does (DESIGN_DELTA #143). The 9.84/s above is a sustained measurement, not a limit.
 
 ## Architecture
 

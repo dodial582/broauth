@@ -63,10 +63,36 @@ third-party. The published, signed images were pulled, deployed and exercised
 verified against the live JWKS) (#163, #167); the Kubernetes base was run on a
 live kind + Calico cluster with DKG, NetworkPolicy isolation and RO-rootfs
 exercised (#165); the login-page CSP/guardrail was checked in a real browser
-(#166, #167). The policy-sandbox and DPoP-verifier guards have been observed
-failing on an injected regression **in CI**; the k8s DKG-shell guard and the
-committed-secret guard were falsified **locally only** — Actions billing is
-blocked, so CI has never executed them (#167, #168).
+(#166, #167).
+
+### Which guards have actually been observed failing — traced to runs
+
+Corrected 2026-09-21. An earlier version of this page said the policy-sandbox
+and DPoP-verifier guards "have been observed failing on an injected regression
+in CI". **Neither has.** Every entry below is traced to a commit or an Actions
+run ID; "never" means no run on record, not an unexamined gap.
+
+| Guard | Failed locally (commit) | Failed in CI (run ID) | Why never |
+|---|---|---|---|
+| Policy sandbox — `scripts/check-policy-sandbox.sh` | `effd657` — `#[ignore]`ing one test exits 1 | **never** | Green in every run that executed (e.g. `34915004022`, log L48443: "11 sandbox falsification tests ran and passed"). No injected regression was ever pushed to CI. |
+| DPoP verifier suites — `scripts/check-verifier-tests.sh` | `ce9fb47` — skipping one Node test, or deleting one Python test, turns it red | **never on an injected regression.** Red once, in `34784447906` (`8765f8c`), on a harness defect | That red was the guard refusing a run it could not verify: Node 20 printed TAP instead of the spec summary, so the guard reported `FAIL: no test summary from node --test - the suite did not run at all` (log L8053); the tests themselves were not failing. Fixed by `9a7774a`, a harness-only change. No regression was ever injected in CI. |
+| K8s manifest assertions — `scripts/check-k8s-manifests.sh` | `b1c87e3` — reverting the DKG init to `/bin/sh` exits 1 | **never — never executed at all** | Introduced in `b1c87e3`, whose run (`35050267620`, 2026-09-16T03:02Z) was the first billing-blocked run. The falsification PR's run `35050386642` executed 0 steps. |
+| Committed-secret scan — `scripts/check-no-secrets.sh` | `017ad64` — an age key in `docs/RUNBOOK.md` exits 1 naming the file; a vacuous regex fails its control and the checks-run count | **never — never executed at all** | Introduced in `017ad64` (2026-09-20); its run `35528384753` executed 0 steps. |
+| Scheduled advisory scan — `.github/workflows/advisories.yml` | `a226a8a` — removing the real `RUSTSEC-2023-0089` ignore gives `advisories FAILED` | **never — never executed at all** | Five runs on record (dispatch `35071454530`, schedules `35218655594`, `35340984720`, `35440098471`, `35508698772`); every one executed 0 steps. |
+
+**The one guard that has been observed red in CI on a real defect** is the
+push-gate `cargo deny` job, which failed on the genuine advisory
+RUSTSEC-2026-0285 (rustls) with no code change: runs `34871723545` (`9f91cb4`),
+`34875356191`, `34876276953`, `34889544080` and `34913925568`. That was a real
+advisory, not an injected regression, and it is why the scheduled scan exists.
+
+**When CI stopped.** The last run that executed any step was `34997496291`
+(`26884e0`) at **2026-09-15T16:50Z** (73 steps, success). The first that did not
+was `35050267620` (`b1c87e3`) at **2026-09-16T03:02Z**. Every run since — 10 CI
+and 5 advisory runs — executed **0 steps**, each annotated "The job was not
+started because recent account payments have failed or your spending limit needs
+to be increased." So "never in CI" for the last three rows means *introduced
+after the billing block*, not *tried and missed*.
 
 ## Never externally reviewed — read before relying on anything above
 

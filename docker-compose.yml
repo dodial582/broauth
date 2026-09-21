@@ -75,7 +75,6 @@ services:
 
   signer2:
     # Self-healing: restarts after a crash or host reboot (scripts/check-compose-restart.sh).
-    restart: unless-stopped
     build:
       context: .
       dockerfile: docker/broauth-signer.Dockerfile

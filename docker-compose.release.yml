@@ -21,19 +21,19 @@ x-release-image: &release
 services:
   broauth-server:
     <<: *release
-    image: ${BROAUTH_REGISTRY:-ghcr.io/reasonable582-collab}/broauth-server:${BROAUTH_VERSION:?set BROAUTH_VERSION to a published tag}
+    image: ${BROAUTH_REGISTRY:-ghcr.io/dodial582}/broauth-server:${BROAUTH_VERSION:?set BROAUTH_VERSION to a published tag}
   dkg-setup:
     <<: *release
-    image: ${BROAUTH_REGISTRY:-ghcr.io/reasonable582-collab}/broauth-dkg-setup:${BROAUTH_VERSION:?set BROAUTH_VERSION to a published tag}
+    image: ${BROAUTH_REGISTRY:-ghcr.io/dodial582}/broauth-dkg-setup:${BROAUTH_VERSION:?set BROAUTH_VERSION to a published tag}
   signer1:
     <<: *release
-    image: ${BROAUTH_REGISTRY:-ghcr.io/reasonable582-collab}/broauth-signer:${BROAUTH_VERSION:?set BROAUTH_VERSION to a published tag}
+    image: ${BROAUTH_REGISTRY:-ghcr.io/dodial582}/broauth-signer:${BROAUTH_VERSION:?set BROAUTH_VERSION to a published tag}
   signer2:
     <<: *release
-    image: ${BROAUTH_REGISTRY:-ghcr.io/reasonable582-collab}/broauth-signer:${BROAUTH_VERSION:?set BROAUTH_VERSION to a published tag}
+    image: ${BROAUTH_REGISTRY:-ghcr.io/dodial582}/broauth-signer:${BROAUTH_VERSION:?set BROAUTH_VERSION to a published tag}
   signer3:
     <<: *release
-    image: ${BROAUTH_REGISTRY:-ghcr.io/reasonable582-collab}/broauth-signer:${BROAUTH_VERSION:?set BROAUTH_VERSION to a published tag}
+    image: ${BROAUTH_REGISTRY:-ghcr.io/dodial582}/broauth-signer:${BROAUTH_VERSION:?set BROAUTH_VERSION to a published tag}
   admin-setup:
     <<: *release
-    image: ${BROAUTH_REGISTRY:-ghcr.io/reasonable582-collab}/broauth-admin-setup:${BROAUTH_VERSION:?set BROAUTH_VERSION to a published tag}
+    image: ${BROAUTH_REGISTRY:-ghcr.io/dodial582}/broauth-admin-setup:${BROAUTH_VERSION:?set BROAUTH_VERSION to a published tag}

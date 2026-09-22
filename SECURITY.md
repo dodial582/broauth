@@ -20,13 +20,13 @@ Please report privately. Do not put details of a security bug anywhere public.
 
 ### While this repository is private (the current state)
 
-Only people with access to `reasonable582-collab/broauth` can see this file.
+Only people with access to `dodial582/broauth` can see this file.
 If you are one of them:
 
 1. Open an issue **in this repository** titled only "Security report - private
    channel requested", with no details. Issues in a private repository are
    visible only to people with access to it. Or contact the owner,
-   `@reasonable582-collab`, directly on GitHub.
+   `@dodial582`, directly on GitHub.
 2. The details are then exchanged over a channel agreed with the owner.
 
 **GitHub private vulnerability reporting is not available while the

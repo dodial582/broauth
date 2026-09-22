@@ -245,6 +245,18 @@ if mode == "--live-here":
             fail.append(f"--live-here: run {rid} has {steps} steps, snapshot says {row[2]}")
         live += 1
     print(f"==> --live-here: {live} snapshot rows on {here} re-verified against the GitHub API")
+    # FAIL CLOSED. Verifying 0 rows live is a pass only when the snapshot claims
+    # no rows on this repository at all: then there is genuinely nothing here to
+    # re-check. If the snapshot DOES claim rows here and none were verified, the
+    # live check silently did nothing - a skip, a filter that stopped matching,
+    # or an API that answered without being read - and "0 verified" must never
+    # read as "all good". (Rows for other repositories stay snapshot-only by
+    # design: CI's token cannot read them. Counted from the snapshot itself, not
+    # from the loop, so a broken loop cannot also hide the expectation.)
+    expected_here = sum(1 for row in runs.values() if row[1] == here)
+    if expected_here and live == 0:
+        fail.append(f"--live-here: the snapshot records {expected_here} run(s) on {here}, "
+                    f"but 0 were re-verified live - the live check verified nothing")
 
 if commits_checked == 0 or not runids:
     fail.append(f"vacuous scan: {commits_checked} commit citations, {len(runids)} run IDs found")

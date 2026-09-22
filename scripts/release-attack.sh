@@ -29,8 +29,23 @@ set -uo pipefail
 : "${BROAUTH_VERSION:?set BROAUTH_VERSION to a published tag, e.g. sha-<commit>}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-REGISTRY="${BROAUTH_REGISTRY:-ghcr.io/reasonable582-collab}"
-REPO_SLUG="${BROAUTH_REPO_SLUG:-reasonable582-collab/broauth}"
+REGISTRY="${BROAUTH_REGISTRY:-ghcr.io/dodial582}"
+# A keyless Sigstore signature binds to the workflow that made it, so the
+# identity to verify against is a property of the IMAGE, not of this checkout:
+# images published under ghcr.io/reasonable582-collab were signed by
+# release.yml in reasonable582-collab/broauth and verify only against that
+# identity, while everything published after the 2026-09-23 mirror is signed by
+# dodial582/broauth. Hard-coding one slug made the other owner's images fail
+# verification, which looks identical to a forged signature. Derive it from the
+# image reference's own owner instead; BROAUTH_REPO_SLUG still forces one slug
+# for every image, for the case where a fork publishes under its own name.
+repo_slug_for() {
+    local ref="$1" owner
+    if [ -n "${BROAUTH_REPO_SLUG:-}" ]; then printf '%s\n' "$BROAUTH_REPO_SLUG"; return; fi
+    owner="${ref#*/}"          # drop the registry host (ghcr.io/)
+    owner="${owner%%/*}"       # keep the owner path element
+    printf '%s/broauth\n' "$owner"
+}
 COSIGN_IMAGE="ghcr.io/sigstore/cosign/cosign:v2.4.1"
 PROJECT=broauth-release
 ISSUER="http://localhost:8080"
@@ -69,6 +84,7 @@ fi
 echo "==> 1. signatures and architectures of $REGISTRY/*:$BROAUTH_VERSION"
 for image in "${IMAGES[@]}"; do
     ref="$REGISTRY/$image:$BROAUTH_VERSION"
+    slug="$(repo_slug_for "$ref")"
     # As the invoking user, with a writable HOME. The cosign image runs as UID
     # 65532, which cannot read the mode-600 auth file, so it silently fell back to
     # anonymous access (UNAUTHORIZED). Run as this user instead and its HOME is
@@ -77,12 +93,12 @@ for image in "${IMAGES[@]}"; do
     if docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
         -e DOCKER_CONFIG=/dockercfg -v "$COSIGN_CFG:/dockercfg:ro" "$COSIGN_IMAGE" \
         verify "$ref" \
-        --certificate-identity-regexp "^https://github.com/$REPO_SLUG/.github/workflows/release.yml@" \
+        --certificate-identity-regexp "^https://github.com/$slug/.github/workflows/release.yml@" \
         --certificate-oidc-issuer https://token.actions.githubusercontent.com \
         >"$WORK/cosign-$image.json" 2>"$WORK/cosign-$image.err"; then
-        record "signature $image" PASS
+        record "signature $image (identity $slug)" PASS
     else
-        record "signature $image" FAIL; tail -3 "$WORK/cosign-$image.err" | sed 's/^/      /'
+        record "signature $image (identity $slug)" FAIL; tail -3 "$WORK/cosign-$image.err" | sed 's/^/      /'
     fi
     raw="$(docker buildx imagetools inspect "$ref" --raw 2>/dev/null)"
     # Decided by set membership. The first run used a `case` pattern that needed a

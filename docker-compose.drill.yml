@@ -21,7 +21,7 @@ x-local: &local
 services:
   broauth-server:
     <<: *local
-    image: ${BROAUTH_DRILL_SERVER_IMAGE:-${BROAUTH_REGISTRY:-ghcr.io/reasonable582-collab}/broauth-server:${BROAUTH_VERSION:?set BROAUTH_VERSION}}
+    image: ${BROAUTH_DRILL_SERVER_IMAGE:-${BROAUTH_REGISTRY:-ghcr.io/dodial582}/broauth-server:${BROAUTH_VERSION:?set BROAUTH_VERSION}}
     ports: !override
       - "18080:8080"
     environment:

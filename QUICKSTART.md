@@ -12,7 +12,7 @@ one-time Rust build. See [Measured timings](#measured-timings) for the split.
 ## 1. Start the stack
 
 ```bash
-git clone https://github.com/REPLACE_ME/broauth && cd broauth
+git clone https://github.com/dodial582/broauth.git && cd broauth
 docker compose up --wait --build
 ```
 

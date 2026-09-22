@@ -37,6 +37,16 @@ been externally reviewed — see "Never externally reviewed" below.
     --certificate-oidc-issuer https://token.actions.githubusercontent.com
   ```
 
+  *The owner in that command is deliberately the old one, and stays.* A keyless
+  Sigstore signature binds to the workflow that produced it, so this RC1 image -
+  built and signed by `release.yml` in `dodialfayed583-source/broauth` - verifies
+  against that identity and no other. Re-pointing the regexp at the repository's
+  current owner (`dodial582/broauth` since the 2026-09-23 mirror, DESIGN_DELTA
+  #182) would make a genuine signature fail. Images published **after** that
+  mirror carry the `dodial582/broauth` identity instead;
+  `scripts/release-attack.sh` now derives the identity from each image's own
+  owner rather than assuming one.
+
 ## What to review, and where it is
 
 | Area | Document |

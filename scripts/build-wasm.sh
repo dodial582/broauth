@@ -84,7 +84,7 @@ if [ "${BROAUTH_WASM_IN_CONTAINER:-0}" != "1" ]; then
     # (digest 9a73a508...). CI pulled the new image and built different bytes -
     # 331,364 against 332,392 - from an unchanged commit, while a machine with
     # the old image cached still matched. A tag cannot pin an environment.
-    echo "==> Building in the pinned container (rust:1.98.0-bookworm@sha256:82150a52...)"
+    echo "==> Building in the pinned container (docker/broauth-server.Dockerfile, wasm-builder stage: $(grep -m1 -oE 'rust:[0-9.]+-bookworm@sha256:[0-9a-f]{8}' "$REPO_ROOT/docker/broauth-server.Dockerfile")...)"
     docker build --target wasm-builder -t broauth-wasm-builder \
         -f "$REPO_ROOT/docker/broauth-server.Dockerfile" "$REPO_ROOT" >/dev/null
     STAGING="$(mktemp -d)"; trap 'rm -rf "$STAGING"' EXIT

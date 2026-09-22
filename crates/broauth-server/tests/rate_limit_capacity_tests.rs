@@ -175,16 +175,78 @@ async fn cheap_class_defaults_still_shed_a_flood_past_the_sustained_ceiling(
          and the deployment has no shed-load valve"
     );
 
-    // One second of refill must buy about one second of budget - not an
+    // One second of refill must buy exactly one second of budget - not an
     // unbounded amount. This is what bounds a sustained flood: an attacker
     // offering more than `service_cheap_refill_per_second` gets the excess
     // shed, forever, no matter how long they keep going.
+    //
+    // Checked on a FROZEN clock (DESIGN_DELTA #175): setup and every consume
+    // run in one transaction, where Postgres fixes `now()` at the
+    // transaction's start, so exactly 1.0s of refill is available and no
+    // wall-clock time leaks in while the loop runs. That makes the assertion
+    // exact. (An earlier version ran on the wall clock with a 2x bound and
+    // flaked on a loaded CI runner: 351 admitted against 320, run
+    // 35648013255.) Real-time behaviour is pinned separately, in
+    // `cheap_class_refill_on_the_wall_clock_is_bounded_by_measured_elapsed_time`.
+    let ceiling = config.service_cheap_refill_per_second;
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "UPDATE service_protection_buckets
+         SET tokens = 0, updated_at = now() - interval '1 second'
+         WHERE resource_class = 'cheap'",
+    )
+    .execute(&mut *tx)
+    .await?;
+    let mut admitted_after_one_second = 0u32;
+    for _ in 0..(ceiling as u32 * 3) {
+        if ServiceProtectionRepository::try_consume_on(
+            &mut tx,
+            "cheap",
+            config.service_cheap_capacity,
+            config.service_cheap_refill_per_second,
+        )
+        .await?
+        {
+            admitted_after_one_second += 1;
+        } else {
+            break;
+        }
+    }
+    tx.rollback().await?;
+
+    assert_eq!(
+        admitted_after_one_second, ceiling as u32,
+        "exactly one second of refill at {ceiling}/s must admit exactly {ceiling} - \
+         more means the bucket is not metering recovery at its configured rate"
+    );
+    Ok(())
+}
+
+/// The same refill on the REAL clock, as production runs it: wall-clock time
+/// passes during the loop and legitimately refills more tokens, so the bound
+/// is computed from the elapsed time actually measured rather than guessed.
+/// It fails if the bucket refills faster than its configured rate on real
+/// time, and cannot flake on a slow host, because a slow host simply measures
+/// a longer elapsed time.
+#[sqlx::test]
+async fn cheap_class_refill_on_the_wall_clock_is_bounded_by_measured_elapsed_time(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let config = RateLimitConfig::default();
+    let repo = ServiceProtectionRepository::new(&pool);
+    let ceiling = config.service_cheap_refill_per_second;
+    repo.try_consume(
+        "cheap",
+        config.service_cheap_capacity,
+        config.service_cheap_refill_per_second,
+    )
+    .await?;
+
+    let started = std::time::Instant::now();
     set_tokens(&pool, "cheap", 0.0).await;
     advance_clock(&pool, "cheap", 1.0).await;
-
-    let ceiling = config.service_cheap_refill_per_second as u32;
-    let mut admitted_after_one_second = 0u32;
-    for _ in 0..(ceiling * 3) {
+    let mut admitted = 0u32;
+    for _ in 0..(ceiling as u32 * 10) {
         if repo
             .try_consume(
                 "cheap",
@@ -193,27 +255,25 @@ async fn cheap_class_defaults_still_shed_a_flood_past_the_sustained_ceiling(
             )
             .await?
         {
-            admitted_after_one_second += 1;
+            admitted += 1;
         } else {
             break;
         }
     }
+    let elapsed = started.elapsed().as_secs_f64();
 
+    // Tokens available = 1s of refill + everything refilled since `started`
+    // (plus a small allowance for host/DB clock granularity). Each admission
+    // costs one token.
+    let upper = (ceiling * (1.0 + elapsed + 0.05)).floor() as u32 + 1;
     assert!(
-        admitted_after_one_second >= ceiling,
-        "one second of refill should admit at least {ceiling}, got \
-         {admitted_after_one_second}"
+        admitted >= ceiling as u32,
+        "one second of refill must admit at least {ceiling}, got {admitted}"
     );
-    // Upper bound is loose on purpose: real wall-clock time passes during the
-    // loop above and legitimately refills more tokens. The claim being pinned
-    // is that a drained bucket meters recovery at roughly the configured rate
-    // rather than reopening wholesale, so 2x the ceiling is a generous bound
-    // that still fails loudly if refill were, say, unbounded or capacity-wide.
     assert!(
-        admitted_after_one_second < ceiling * 2,
-        "one second of refill admitted {admitted_after_one_second}, which is \
-         more than twice the configured {ceiling}/s ceiling - the bucket is \
-         not metering recovery at its configured rate"
+        admitted <= upper,
+        "admitted {admitted} in {elapsed:.3}s, but at {ceiling}/s at most {upper} \
+         tokens can have refilled - the bucket refills faster than configured"
     );
     Ok(())
 }

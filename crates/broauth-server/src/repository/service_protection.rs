@@ -1,4 +1,4 @@
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 
 /// The service-protection layer's storage (docs/RATE_LIMITING_DECISIONS.md
 /// revision 2 §2/§3) - a continuous-refill token bucket per resource
@@ -39,6 +39,22 @@ impl<'a> ServiceProtectionRepository<'a> {
         capacity: f64,
         refill_per_second: f64,
     ) -> Result<bool, sqlx::Error> {
+        let mut conn = self.pool.acquire().await?;
+        Self::try_consume_on(&mut conn, resource_class, capacity, refill_per_second).await
+    }
+
+    /// `try_consume` on a caller-supplied connection. Production passes a
+    /// pooled autocommit connection, so each statement sees its own `now()`
+    /// exactly as before. A test may pass a connection inside an open
+    /// transaction, where Postgres freezes `now()` at the transaction's start:
+    /// that is how the refill arithmetic is checked deterministically, with no
+    /// wall-clock time leaking in between statements (DESIGN_DELTA #175).
+    pub async fn try_consume_on(
+        conn: &mut PgConnection,
+        resource_class: &str,
+        capacity: f64,
+        refill_per_second: f64,
+    ) -> Result<bool, sqlx::Error> {
         sqlx::query!(
             r#"INSERT INTO service_protection_buckets (resource_class, tokens, updated_at)
                VALUES ($1, $2, now())
@@ -46,7 +62,7 @@ impl<'a> ServiceProtectionRepository<'a> {
             resource_class,
             capacity,
         )
-        .execute(self.pool)
+        .execute(&mut *conn)
         .await?;
 
         let row = sqlx::query!(
@@ -73,7 +89,7 @@ impl<'a> ServiceProtectionRepository<'a> {
             capacity,
             refill_per_second,
         )
-        .fetch_one(self.pool)
+        .fetch_one(&mut *conn)
         .await?;
 
         Ok(row.admitted)

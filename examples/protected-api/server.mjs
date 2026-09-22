@@ -146,6 +146,17 @@ createServer(async (req, res) => {
         });
       }
 
+      // The issuer refused THIS server's introspection credentials: a
+      // misconfiguration here. Like an outage, it must not be dressed as an
+      // authentication failure - no WWW-Authenticate, or the client throws
+      // away a good token and re-authenticates for nothing.
+      if (e.status === 500) {
+        return send(res, 500, {
+          error: "server_error",
+          error_description: "this resource server is misconfigured",
+        });
+      }
+
       // RFC 9449 §7.1: tell the client this resource speaks DPoP, so a
       // Bearer-only client fails with a usable message instead of a bare 401.
       res.setHeader("WWW-Authenticate", `DPoP error="invalid_token", error_description="${e.message}"`);

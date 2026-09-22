@@ -83,13 +83,14 @@ Then start the resource server with the printed secret, and the demo RP:
 
 ```bash
 BROAUTH_INTROSPECTION_SECRET=<the printed secret> node examples/protected-api/server.mjs   # :4000
-cd examples/rp-app && RP_CALLBACK_PATH=/cb-api node server.mjs
+cd examples/rp-app && npm install && RP_CALLBACK_PATH=/cb-api node server.mjs
 ```
 
 Skip the registration and the resource server refuses to start
 (`createVerifier requires an introspectionSecret`); register it but forget the
-restart and every protected call fails with `introspection refused this
-resource server's credentials`.
+restart and every protected call gets `500 server_error`, with
+`introspection refused this resource server's credentials` in the resource
+server's log.
 
 Sign in at <http://localhost:3000>, then click **Call the protected API**. You
 should see a `200` carrying your `sub` and the `jkt` your token is bound to.
@@ -159,7 +160,7 @@ pruned first. **LIVE EVIDENCE**, not an estimate:
 
 | Step | Time |
 |---|---|
-| `docker compose up --wait --build` (cold Rust build + DKG ceremony) | **244s** |
+| `docker compose up --wait --build` (cold Rust build + DKG ceremony) | **244s** (earlier measurement); **299s** re-measured 2026-09-22 on a fresh clone of `9f88fca`, base images already present |
 | Subsequent `docker compose up --wait` (build cached) | **7s** |
 | `npm install && npm run build` (SDK, one dependency) | ~5s |
 | `node examples/quickstart.mjs` | ~1s |
@@ -176,7 +177,7 @@ slower on the first run by however long that pull takes.
 | `failed to lookup address information` | Stale Compose network. `docker compose down` then up again. |
 | `Cannot find module '../sdk/broauth-client/dist/index.js'` | Step 2 was skipped — the SDK needs building. |
 | `createVerifier requires an introspectionSecret` | Step 4's registration was skipped: run `node scripts/add-resource-server.mjs http://localhost:4000`. |
-| Protected call fails: `introspection refused this resource server's credentials` | The secret does not match the registry, or the coordinator was not restarted after registering. |
+| The API answers `500 server_error`, and its log says `introspection refused this resource server's credentials` | The secret does not match the registry, or the coordinator was not restarted after registering. |
 | Signers unhealthy / DKG never completes | `docker compose logs signer1`. Never `docker compose down -v`: the volumes hold the completed DKG ceremony and the signer key shares, and they cannot be regenerated without invalidating every credential already issued. |
 
 ## Running the test suite

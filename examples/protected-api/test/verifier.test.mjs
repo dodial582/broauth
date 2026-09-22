@@ -415,6 +415,43 @@ test("the example server answers 503 with Retry-After and no auth challenge", as
   }
 });
 
+test("the example server answers 500 with no auth challenge when the issuer rejects its introspection credentials", async (t) => {
+  // A misconfigured resource server is the server's fault, not the caller's:
+  // WWW-Authenticate: invalid_token would tell a client its token is bad and
+  // send it to re-authenticate for nothing (found live in QUICKSTART step 4,
+  // DESIGN_DELTA #177).
+  const stub = await startStubIssuer();
+  t.after(() => stub.close());
+  const key = await makeKey();
+  stub.addToken(TOKEN, key);
+  const port = 4100 + Math.floor(Math.random() * 400);
+  const child = spawn(process.execPath, [new URL("../server.mjs", import.meta.url).pathname], {
+    env: {
+      ...process.env,
+      API_PORT: String(port),
+      API_AUDIENCE: STUB_AUDIENCE,
+      BROAUTH_ISSUER: stub.issuer,
+      BROAUTH_INTROSPECTION_SECRET: "not-the-registered-secret",
+    },
+    stdio: "ignore",
+  });
+  try {
+    for (let i = 0; i < 60; i++) {
+      try { await fetch(`http://127.0.0.1:${port}/health`); break; } catch { await sleep(100); }
+    }
+    const url = `http://localhost:${port}/notes`;
+    const res = await fetch(url, {
+      headers: { Authorization: `DPoP ${TOKEN}`, DPoP: await mintProof(key, { htu: url, token: TOKEN }) },
+    });
+    assert.equal(res.status, 500, "rejected introspection credentials are a server misconfiguration");
+    assert.equal(res.headers.get("www-authenticate"), null, "a 500 must not carry an authentication challenge");
+    assert.equal((await res.json()).error, "server_error");
+    assert.equal(stub.state.introspectUnauthorized, 1, "the stub must have refused the credentials");
+  } finally {
+    child.kill("SIGKILL");
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Audience restriction (RFC 8707). A token minted for one resource server must
 // be refused by another, even though the issuer reports it active and bound to

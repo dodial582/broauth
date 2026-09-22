@@ -87,6 +87,12 @@ investigated, not silently retried.
   pinned to GHCR digests smoke-tested by the release workflow on amd64/arm64.
 - **NOT verified:** a real ingress-nginx path (the kind run reached the
   coordinator by port-forward, which bypasses the ingress NetworkPolicy);
+  *update 2026-09-22 (`docs/DESIGN_DELTA.md` #181): the `b995007` images - not
+  the digests pinned here - were run behind a real ingress-nginx on kind. The
+  login-to-token flow works through it, but with `TRUSTED_PROXY_IPS` empty
+  (this base's default) every client shares the ingress pod's rate-limit
+  bucket, and the setting cannot express the ingress's changing pod IP. Open
+  defect; the digests were not re-pinned;*
   saturation/peak capacity (per-IP rate limiting blocks single-source
   saturation, so `resources` limits are a safety envelope, not a measured
   ceiling); Postgres HA; recovery/DR drills; and **your** cluster's CNI,

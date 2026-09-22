@@ -1259,3 +1259,58 @@ Item 71 above and the admin-credential residual gap named in item 66 were flagge
     - the drill must run last, because it restarts services.
 
     **Not added**; this is an owner decision.
+
+181. **Kubernetes base on kind behind a real ingress. The flow works, but rate limiting collapses to one bucket for every client, so the digests were not re-pinned.** This run replaces the port-forward-only kind run of #165 with one through a real ingress. Run 2026-09-22.
+
+    *Setup.* The active `gh` account (`reasonable582-collab`) holds `read:packages`, and the images were pulled with it.
+
+    Tools, each checked against its published SHA-256 before use:
+    - kind v0.33.0: `sha256:aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d`.
+    - kubectl v1.37.0: `sha256:6129359f4e1f3848a5572ccb0b26cf28b8ca08cef38c95a765b2f64a2c961a2f`.
+
+    Cluster `broauth-repin`:
+    - One control-plane and one worker, on `kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5`.
+    - The default CNI is replaced by Calico v3.32.2, so the NetworkPolicies are enforced. Its manifest file is `sha256:a8c828a06a87c629a282ebbc424895b77f3a030251993e41ea400a743675bb02`, but its images are pinned by tag only.
+    - ingress-nginx controller-v1.15.1, kind flavour: manifest `sha256:2a3ae008c8786431115502644e77ab398fdebfb721a5d1195ed3089cde3299df`, controller `@sha256:594ceea76b01c592858f803f9ff4d2cb40542cae2060410b2c95f75907d659e1`.
+    - ingress-nginx is the controller this base's `Ingress` targets. **Its upstream repository is archived**; controller-v1.15.1 (2026-03-19) is its last release. A maintained replacement is an open deployment decision.
+
+    *Image set.* These are the images Release 35683603969 built from `b995007` (#179 shows that every build job checked out `b995007`; its CI, 35681449597, is green):
+    - server `sha256:510f04652a90e214775e2186a39b76556f5043e522af6875d255ea0c4564d7d8`;
+    - signer `sha256:1cee1b4da7910d2e9867335527f81a099f89a5498fd9fc57ccbb6c952b7850a7`;
+    - dkg-setup `sha256:69747f436edf7a832f0e5ce13a220cd2e20d96d278ee1e8dac702cbd2aa90f82`.
+
+    Every pod ran these exact digests, pulled through an image pull secret.
+
+    *Test overlay, kind-specific, not committed.*
+    - `ISSUER_URL=https://localhost:18443` and ingress host `localhost`, with a self-signed `broauth-tls`.
+    - The `coordinator-secrets` PVC is RWO, because kind's `local-path` has no RWX; the coordinator and DKG job are therefore pinned to the worker node.
+    - The ingress controller is pinned to the node that carries the host port.
+
+    *Results.*
+    - **DKG:** the job completed ("DKG ceremony complete. Wrote /secrets/issuer-frost.json").
+    - **Login-to-token flow:** QUICKSTART's flow, run from the host **through the ingress over TLS** (`https://localhost:18443`), passed all 5 steps. The ID token verified against the live JWKS ("signature = VALID (alg EdDSA, kid 1)"), and its `iss` was `https://localhost:18443`.
+    - **rustls:** the `broauth-server` binary extracted from the image embeds `rustls-0.23.45` and no other rustls version. The string appears 36 times in the amd64 binary (image revision label `b99500734304`) and 46 times in the arm64 binary. 0.23.45 is outside RUSTSEC-2026-0285 (< 0.23.45).
+
+    *Rate limiting behind the ingress.*
+    - **Probe.** Two client pods in namespace `rl-test`, `client-a` (192.168.210.19) and `client-b` (192.168.210.20), post to `/v1/auth/login/start` through the ingress service: 5 requests from a, then 1 from b, then 1 more from a, all inside one DB-clock window. The login tier allows 5 per IP per 60 s. The coordinator's `rate_limit_counters` rows for that window are the ground truth.
+    - **Default, `TRUSTED_PROXY_IPS` empty:**
+      - a got 400 x5; **b's first request got 429**; a's sixth got 429.
+      - ingress-nginx's access log shows two distinct clients: .19 x6 and .20 x1.
+      - The coordinator wrote one bucket, keyed on the ingress pod's IP: `login:/v1/auth/login/start:192.168.42.65 count=7`.
+      - **So every user behind the ingress shares one per-IP bucket:** the whole deployment gets 5 login attempts per minute, and any single client can lock everyone out. This is the hazard #139 predicted, now measured on the shipped topology.
+    - **`TRUSTED_PROXY_IPS=192.168.0.0/16`** (the pod CIDR, which is what this base's own configmap comment told operators to set):
+      - The running coordinator's environment held the value.
+      - Same result, run twice: b's first request got 429, and the only new bucket was `...:192.168.42.65 count=7`.
+      - `main.rs` parses entries as exact `IpAddr` and silently drops anything else, so a CIDR is ignored without a warning.
+    - **Control, `TRUSTED_PROXY_IPS=192.168.42.65`** (the controller pod's exact IP):
+      - a got 400 x5 then 429; **b got 400**.
+      - The buckets were `...:192.168.210.19 count=6` and `...:192.168.210.20 count=1`, so per-client limiting works when the proxy address is listed exactly.
+      - But a pod IP changes whenever the controller pod is rescheduled, so an exact value is not a deployable configuration.
+
+    *Consequences.*
+    - **Open defect, needs an owner/design decision, not fixed here.** The options include:
+      - CIDR support in `TRUSTED_PROXY_IPS` (a code change in the trust boundary; it must still refuse `X-Forwarded-For` from any peer outside the range);
+      - a stable proxy address (for example, a dedicated ingress-controller address the coordinator's NetworkPolicy already pins);
+      - making startup fail, or warn loudly, on an unparsable entry.
+    - The configmap comment was wrong, and it is corrected in this commit. The K8s README now names the gap.
+    - **Not re-pinned.** The instruction was "re-pin only after all of that passes". DKG, the flow and rustls pass, but the rate-limit behaviour behind the ingress does not, so `deploy/kubernetes/base` still pins the earlier digests (#175 recorded that those digests embed rustls 0.23.43). The re-pin itself is a 12-line digest change and is ready once the rate-limit decision is made.

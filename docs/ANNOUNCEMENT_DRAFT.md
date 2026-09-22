@@ -3,7 +3,10 @@
 
 BroAuth is an OpenID Connect provider that composes three protocols so that
 compromising the server — or any single signing party — does not yield user
-passwords or the ability to mint tokens. This is a release candidate,
+passwords ~~or the ability to mint tokens~~ or the issuer's complete signing key.
+*(Corrected 2026-09-22, DESIGN_DELTA #175: signers sign whatever the
+authenticated coordinator sends, so a compromised coordinator CAN mint
+tokens; what FROST prevents is theft of the whole key.)* This is a release candidate,
 `v1.0.0-RC1` (commit `db4d342`), published as signed multi-architecture
 container images. It is not production-ready; see the gate below.
 
@@ -17,7 +20,9 @@ container images. It is not production-ready; see the gate below.
 - **No single party can mint a token.** The issuer's Ed25519 signing key is
   produced by distributed key generation and never exists in one place; issuing
   an ID token requires a FROST threshold quorum (2-of-3 in the default
-  topology). The coordinator that runs the OIDC flow cannot sign on its own.
+  topology). The coordinator that runs the OIDC flow cannot sign on its own
+  *(but it decides what the quorum signs - signers do not inspect the message -
+  so a compromised coordinator can mint tokens; DESIGN_DELTA #175)*.
 
 - **Tokens are bound to their holder.** Tokens are sender-constrained with DPoP
   (RFC 9449): each is tied to a client-held key, so a token captured in transit

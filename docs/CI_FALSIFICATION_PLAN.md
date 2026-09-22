@@ -30,7 +30,7 @@ been observed failing, with run IDs.
 Never inject a real secret. Item 4 uses a synthetic string that matches the
 pattern but is not a valid key.
 
-## The ~~six~~ ~~seven~~ eight guards
+## The ~~six~~ ~~seven~~ ~~eight~~ nine guards
 
 The brief named five; a sixth CI guard (`check-compose-restart.sh`) was found
 during the 2026-09-21 reconciliation and is included. A seventh
@@ -131,6 +131,19 @@ and an eighth (`check-references.sh`) in the pass after it.
 | **Note** | Needs `fetch-depth: 0`; the job sets it. Run IDs are checked against `docs/evidence/actions-runs.tsv`, not the live API — the runs live in a repository the CI token cannot read. `--live` re-verifies the snapshot and is run by hand. |
 | **Restore** | `git checkout main -- docs/OPERATIONS.md`; close PR; delete branch |
 | **Locally falsified** | 2026-09-21 (DESIGN_DELTA #171): the fabricated hash, the 0-step citation, a run ID absent from the snapshot, an allowlist entry cited nowhere, and a shallow clone each exit 1 with a specific message; restored and green. `--live` re-verified all 25 snapshot rows against the GitHub API. **Never in CI.** |
+
+### 9. One pinned toolchain, digest-pinned bases — `scripts/check-toolchain.sh`
+
+| | |
+|---|---|
+| **Inject** | In `.github/workflows/ci.yml`, change the `test` job's toolchain step back to `uses: dtolnay/rust-toolchain@stable` and delete its `toolchain: "1.98.1"` line. |
+| **Branch** | `ci-falsify-toolchain` → PR to `main` |
+| **Expected failure** | job `one pinned toolchain, digest-pinned base images` · step `toolchain and base-image pins agree` |
+| **Expected message** | `FAIL: .github/workflows/ci.yml:59 (job test): toolchain 'stable', rust-toolchain.toml says '1.98.1'` |
+| **Restore** | `git checkout main -- .github/workflows/ci.yml`; close PR; delete branch |
+| **Locally falsified** | 2026-09-22 (DESIGN_DELTA #175): floating `@stable`, an unpinned `debian:bookworm-slim`, a `rust-toolchain.toml` that disagrees with every builder (12 failures), and `@nightly` outside the fuzz job each exit 1. **Never in CI.** |
+
+**Guard 8, extended 2026-09-22 (DESIGN_DELTA #175):** besides existence, every cited commit and every cited run's head commit must now be reachable from an approved remote ref (`main`, `archive/*`, tags), read with `git ls-remote origin` at check time; it fails closed if the remote cannot be read. Falsified locally: a commit that exists only in the local clone, the same commit behind a fake local remote-tracking ref, and an unreachable origin each exit 1. This closes the gap that made `main` red in run `35660607848`: the falsification branches had been deleted after their runs were cited, leaving their head commits only in one clone. They are preserved as `archive/falsify/*`.
 
 ## Related, not a guard
 

@@ -1066,3 +1066,295 @@ async fn drill_rollback_timed() {
     );
     println!("JWKS byte-identical across both: true");
 }
+
+/// A second OPAQUE login for an already-registered `email`: a separate
+/// session, bound to its own fresh DPoP key.
+async fn login_session(c: &reqwest::Client, email: &str) -> (String, SigningKey) {
+    let b = base();
+    let mut rng = rand::rngs::OsRng;
+    let (lm1, lstate) = client_login_start(&mut rng, PASSWORD).unwrap();
+    let l1: serde_json::Value = c
+        .post(format!("{b}/v1/auth/login/start"))
+        .json(&serde_json::json!({"email": email, "opaque_message1": b64(&lm1)}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let lm2 = URL_SAFE_NO_PAD
+        .decode(l1["opaque_message2"].as_str().unwrap())
+        .unwrap();
+    let (lm3, _sk, _ek) = client_login_finish(&mut rng, lstate, PASSWORD, &lm2).unwrap();
+    let key = random_key();
+    let lf: serde_json::Value = c
+        .post(format!("{b}/v1/auth/login/finish"))
+        .header(
+            "DPoP",
+            build_proof(&key, "POST", "/v1/auth/login/finish", None),
+        )
+        .json(&serde_json::json!({
+            "login_id": l1["login_id"].as_str().unwrap(), "opaque_message3": b64(&lm3)
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    (lf["session_id"].as_str().unwrap().to_string(), key)
+}
+
+async fn me_status(c: &reqwest::Client, session_id: &str, key: &SigningKey) -> u16 {
+    let proof = build_proof(key, "GET", "/v1/me", Some(&access_token_hash(session_id)));
+    me_with_proof(c, session_id, &proof).await
+}
+
+async fn me_with_proof(c: &reqwest::Client, session_id: &str, proof: &str) -> u16 {
+    c.get(format!("{}/v1/me", base()))
+        .header("DPoP", proof)
+        .header("Authorization", format!("DPoP {session_id}"))
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+/// Redeems the seeded refresh token (a real FROST ceremony mints the new
+/// id_token) and returns (status, id_token verifies against the live JWKS).
+async fn refresh_and_verify(c: &reqwest::Client, st: &serde_json::Value) -> (u16, bool) {
+    let tok_seed: [u8; 32] = URL_SAFE_NO_PAD
+        .decode(st["token_key_seed"].as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let tok_key = SigningKey::from_bytes(&tok_seed);
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("grant_type", "refresh_token")
+        .append_pair("refresh_token", st["refresh_token"].as_str().unwrap())
+        .append_pair("client_id", st["client_id"].as_str().unwrap())
+        .finish();
+    let r = c
+        .post(format!("{}/v1/oidc/token", base()))
+        .header(
+            "DPoP",
+            build_proof(&tok_key, "POST", "/v1/oidc/token", None),
+        )
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    let status = r.status().as_u16();
+    if status != 200 {
+        return (status, false);
+    }
+    let id_token = r.json::<serde_json::Value>().await.unwrap()["id_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (matched, valid) = verify_jws(&id_token, &jwks(c).await);
+    (status, matched && valid)
+}
+
+/// One garbage request to an expensive-tier route; returns its status. The
+/// route's per-client budget is 5 per fixed 60 s window, counted before the
+/// handler runs, so a 400 still spends one unit.
+async fn spend_expensive_unit(c: &reqwest::Client) -> u16 {
+    c.post(format!("{}/v1/auth/recovery/redeem", base()))
+        .json(&serde_json::json!({"email": "nobody@example.com"}))
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+fn db_window() -> i64 {
+    psql_scalar("select floor(extract(epoch from now()) / 60)::bigint")
+        .parse()
+        .unwrap()
+}
+
+/// Restart invariants (DESIGN_DELTA #178): what must survive a coordinator
+/// restart - a valid session, a revoked session staying revoked, a used DPoP
+/// proof staying used, refresh, and a partly spent rate-limit budget - and
+/// that issuance survives losing one signer and restarting all three. Acts on
+/// the dedicated Compose project in BROAUTH_DRILL_PROJECT (never `broauth`).
+#[tokio::test]
+#[ignore = "live restart drill: restarts the coordinator and signers of BROAUTH_DRILL_PROJECT (never `broauth`); see the timed-drill comment above"]
+async fn drill_restart_invariants() {
+    let c = client();
+    wait_healthy(&c, Duration::from_secs(60)).await;
+    seed().await;
+    let st: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(state_path()).unwrap()).unwrap();
+    let email = st["email"].as_str().unwrap();
+    let session_a = st["session_id"].as_str().unwrap().to_string();
+    let key_a = SigningKey::from_bytes(
+        &URL_SAFE_NO_PAD
+            .decode(st["login_key_seed"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap(),
+    );
+
+    // A second session, revoked by its own holder.
+    let (session_b, key_b) = login_session(&c, email).await;
+    assert_eq!(
+        me_status(&c, &session_b, &key_b).await,
+        200,
+        "sanity: B live"
+    );
+    let revoke = c
+        .post(format!("{}/v1/token/revoke", base()))
+        .header(
+            "DPoP",
+            build_proof(
+                &key_b,
+                "POST",
+                "/v1/token/revoke",
+                Some(&access_token_hash(&session_b)),
+            ),
+        )
+        .header("Authorization", format!("DPoP {session_b}"))
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16();
+    assert!((200..300).contains(&revoke), "revoke returned {revoke}");
+    assert_eq!(
+        me_status(&c, &session_b, &key_b).await,
+        401,
+        "sanity: B revoked"
+    );
+
+    // Spend 2 of the 5-unit expensive-tier budget inside one fixed window,
+    // with room left for the restart (it takes seconds, not tens of seconds).
+    loop {
+        let into: f64 = psql_scalar("select extract(epoch from now())::float8 - floor(extract(epoch from now())::float8 / 60) * 60")
+            .parse()
+            .unwrap();
+        if 60.0 - into >= 45.0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs_f64(60.0 - into + 0.1)).await;
+    }
+    let window = db_window();
+    for i in 1..=2 {
+        let s = spend_expensive_unit(&c).await;
+        assert_ne!(s, 429, "unit {i} of 5 must not be limited yet");
+    }
+
+    // One DPoP proof, presented once and kept for a replay after the restart.
+    let proof = build_proof(
+        &key_a,
+        "GET",
+        "/v1/me",
+        Some(&access_token_hash(&session_a)),
+    );
+    let proof_minted = Instant::now();
+    assert_eq!(
+        me_with_proof(&c, &session_a, &proof).await,
+        200,
+        "first presentation"
+    );
+
+    // --- restart the coordinator ---
+    run_ok(dc(&["restart", "broauth-server"]), "restart broauth-server");
+    wait_healthy(&c, Duration::from_secs(120)).await;
+
+    let a_after = me_status(&c, &session_a, &key_a).await;
+    let b_after = me_status(&c, &session_b, &key_b).await;
+    let replay_after = me_with_proof(&c, &session_a, &proof).await;
+    let replay_age = proof_minted.elapsed();
+    let (refresh_after, refresh_verifies) = refresh_and_verify(&c, &st).await;
+    let mut allowed_after = 0;
+    let mut limited = false;
+    for _ in 0..10 {
+        match spend_expensive_unit(&c).await {
+            429 => {
+                limited = true;
+                break;
+            }
+            _ => allowed_after += 1,
+        }
+    }
+    let window_after = db_window();
+
+    println!("\n=== RESTART INVARIANTS (coordinator) ===");
+    println!("valid session A on /v1/me:          HTTP {a_after}");
+    println!("revoked session B on /v1/me:        HTTP {b_after}");
+    println!(
+        "replayed proof ({:.1}s old):         HTTP {replay_after}",
+        replay_age.as_secs_f64()
+    );
+    println!(
+        "refresh after restart:              HTTP {refresh_after}, id_token verifies={refresh_verifies}"
+    );
+    println!(
+        "expensive-tier units allowed after restart before 429: {allowed_after} (2 spent before; limit 5; same window={})",
+        window == window_after
+    );
+
+    assert_eq!(
+        a_after, 200,
+        "a valid session must survive a coordinator restart"
+    );
+    assert_eq!(
+        b_after, 401,
+        "a revoked session must stay revoked across a restart"
+    );
+    assert!(
+        replay_age < Duration::from_secs(50),
+        "invalid sample: the replayed proof is {replay_age:?} old, so a rejection could be staleness, not replay"
+    );
+    assert_eq!(
+        replay_after, 401,
+        "a used DPoP proof must still be rejected as a replay after a restart"
+    );
+    assert!(
+        refresh_after == 200 && refresh_verifies,
+        "refresh must work after a restart"
+    );
+    assert_eq!(
+        window, window_after,
+        "invalid sample: crossed a rate-limit window"
+    );
+    assert!(limited, "the budget must still bind after a restart");
+    assert_eq!(
+        allowed_after, 3,
+        "the 2 units spent before the restart must still count"
+    );
+
+    // --- one signer down (2-of-3 remain) ---
+    run_ok(dc(&["stop", "signer1"]), "stop signer1");
+    let (one_down, one_down_ok) = refresh_and_verify(&c, &st).await;
+    run_ok(dc(&["start", "signer1"]), "start signer1");
+    wait_healthy(&c, Duration::from_secs(120)).await;
+
+    // --- all three signers restarted ---
+    run_ok(
+        dc(&["restart", "signer1", "signer2", "signer3"]),
+        "restart signers",
+    );
+    wait_healthy(&c, Duration::from_secs(120)).await;
+    let (all_restarted, all_restarted_ok) = refresh_and_verify(&c, &st).await;
+
+    println!(
+        "issuance with signer1 stopped:      HTTP {one_down}, id_token verifies={one_down_ok}"
+    );
+    println!(
+        "issuance after all signers restart: HTTP {all_restarted}, id_token verifies={all_restarted_ok}"
+    );
+    assert!(
+        one_down == 200 && one_down_ok,
+        "2-of-3 must still issue with one signer down"
+    );
+    assert!(
+        all_restarted == 200 && all_restarted_ok,
+        "issuance must work once restarted signers are healthy"
+    );
+}

@@ -19,7 +19,7 @@
 # image that ships whatever that binary last happened to be. The committed
 # copy still exists for native `cargo run` and is kept honest separately by
 # `./scripts/build-wasm.sh --check` in CI.
-FROM rust:1.98.0-bookworm@sha256:82150a52ec202c1b14d7817e14516c392bb7f5cfebd88f1ed531cb37ebd39922 AS wasm-builder
+FROM rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS wasm-builder
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
@@ -31,7 +31,7 @@ RUN rustup target add wasm32-unknown-unknown \
 ENV BROAUTH_WASM_IN_CONTAINER=1
 RUN ./scripts/build-wasm.sh
 
-FROM rust:1.98.0-bookworm@sha256:82150a52ec202c1b14d7817e14516c392bb7f5cfebd88f1ed531cb37ebd39922 AS builder
+FROM rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS builder
 WORKDIR /build
 
 COPY Cargo.toml Cargo.lock ./
@@ -52,7 +52,7 @@ ENV SQLX_OFFLINE=true
 # resolution picked at image-build time.
 RUN cargo build --release --locked --bin broauth-server -p broauth-server
 
-FROM debian:bookworm-slim AS runtime
+FROM debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251 AS runtime
 
 # ca-certificates: broauth-server's `reqwest::Client` talks to signers over
 # plain HTTP inside the compose network today, but a real multi-host

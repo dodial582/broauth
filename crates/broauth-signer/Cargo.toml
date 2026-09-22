@@ -7,6 +7,11 @@ repository.workspace = true
 
 [dependencies]
 age = { version = "0.12.1", default-features = false }
+# Not used directly. `age` embeds its localization files with rust-embed, which
+# by default bakes each file's filesystem mtime into the binary, so two builds
+# of identical source differed (164 bytes; DESIGN_DELTA #175). This feature,
+# unified onto age's copy, makes those timestamps fixed.
+rust-embed = { version = "8.12.0", default-features = false, features = ["deterministic-timestamps"] }
 axum = "0.8.9"
 base64 = "0.23.1"
 broauth-durable-file = { version = "0.1.0", path = "../broauth-durable-file" }

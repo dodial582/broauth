@@ -4,7 +4,7 @@
 # standby selection, leader election through etcd, promotion and pg_rewind of
 # a returning old primary. Packages come from the PGDG apt repository the
 # official postgres:18 image already trusts, pinned for reproducible builds.
-FROM postgres:18
+FROM postgres:18@sha256:4ef4dbc939d61acea57712655ddb4b4ab27419c913f94cca0cd57cb3ea3c2280
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \

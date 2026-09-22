@@ -8,7 +8,7 @@
 # Build context is the repo root (a Cargo workspace) - see
 # broauth-server.Dockerfile's comment for why the whole `crates/` tree is
 # copied even though only broauth-signer's own dependency graph compiles.
-FROM rust:1.98.0-bookworm@sha256:82150a52ec202c1b14d7817e14516c392bb7f5cfebd88f1ed531cb37ebd39922 AS builder
+FROM rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS builder
 WORKDIR /build
 
 COPY Cargo.toml Cargo.lock ./
@@ -16,7 +16,7 @@ COPY crates ./crates
 
 RUN cargo build --release --locked --bin broauth-signer -p broauth-signer
 
-FROM debian:bookworm-slim AS runtime
+FROM debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251 AS runtime
 
 # netcat-openbsd backs this image's HEALTHCHECK below. There is no
 # `/health` route on broauth-signer either, and every real route it does

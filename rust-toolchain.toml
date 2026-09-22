@@ -1,0 +1,9 @@
+# The single source of truth for the Rust toolchain (DESIGN_DELTA #175).
+# CI's release-critical jobs and every Dockerfile builder image must name this
+# exact version; scripts/check-toolchain.sh fails the build if any disagrees.
+# Only `channel` is set here: components and targets are installed by the CI
+# step or Dockerfile that needs them, so an image build does not download
+# clippy/rustfmt it never uses. Fuzzing alone uses nightly, explicitly
+# (`cargo +nightly`), because cargo-fuzz requires it.
+[toolchain]
+channel = "1.98.1"

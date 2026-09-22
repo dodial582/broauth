@@ -37,6 +37,11 @@ time = "0.3.55"
 tower-http = { version = "0.7.0", features = ["fs", "cors"] }
 reqwest = { version = "0.13.4", default-features = false, features = ["json", "rustls"] }
 age = { version = "0.12.1", default-features = false }
+# Not used directly. `age` embeds its localization files with rust-embed, which
+# by default bakes each file's filesystem mtime into the binary, so two builds
+# of identical source differed (164 bytes; DESIGN_DELTA #175). This feature,
+# unified onto age's copy, makes those timestamps fixed.
+rust-embed = { version = "8.12.0", default-features = false, features = ["deterministic-timestamps"] }
 totp-rs = { version = "6.0.0", default-features = false, features = ["otpauth", "std"] }
 # `prune::spawn_dpop_jti_prune_task`'s run/error logging. Already present in
 # Cargo.lock as a transitive dependency of axum/tokio/sqlx before this - not

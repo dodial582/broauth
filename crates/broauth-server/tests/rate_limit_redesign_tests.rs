@@ -666,7 +666,20 @@ async fn register_finish_is_bounded_by_the_expensive_tier_not_a_looser_one(
     pool: PgPool,
 ) -> sqlx::Result<()> {
     let (state, _secrets) = test_state(pool).await;
+    let pool = state.pool.clone();
     let app = router(state);
+    // Spend the budget inside ONE fixed window (DESIGN_DELTA #176).
+    common::wait_for_room_in_the_current_window(
+        &pool,
+        broauth_server::rate_limit::EXPENSIVE_RATE_WINDOW_SECONDS,
+        20.0,
+    )
+    .await;
+    let window_at_start = common::current_window(
+        &pool,
+        broauth_server::rate_limit::EXPENSIVE_RATE_WINDOW_SECONDS,
+    )
+    .await;
 
     for attempt in 1..=5 {
         let (status, body) = send(
@@ -701,6 +714,16 @@ async fn register_finish_is_bounded_by_the_expensive_tier_not_a_looser_one(
         None,
     )
     .await;
+    assert_eq!(
+        common::current_window(
+            &pool,
+            broauth_server::rate_limit::EXPENSIVE_RATE_WINDOW_SECONDS
+        )
+        .await,
+        window_at_start,
+        "invalid sample: the requests crossed a rate-limit window boundary despite \
+         the margin, so this run says nothing about the budget (DESIGN_DELTA #176)"
+    );
     assert_eq!(
         status,
         StatusCode::TOO_MANY_REQUESTS,
@@ -751,7 +774,20 @@ async fn token_endpoint_per_client_id_budget_is_disjoint_from_a_different_client
     pool: PgPool,
 ) -> sqlx::Result<()> {
     let (state, _secrets) = test_state(pool).await;
+    let pool = state.pool.clone();
     let app = router(state);
+    // Spend the budget inside ONE fixed window (DESIGN_DELTA #176).
+    common::wait_for_room_in_the_current_window(
+        &pool,
+        broauth_server::rate_limit::CLIENT_RATE_WINDOW_SECONDS,
+        20.0,
+    )
+    .await;
+    let window_at_start = common::current_window(
+        &pool,
+        broauth_server::rate_limit::CLIENT_RATE_WINDOW_SECONDS,
+    )
+    .await;
 
     let token_form = |client_id: &'static str| {
         vec![
@@ -804,6 +840,16 @@ async fn token_endpoint_per_client_id_budget_is_disjoint_from_a_different_client
     )
     .await;
     assert_eq!(
+        common::current_window(
+            &pool,
+            broauth_server::rate_limit::CLIENT_RATE_WINDOW_SECONDS
+        )
+        .await,
+        window_at_start,
+        "invalid sample: the requests crossed a rate-limit window boundary despite \
+         the margin, so this run says nothing about the budget (DESIGN_DELTA #176)"
+    );
+    assert_eq!(
         status,
         StatusCode::TOO_MANY_REQUESTS,
         "client-a's own per-client_id budget must now bind, even though \
@@ -830,7 +876,20 @@ async fn authorize_endpoint_per_client_id_budget_is_disjoint_from_a_different_cl
     pool: PgPool,
 ) -> sqlx::Result<()> {
     let (state, _secrets) = test_state(pool).await;
+    let pool = state.pool.clone();
     let app = router(state);
+    // Spend the budget inside ONE fixed window (DESIGN_DELTA #176).
+    common::wait_for_room_in_the_current_window(
+        &pool,
+        broauth_server::rate_limit::CLIENT_RATE_WINDOW_SECONDS,
+        20.0,
+    )
+    .await;
+    let window_at_start = common::current_window(
+        &pool,
+        broauth_server::rate_limit::CLIENT_RATE_WINDOW_SECONDS,
+    )
+    .await;
 
     let authorize_path = |client_id: &str| {
         format!(
@@ -877,6 +936,16 @@ async fn authorize_endpoint_per_client_id_budget_is_disjoint_from_a_different_cl
         client_x_ip(101),
     )
     .await;
+    assert_eq!(
+        common::current_window(
+            &pool,
+            broauth_server::rate_limit::CLIENT_RATE_WINDOW_SECONDS
+        )
+        .await,
+        window_at_start,
+        "invalid sample: the requests crossed a rate-limit window boundary despite \
+         the margin, so this run says nothing about the budget (DESIGN_DELTA #176)"
+    );
     assert_eq!(
         status,
         StatusCode::TOO_MANY_REQUESTS,
@@ -981,7 +1050,17 @@ async fn trusted_proxy_forwarded_clients_get_independent_buckets_through_the_rea
         cors_allowed_origins: Arc::new(Vec::new()),
         rate_limits: TEST_RATE_LIMITS,
     };
+    let pool = state.pool.clone();
     let app = router(state);
+    // Spend the budget inside ONE fixed window (DESIGN_DELTA #176).
+    common::wait_for_room_in_the_current_window(
+        &pool,
+        broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS,
+        20.0,
+    )
+    .await;
+    let window_at_start =
+        common::current_window(&pool, broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS).await;
 
     let send_via_proxy = |app: &Router, forwarded_for: &'static str| {
         let app = app.clone();
@@ -1015,6 +1094,12 @@ async fn trusted_proxy_forwarded_clients_get_independent_buckets_through_the_rea
         );
     }
     let status = send_via_proxy(&app, "203.0.113.101").await;
+    assert_eq!(
+        common::current_window(&pool, broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS).await,
+        window_at_start,
+        "invalid sample: the requests crossed a rate-limit window boundary despite \
+         the margin, so this run says nothing about the budget (DESIGN_DELTA #176)"
+    );
     assert_eq!(
         status,
         StatusCode::TOO_MANY_REQUESTS,

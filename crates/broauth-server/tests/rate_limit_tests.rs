@@ -122,7 +122,17 @@ async fn send_from(
 #[sqlx::test]
 async fn login_start_returns_429_after_exceeding_the_rate_limit(pool: PgPool) -> sqlx::Result<()> {
     let (state, _secrets) = test_state(pool).await;
+    let pool = state.pool.clone();
     let app = router(state);
+    // Spend the budget inside ONE fixed window (DESIGN_DELTA #176).
+    common::wait_for_room_in_the_current_window(
+        &pool,
+        broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS,
+        20.0,
+    )
+    .await;
+    let window_at_start =
+        common::current_window(&pool, broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS).await;
 
     let garbage_body = json!({ "email": "nobody@example.com", "opaque_message1": "AA==" });
 
@@ -142,6 +152,12 @@ async fn login_start_returns_429_after_exceeding_the_rate_limit(pool: PgPool) ->
     }
 
     let (status, body) = send(&app, "POST", "/v1/auth/login/start", Some(garbage_body)).await;
+    assert_eq!(
+        common::current_window(&pool, broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS).await,
+        window_at_start,
+        "invalid sample: the requests crossed a rate-limit window boundary despite \
+         the margin, so this run says nothing about the budget (DESIGN_DELTA #176)"
+    );
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body:?}");
     assert_eq!(body["error_code"], "rate_limited");
     Ok(())
@@ -154,7 +170,17 @@ async fn recovery_redeem_returns_429_after_exceeding_the_rate_limit(
     pool: PgPool,
 ) -> sqlx::Result<()> {
     let (state, _secrets) = test_state(pool).await;
+    let pool = state.pool.clone();
     let app = router(state);
+    // Spend the budget inside ONE fixed window (DESIGN_DELTA #176).
+    common::wait_for_room_in_the_current_window(
+        &pool,
+        broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS,
+        20.0,
+    )
+    .await;
+    let window_at_start =
+        common::current_window(&pool, broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS).await;
 
     let garbage_body = json!({
         "email": "nobody@example.com",
@@ -179,6 +205,12 @@ async fn recovery_redeem_returns_429_after_exceeding_the_rate_limit(
     }
 
     let (status, body) = send(&app, "POST", "/v1/auth/recovery/redeem", Some(garbage_body)).await;
+    assert_eq!(
+        common::current_window(&pool, broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS).await,
+        window_at_start,
+        "invalid sample: the requests crossed a rate-limit window boundary despite \
+         the margin, so this run says nothing about the budget (DESIGN_DELTA #176)"
+    );
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body:?}");
     assert_eq!(body["error_code"], "rate_limited");
     Ok(())
@@ -202,7 +234,17 @@ async fn each_login_group_route_enforces_its_own_independent_budget(
     pool: PgPool,
 ) -> sqlx::Result<()> {
     let (state, _secrets) = test_state(pool).await;
+    let pool = state.pool.clone();
     let app = router(state);
+    // Spend the budget inside ONE fixed window (DESIGN_DELTA #176).
+    common::wait_for_room_in_the_current_window(
+        &pool,
+        broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS,
+        20.0,
+    )
+    .await;
+    let window_at_start =
+        common::current_window(&pool, broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS).await;
 
     for attempt in 1..=LOGIN_RATE_LIMIT {
         let (status, body) = send(
@@ -225,6 +267,12 @@ async fn each_login_group_route_enforces_its_own_independent_budget(
         Some(json!({ "email": "nobody@example.com", "opaque_message1": "AA==" })),
     )
     .await;
+    assert_eq!(
+        common::current_window(&pool, broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS).await,
+        window_at_start,
+        "invalid sample: the requests crossed a rate-limit window boundary despite \
+         the margin, so this run says nothing about the budget (DESIGN_DELTA #176)"
+    );
     assert_eq!(
         status,
         StatusCode::TOO_MANY_REQUESTS,
@@ -292,7 +340,17 @@ async fn a_different_client_ip_is_not_rate_limited_by_another_clients_traffic(
     pool: PgPool,
 ) -> sqlx::Result<()> {
     let (state, _secrets) = test_state(pool).await;
+    let pool = state.pool.clone();
     let app = router(state);
+    // Spend the budget inside ONE fixed window (DESIGN_DELTA #176).
+    common::wait_for_room_in_the_current_window(
+        &pool,
+        broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS,
+        20.0,
+    )
+    .await;
+    let window_at_start =
+        common::current_window(&pool, broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS).await;
 
     let attacker_ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 66));
     let victim_ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 77));
@@ -322,6 +380,12 @@ async fn a_different_client_ip_is_not_rate_limited_by_another_clients_traffic(
         attacker_ip,
     )
     .await;
+    assert_eq!(
+        common::current_window(&pool, broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS).await,
+        window_at_start,
+        "invalid sample: the requests crossed a rate-limit window boundary despite \
+         the margin, so this run says nothing about the budget (DESIGN_DELTA #176)"
+    );
     assert_eq!(
         status,
         StatusCode::TOO_MANY_REQUESTS,
@@ -354,7 +418,17 @@ async fn a_different_client_ip_is_not_rate_limited_by_another_clients_traffic(
 #[sqlx::test]
 async fn a_single_source_is_still_rate_limited_on_its_own_budget(pool: PgPool) -> sqlx::Result<()> {
     let (state, _secrets) = test_state(pool).await;
+    let pool = state.pool.clone();
     let app = router(state);
+    // Spend the budget inside ONE fixed window (DESIGN_DELTA #176).
+    common::wait_for_room_in_the_current_window(
+        &pool,
+        broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS,
+        20.0,
+    )
+    .await;
+    let window_at_start =
+        common::current_window(&pool, broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS).await;
     let ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 88));
 
     for _ in 1..=LOGIN_RATE_LIMIT {
@@ -375,6 +449,12 @@ async fn a_single_source_is_still_rate_limited_on_its_own_budget(pool: PgPool) -
         ip,
     )
     .await;
+    assert_eq!(
+        common::current_window(&pool, broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS).await,
+        window_at_start,
+        "invalid sample: the requests crossed a rate-limit window boundary despite \
+         the margin, so this run says nothing about the budget (DESIGN_DELTA #176)"
+    );
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body:?}");
     Ok(())
 }
@@ -626,7 +706,20 @@ async fn the_machine_tier_budget_does_not_apply_to_default_tier_routes(
     pool: PgPool,
 ) -> sqlx::Result<()> {
     let (state, _secrets) = test_state(pool).await;
+    let pool = state.pool.clone();
     let app = router(state);
+    // Spend the budget inside ONE fixed window (DESIGN_DELTA #176).
+    common::wait_for_room_in_the_current_window(
+        &pool,
+        broauth_server::rate_limit::DEFAULT_RATE_WINDOW_SECONDS,
+        20.0,
+    )
+    .await;
+    let window_at_start = common::current_window(
+        &pool,
+        broauth_server::rate_limit::DEFAULT_RATE_WINDOW_SECONDS,
+    )
+    .await;
 
     // `/v1/oidc/userinfo` stays on the default tier: past 100 requests from
     // one IP it must still shut the caller out.
@@ -638,6 +731,16 @@ async fn the_machine_tier_budget_does_not_apply_to_default_tier_routes(
             break;
         }
     }
+    assert_eq!(
+        common::current_window(
+            &pool,
+            broauth_server::rate_limit::DEFAULT_RATE_WINDOW_SECONDS
+        )
+        .await,
+        window_at_start,
+        "invalid sample: the requests crossed a rate-limit window boundary despite \
+         the margin, so this run says nothing about the budget (DESIGN_DELTA #176)"
+    );
     assert!(
         saw_429,
         "default-tier routes must keep their 100/60s per-IP budget - the machine \

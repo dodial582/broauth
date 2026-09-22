@@ -116,3 +116,42 @@ pub async fn spawn_issuer_with(
 
     (config, http_client, SignerGuard(running))
 }
+
+/// Per-client rate-limit budgets are FIXED windows aligned to the Unix epoch,
+/// computed from the database's `now()` (`RateLimitRepository::increment_and_get`).
+/// A test that spends a whole budget and then expects the next request refused
+/// is only a valid sample if every request lands in ONE window: straddling a
+/// boundary resets the counter mid-sequence and the "refused" request is
+/// admitted. Observed in CI 35677564491 (DESIGN_DELTA #176). This waits, on the
+/// database's clock, until at least `needed_seconds` remain in the current
+/// `window_seconds` window.
+pub async fn wait_for_room_in_the_current_window(
+    pool: &sqlx::PgPool,
+    window_seconds: i64,
+    needed_seconds: f64,
+) {
+    let window = window_seconds as f64;
+    loop {
+        let into: f64 = sqlx::query_scalar(
+            "SELECT extract(epoch FROM now())::float8 \
+             - floor(extract(epoch FROM now())::float8 / $1::float8) * $1::float8",
+        )
+        .bind(window)
+        .fetch_one(pool)
+        .await
+        .expect("database clock");
+        if window - into >= needed_seconds {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs_f64(window - into + 0.05)).await;
+    }
+}
+
+/// Which fixed `window_seconds` window the database's clock is in right now.
+pub async fn current_window(pool: &sqlx::PgPool, window_seconds: i64) -> i64 {
+    sqlx::query_scalar("SELECT floor(extract(epoch FROM now()) / $1::float8)::bigint")
+        .bind(window_seconds as f64)
+        .fetch_one(pool)
+        .await
+        .expect("database clock")
+}

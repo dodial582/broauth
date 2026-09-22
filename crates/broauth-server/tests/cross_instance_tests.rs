@@ -260,7 +260,17 @@ async fn dpop_jti_seen_by_instance_a_is_rejected_by_instance_b(pool: PgPool) -> 
 async fn rate_limit_hit_on_instance_a_is_enforced_by_instance_b(pool: PgPool) -> sqlx::Result<()> {
     let (state, _secrets) = test_state(pool).await;
     let instance_a = router(state.clone());
+    let pool = state.pool.clone();
     let instance_b = router(state.clone());
+    // Spend the budget inside ONE fixed window (DESIGN_DELTA #176).
+    common::wait_for_room_in_the_current_window(
+        &pool,
+        broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS,
+        20.0,
+    )
+    .await;
+    let window_at_start =
+        common::current_window(&pool, broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS).await;
 
     let garbage_body = json!({ "email": "nobody@example.com", "opaque_message1": "AA==" });
 
@@ -292,6 +302,12 @@ async fn rate_limit_hit_on_instance_a_is_enforced_by_instance_b(pool: PgPool) ->
         None,
     )
     .await;
+    assert_eq!(
+        common::current_window(&pool, broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS).await,
+        window_at_start,
+        "invalid sample: the requests crossed a rate-limit window boundary despite \
+         the margin, so this run says nothing about the budget (DESIGN_DELTA #176)"
+    );
     assert_eq!(
         status,
         StatusCode::TOO_MANY_REQUESTS,

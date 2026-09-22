@@ -30,6 +30,11 @@
 # snapshot for any newly cited run IDs. Both need `gh` authenticated with read
 # access to the repository named in each row.
 #
+# Reachability: every cited commit and every cited run's head commit must be
+# reachable from an APPROVED remote ref - main, archive/*, or a tag - read with
+# `git ls-remote origin` at check time (fails closed if the remote cannot be
+# read). Existing in the local clone is not enough.
+#
 # Run shape: fails if no Markdown was scanned, if no commit token or no run ID
 # was found, if the snapshot is empty, or if the clone is shallow (every hash
 # would fail to resolve - fetch full history: actions/checkout fetch-depth: 0).
@@ -63,6 +68,34 @@ def rows(path):
 def resolves(tok):
     return subprocess.run(["git", "cat-file", "-e", tok + "^{commit}"],
                           capture_output=True).returncode == 0
+
+# Approved refs, read from the REMOTE, never from local refs: a commit that
+# exists only in one clone (or only behind a stale remote-tracking ref for a
+# branch the remote has deleted) is not evidence anyone else can check. That
+# gap let this guard pass locally and fail in CI (DESIGN_DELTA #175).
+APPROVED = re.compile(r"^refs/(heads/main|heads/archive/.+|tags/.+)$")
+ls = subprocess.run(["git", "ls-remote", "origin"], capture_output=True, text=True)
+if ls.returncode != 0 or not ls.stdout.strip():
+    sys.exit("FAIL: cannot list the remote's refs (git ls-remote origin) - "
+             "reachability cannot be checked, so nothing is verified.")
+approved_tips = {}
+for line in ls.stdout.splitlines():
+    sha, ref = line.split("\t")
+    ref = ref[:-3] if ref.endswith("^{}") else ref   # peeled annotated tag
+    if APPROVED.match(ref):
+        approved_tips[ref] = sha
+missing_tips = [r for r, sha in approved_tips.items() if not resolves(sha)]
+if missing_tips:
+    sys.exit("FAIL: approved remote refs not present locally (fetch them first): "
+             + ", ".join(missing_tips[:5]))
+reachable = set(subprocess.run(["git", "rev-list", *sorted(set(approved_tips.values()))],
+                               capture_output=True, text=True, check=True).stdout.split())
+
+def approved(tok):
+    """Full SHA of tok if it is reachable from an approved remote ref, else None."""
+    full = subprocess.run(["git", "rev-parse", "-q", "--verify", tok + "^{commit}"],
+                          capture_output=True, text=True).stdout.strip()
+    return full if full in reachable else None
 
 allow = {r[0]: r[1] for r in rows(ALLOW)}
 # Optional 4th column: the only file in which the exemption applies.
@@ -146,6 +179,9 @@ for t, where in sorted(hexes.items()):
     commits_checked += 1
     if not resolves(t):
         fail.append(f"commit {t} does not exist in this repository - cited at {', '.join(where[:3])}")
+    elif not approved(t):
+        fail.append(f"commit {t} exists locally but is not reachable from an approved remote ref "
+                    f"(main, archive/*, tags) - cited at {', '.join(where[:3])}")
 for t in allow:
     if t not in hexes:
         fail.append(f"allowlist entry {t} is no longer cited anywhere - remove it from {ALLOW}")
@@ -158,6 +194,9 @@ for rid, cites in sorted(runids.items()):
         continue
     if not resolves(row[4]):
         fail.append(f"run {rid}'s head commit {row[4][:7]} does not exist in this repository")
+    elif not approved(row[4]):
+        fail.append(f"run {rid}'s head commit {row[4][:7]} is not reachable from an approved remote ref "
+                    f"(main, archive/*, tags)")
     if row[2] == "0":
         for where, line in cites:
             if not ZERO.search(line):  # `line` is the enclosing paragraph

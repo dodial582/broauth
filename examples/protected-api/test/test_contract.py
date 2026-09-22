@@ -18,7 +18,7 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 import verify_dpop as V  # noqa: E402
 
-from test_verify_dpop import STUB_AUDIENCE, StubIssuer  # noqa: E402
+from test_verify_dpop import STUB_AUDIENCE, STUB_INTROSPECTION_SECRET, StubIssuer  # noqa: E402
 
 CORPUS_PATH = (
     pathlib.Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "dpop-contract.json"
@@ -69,6 +69,7 @@ class ContractTest(unittest.TestCase):
                 dpop=c["proof"],
                 issuer=stub.issuer,
                 audience=STUB_AUDIENCE,
+                introspection_secret=STUB_INTROSPECTION_SECRET,
                 max_age_seconds=c["max_age_seconds"],
             )
             try:

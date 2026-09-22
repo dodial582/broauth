@@ -17,41 +17,32 @@
 //! This endpoint closes that. It returns the binding a resource server needs
 //! and nothing more.
 //!
-//! # Authorization on this endpoint, and its limits
+//! # Who may call it (RFC 7662 §2.1, §4)
 //!
-//! RFC 7662 §2.1 requires the endpoint be protected against open token
-//! scanning. Every client BroAuth registers today is public
-//! (`token_endpoint_auth_method: none`), so there is no client secret to
-//! demand. What protects it instead:
+//! Only a registered protected resource, authenticated with
+//! `client_secret_basic` - see `crate::resource_servers` for the model and its
+//! limits. Anything else gets 401 `invalid_client` (RFC 7662 §2.3 via RFC 6749
+//! §5.2) before the token is even looked at.
 //!
-//! * **You must already hold the token to ask about it.** The token is the
-//!   request. Session ids are v4 UUIDs, so they are not enumerable, and an
-//!   unknown token returns exactly `{"active": false}` — the same answer as a
-//!   revoked or expired one, so this endpoint cannot be used to distinguish
-//!   "never existed" from "no longer valid".
-//! * **It is rate limited** on the shared default tier.
+//! *(Corrected 2026-09-22, DESIGN_DELTA #175: this endpoint used to accept any
+//! caller, on the reasoning that clients are public, session ids are
+//! unguessable UUIDs, and the endpoint is rate limited. None of that satisfies
+//! RFC 7662, which requires the authorization server to authenticate the
+//! protected resources that call it. Public OAuth clients never call
+//! introspection; protected resources do, and they can hold a credential.)*
 //!
-//! Stated plainly rather than glossed: a party who steals an access token can
-//! learn the `sub` and `jkt` it is bound to. That party already holds the
-//! token, and cannot use it without the corresponding private key, so this
-//! discloses nothing that improves their position. It is still a real, if
-//! small, disclosure, and a deployment that registers confidential clients
-//! should require client authentication here.
+//! # Audience (RFC 8707) - enforced here, not only at the resource server
 //!
-//! # Audience (RFC 8707)
-//!
-//! An active response always carries `aud`: the resource the token was issued
-//! for, or the issuer itself for a first-party token that named none. A
-//! resource server MUST compare `aud` with its own identifier - that check is
-//! what makes a token minted for one API worthless at another.
-//!
-//! As defence in depth a resource server may also send its identifier as
-//! `resource`. When it does and the token's audience differs, the answer is
-//! exactly `{"active": false}`: to that caller the token is not valid, and it
-//! learns nothing about whose token it is.
+//! A resource server is told a token is active only when the token's audience
+//! is that resource server's own identifier. A token issued for any other
+//! resource server, or a first-party token (whose audience is the issuer),
+//! is `{"active": false}` to it - identical to unknown, expired and revoked -
+//! so it learns nothing about tokens that are not its business. The optional
+//! `resource` form parameter must, if sent, name the caller itself.
 use axum::Form;
 use axum::extract::State;
-use axum::response::{IntoResponse, Json};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Json, Response};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -112,12 +103,31 @@ impl IntrospectResponse {
 
 pub async fn introspect(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Form(req): Form<IntrospectRequest>,
-) -> Result<impl IntoResponse, ServerError> {
+) -> Result<Response, ServerError> {
+    // Authenticate the protected resource before anything else, so an
+    // unauthenticated caller learns nothing - not even whether its token
+    // parses.
+    let authorization = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    let Some(caller) = state.resource_servers.authenticate(authorization) else {
+        return Ok((
+            StatusCode::UNAUTHORIZED,
+            [(
+                header::WWW_AUTHENTICATE,
+                r#"Basic realm="broauth-introspection""#,
+            )],
+            Json(serde_json::json!({"error": "invalid_client"})),
+        )
+            .into_response());
+    };
+
     // A token that is not even a UUID is inactive, not an error: reporting a
     // parse failure differently from an unknown token would leak shape.
     let Ok(token_id) = Uuid::parse_str(req.token.trim()) else {
-        return Ok(Json(IntrospectResponse::inactive()));
+        return Ok(Json(IntrospectResponse::inactive()).into_response());
     };
 
     // `find_active_by_id` already excludes revoked and expired rows, so
@@ -126,16 +136,17 @@ pub async fn introspect(
         .find_active_by_id(token_id)
         .await?
     else {
-        return Ok(Json(IntrospectResponse::inactive()));
+        return Ok(Json(IntrospectResponse::inactive()).into_response());
     };
 
-    let audience = session.audience.unwrap_or_else(|| state.issuer_url.clone());
-    if req
-        .resource
-        .as_deref()
-        .is_some_and(|resource| resource != audience)
-    {
-        return Ok(Json(IntrospectResponse::inactive()));
+    // The caller may only see tokens issued for itself. A first-party token
+    // (no audience) belongs to the issuer, which is never a resource server
+    // here, so it is inactive to every caller.
+    let Some(audience) = session.audience else {
+        return Ok(Json(IntrospectResponse::inactive()).into_response());
+    };
+    if audience != caller || req.resource.as_deref().is_some_and(|r| r != caller) {
+        return Ok(Json(IntrospectResponse::inactive()).into_response());
     }
 
     Ok(Json(IntrospectResponse {
@@ -149,5 +160,6 @@ pub async fn introspect(
         cnf: Some(Confirmation {
             jkt: session.dpop_jkt,
         }),
-    }))
+    })
+    .into_response())
 }

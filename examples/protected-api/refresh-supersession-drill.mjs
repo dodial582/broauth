@@ -158,9 +158,19 @@ const newTokens = await refreshed.json();
 if (!refreshed.ok) throw new Error(`refresh: ${JSON.stringify(newTokens)}`);
 const refreshDone = performance.now();
 
+// RFC 7662 §4: introspection only answers an authenticated resource server,
+// and only about tokens issued for it - here, API.
+const formEncode = (v) => new URLSearchParams({ v }).toString().slice(2);
+const introspectionSecret = process.env.BROAUTH_INTROSPECTION_SECRET;
+if (!introspectionSecret) throw new Error("set BROAUTH_INTROSPECTION_SECRET (registered for API)");
 const introspected = await fetch(`${ISSUER}/v1/oidc/introspect`, {
   method: "POST",
-  headers: { "content-type": "application/x-www-form-urlencoded" },
+  headers: {
+    "content-type": "application/x-www-form-urlencoded",
+    authorization:
+      "Basic " +
+      Buffer.from(`${formEncode(API)}:${formEncode(introspectionSecret)}`).toString("base64"),
+  },
   body: new URLSearchParams({ token: oldToken }),
 }).then((r) => r.json());
 console.log("issuer says old token active:  ", introspected.active);

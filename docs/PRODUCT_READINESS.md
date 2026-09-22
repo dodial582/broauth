@@ -397,8 +397,12 @@ tests cover it: the `cnf.jkt` matches the key the session is bound to, unknown
 and malformed tokens produce byte-identical answers, and a revoked session
 introspects inactive.
 
-**The tradeoff, stated rather than buried.** The endpoint is
-**unauthenticated**. RFC 7662 §2.1 wants introspection protected against token
+*(Superseded 2026-09-22, DESIGN_DELTA #175: the reasoning below was wrong and
+the endpoint now requires resource-server authentication. RFC 7662 §4 requires
+the authorization server to authenticate the protected resources that call
+introspection; public OAuth clients never call it, so their lack of a secret
+was never a reason to leave it open.)* ~~**The tradeoff, stated rather than buried.** The endpoint is
+**unauthenticated**.~~ RFC 7662 §2.1 wants introspection protected against token
 scanning, but every client BroAuth registers is public
 (`token_endpoint_auth_method: none`), so there is no client secret to demand.
 What stands in for it: you must already hold the token to ask about it, session

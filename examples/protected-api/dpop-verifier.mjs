@@ -8,6 +8,7 @@
 //   const verify = createVerifier({
 //     issuer: "https://id.example.com",
 //     audience: "https://api.example.com",   // THIS server's identifier (RFC 8707)
+//     introspectionSecret: process.env.BROAUTH_INTROSPECTION_SECRET, // registered with the issuer
 //   });
 //   const { sub, jkt } = await verify({
 //     method: req.method,
@@ -100,6 +101,11 @@ export function createVerifier({
   // whose introspected `aud` differs is refused: without this, a token minted
   // for any other resource server that trusts the same issuer is accepted here.
   audience,
+  // REQUIRED. This resource server's introspection secret. The issuer only
+  // answers introspection for registered protected resources that
+  // authenticate (RFC 7662 §4), sent as client_secret_basic with `audience`
+  // as the client id (RFC 6749 §2.3.1). Keep it out of source control.
+  introspectionSecret,
   maxAgeSeconds = 60,
   seenJti = new Map(),
   fetchImpl = fetch,
@@ -138,6 +144,19 @@ export function createVerifier({
         "Without it, tokens issued for any other resource server would be accepted.",
     );
   }
+  if (typeof introspectionSecret !== "string" || introspectionSecret.length === 0) {
+    throw new TypeError(
+      "createVerifier requires an introspectionSecret: the issuer refuses " +
+        "introspection from unauthenticated resource servers (RFC 7662 §4).",
+    );
+  }
+  // RFC 6749 §2.3.1: each part form-urlencoded, then base64 of "id:secret".
+  const formEncode = (v) => new URLSearchParams({ v }).toString().slice(2);
+  const introspectionAuth =
+    "Basic " +
+    Buffer.from(`${formEncode(audience ?? "")}:${formEncode(introspectionSecret)}`).toString(
+      "base64",
+    );
 
   // Bounded so a long-running process cannot be grown without limit by an
   // attacker who simply keeps sending fresh proofs.
@@ -553,7 +572,10 @@ export function createVerifier({
         try {
           res = await fetchImpl(`${issuer}/v1/oidc/introspect`, {
             method: "POST",
-            headers: { "content-type": "application/x-www-form-urlencoded" },
+            headers: {
+              "content-type": "application/x-www-form-urlencoded",
+              authorization: introspectionAuth,
+            },
             // `resource` lets the issuer refuse another audience's token itself;
             // `aud` is still checked below, so this never depends on the issuer.
             body: new URLSearchParams({
@@ -571,6 +593,12 @@ export function createVerifier({
           // turning one outage into a login stampede on recovery. 503 is the
           // honest answer: my dependency is unavailable, retry.
           throw new DpopError(`introspection unreachable: ${e.message ?? e}`, 503);
+        }
+        // 401 means the issuer rejected THIS server's credentials: a
+        // misconfiguration here, not an outage (503 would invite retries) and
+        // not the caller's fault (401 would send them to re-authenticate).
+        if (res.status === 401) {
+          throw new DpopError("introspection refused this resource server's credentials", 500);
         }
         if (!res.ok) throw new DpopError(`introspection failed: HTTP ${res.status}`, 503);
         return res.json();

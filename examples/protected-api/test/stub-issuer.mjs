@@ -48,11 +48,24 @@ export async function mintProof(key, { htm = "GET", htu, token, over = {}, heade
 /** The audience every stub token carries unless a test says otherwise. */
 export const STUB_AUDIENCE = "https://rs.example";
 
+/** The introspection secret registered for STUB_AUDIENCE. Like the real issuer
+ * (RFC 7662 §4), the stub refuses introspection without it, so a verifier that
+ * stops sending credentials fails these tests instead of passing them. */
+export const STUB_INTROSPECTION_SECRET = "stub-resource-server-secret";
+
+const expectedIntrospectionAuth =
+  "Basic " +
+  Buffer.from(
+    `${new URLSearchParams({ v: STUB_AUDIENCE }).toString().slice(2)}:` +
+      `${new URLSearchParams({ v: STUB_INTROSPECTION_SECRET }).toString().slice(2)}`,
+  ).toString("base64");
+
 export async function startStubIssuer() {
   const state = {
     // token -> { active, sub, jkt, exp }
     tokens: new Map(),
     introspectCount: 0,
+    introspectUnauthorized: 0,
     feedCount: 0,
     feedFails: false,
     introspectFails: false,
@@ -71,6 +84,12 @@ export async function startStubIssuer() {
     if (url.pathname === "/v1/oidc/introspect") {
       state.introspectCount++;
       if (state.introspectFails) return json(503, { error: "unavailable" });
+      if (req.headers.authorization !== expectedIntrospectionAuth) {
+        state.introspectUnauthorized++;
+        return json(401, { error: "invalid_client" }, {
+          "www-authenticate": 'Basic realm="broauth-introspection"',
+        });
+      }
       const chunks = [];
       for await (const c of req) chunks.push(c);
       const token = new URLSearchParams(Buffer.concat(chunks).toString()).get("token");

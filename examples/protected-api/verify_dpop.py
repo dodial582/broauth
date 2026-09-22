@@ -13,6 +13,7 @@ is `cryptography` (for Ed25519), which most Python services already have.
         dpop=request.headers.get("DPoP"),
         issuer="https://auth.example.com",
         audience="https://api.example.com",  # YOUR identifier, as clients request it
+        introspection_secret=os.environ["BROAUTH_INTROSPECTION_SECRET"],  # registered with the issuer
     )
     claims["sub"]   # the authenticated subject
 
@@ -277,7 +278,13 @@ def _thumbprint(jwk: dict) -> str:
     return _b64u(hashlib.sha256(canonical.encode()).digest())
 
 
-def _introspect(issuer: str, token: str, audience: str, timeout: float) -> dict:
+def _basic_auth(client_id: str, secret: str) -> str:
+    """RFC 6749 §2.3.1: each part form-urlencoded, then base64 of "id:secret"."""
+    enc = lambda v: urllib.parse.quote_plus(v, safe="")  # noqa: E731
+    return "Basic " + base64.b64encode(f"{enc(client_id)}:{enc(secret)}".encode()).decode()
+
+
+def _introspect(issuer: str, token: str, audience: str, secret: str, timeout: float) -> dict:
     # `resource` lets the issuer refuse another audience's token itself; `aud`
     # is still checked by the caller, so this never depends on the issuer.
     body = urllib.parse.urlencode(
@@ -286,21 +293,40 @@ def _introspect(issuer: str, token: str, audience: str, timeout: float) -> dict:
     req = urllib.request.Request(
         f"{issuer}/v1/oidc/introspect",
         data=body,
-        headers={"content-type": "application/x-www-form-urlencoded"},
+        headers={
+            "content-type": "application/x-www-form-urlencoded",
+            # RFC 7662 §4: the issuer only answers authenticated resource servers.
+            "authorization": _basic_auth(audience, secret),
+        },
         method="POST",
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        # 401 = the issuer rejected THIS server's credentials: a
+        # misconfiguration here, not an outage (503 invites retries) and not
+        # the caller's fault (401 would send them to re-authenticate).
+        if e.code == 401:
+            raise DpopError(
+                "introspection refused this resource server's credentials", status=500
+            ) from e
+        raise DpopError(f"introspection failed: {e}", status=503) from e
     except Exception as e:  # noqa: BLE001
         raise DpopError(f"introspection failed: {e}", status=503) from e
 
 
-def verify(*, method, url, authorization, dpop, issuer, audience, max_age_seconds=60):
+def verify(*, method, url, authorization, dpop, issuer, audience,
+           introspection_secret=None, max_age_seconds=60):
     if not isinstance(audience, str) or not audience:
         raise TypeError(
             "verify requires audience: this resource server's own identifier. "
             "Without it, tokens issued for any other resource server would be accepted."
+        )
+    if not isinstance(introspection_secret, str) or not introspection_secret:
+        raise TypeError(
+            "verify requires introspection_secret: the issuer refuses introspection "
+            "from unauthenticated resource servers (RFC 7662 §4)."
         )
     if not authorization or not authorization.lower().startswith("dpop "):
         raise DpopError("missing or malformed Authorization: DPoP header")
@@ -461,7 +487,7 @@ def verify(*, method, url, authorization, dpop, issuer, audience, max_age_second
             if hit and hit["jkt"] == jkt and hit.get("aud") == audience:
                 return {"sub": hit["sub"], "jkt": jkt, "exp": hit.get("exp"), "cached": True}
         try:
-            info = _introspect(issuer, token, audience, timeout=5.0)
+            info = _introspect(issuer, token, audience, introspection_secret, timeout=5.0)
         except DpopError:
             # RFC 5861 stale-if-error: the issuer errored, so a
             # bounded-stale entry satisfies the request rather than failing.
@@ -474,7 +500,7 @@ def verify(*, method, url, authorization, dpop, issuer, audience, max_age_second
                     _INFLIGHT.pop(token, None)
                 waiter.set()
     else:
-        info = _introspect(issuer, token, audience, timeout=5.0)
+        info = _introspect(issuer, token, audience, introspection_secret, timeout=5.0)
     if not info.get("active"):
         raise DpopError("access token is not active")
     if (info.get("cnf") or {}).get("jkt") != jkt:

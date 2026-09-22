@@ -55,6 +55,7 @@ fn test_app_state(
         issuer: Arc::new(issuer),
         issuer_url: "https://broauth.test".to_string(),
         revocation_feed_token: None,
+        resource_servers: Default::default(),
         http_client,
         at_rest_identity: Arc::new(age::x25519::Identity::generate()),
         dpop_validity_seconds: 60,

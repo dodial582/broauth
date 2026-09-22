@@ -59,6 +59,7 @@ async fn test_state(pool: PgPool) -> (AppState, common::SignerGuard) {
             issuer: Arc::new(issuer),
             issuer_url: "https://broauth.test".to_string(),
             revocation_feed_token: None,
+            resource_servers: Default::default(),
             http_client,
             at_rest_identity: Arc::new(age::x25519::Identity::generate()),
             dpop_validity_seconds: 60,
@@ -505,7 +506,12 @@ async fn service_protection_bucket_recovers_within_seconds_not_a_60_second_windo
 /// server can actually use.
 #[sqlx::test]
 async fn introspection_is_not_capped_at_the_default_tiers_budget(pool: PgPool) -> sqlx::Result<()> {
-    let (state, _secrets) = test_state(pool).await;
+    let (mut state, _secrets) = test_state(pool).await;
+    // Since DESIGN_DELTA #175 only an authenticated protected resource may
+    // introspect, so this authenticates as one and requires 200 - asserting
+    // only "not 429" would pass vacuously on a stream of 401s.
+    let (registry, authorization) = one_resource_server();
+    state.resource_servers = std::sync::Arc::new(registry);
     let app = router(state);
 
     // Comfortably past DEFAULT_RATE_LIMIT (100), while staying under this
@@ -517,17 +523,100 @@ async fn introspection_is_not_capped_at_the_default_tiers_budget(pool: PgPool) -
             .method("POST")
             .uri("/v1/oidc/introspect")
             .header("content-type", "application/x-www-form-urlencoded")
+            .header("authorization", &authorization)
             .body(Body::from("token=00000000-0000-4000-8000-000000000000"))
             .unwrap();
+        // Without a client address the rate-limit middleware fails with 500
+        // before the handler runs; before DESIGN_DELTA #175 this test sent no
+        // address and passed on 150 consecutive 500s.
+        let mut request = request;
+        request
+            .extensions_mut()
+            .insert(MockConnectInfo(SocketAddr::new(DEFAULT_TEST_IP, 0)));
         let response = app.clone().oneshot(request).await.unwrap();
-        assert_ne!(
+        assert_eq!(
             response.status(),
-            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::OK,
             "introspection request {i} of {attempts} was rate limited; a resource server \
              calls this once per protected request, so the default tier's 100/60s \
              (1.67 req/s) is not a usable budget for it"
         );
     }
+    Ok(())
+}
+
+/// A registry with one protected resource, and the `Authorization` header it
+/// authenticates with (RFC 6749 §2.3.1).
+fn one_resource_server() -> (
+    broauth_server::resource_servers::ResourceServerRegistry,
+    String,
+) {
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    let (id, secret) = (
+        "https://api.example",
+        "rate-limit-test-secret-0123456789abcdef",
+    );
+    let hex: String = Sha256::digest(secret.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let registry = broauth_server::resource_servers::ResourceServerRegistry::from_json(&format!(
+        r#"[{{"resource":"{id}","secret_sha256":"{hex}"}}]"#
+    ))
+    .unwrap();
+    let enc = |v: &str| url::form_urlencoded::byte_serialize(v.as_bytes()).collect::<String>();
+    let header = format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", enc(id), enc(secret)))
+    );
+    (registry, header)
+}
+
+/// Failed authentication is not free: unauthenticated or wrong-credential
+/// introspection attempts are metered like any other request, so guessing a
+/// resource server's secret (or scanning tokens without one) is throttled.
+#[sqlx::test]
+async fn failed_introspection_authentication_still_consumes_rate_budget(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (mut state, _secrets) = test_state(pool).await;
+    let (registry, _good) = one_resource_server();
+    state.resource_servers = std::sync::Arc::new(registry);
+    let app = router(state);
+
+    let mut saw_401 = false;
+    let mut saw_429 = false;
+    // Past TEST_RATE_LIMITS' shared cheap-service capacity (250).
+    for _ in 0..300 {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/v1/oidc/introspect")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header(
+                "authorization",
+                "Basic aHR0cHM6Ly9hcGkuZXhhbXBsZTp3cm9uZw==",
+            )
+            .body(Body::from("token=00000000-0000-4000-8000-000000000000"))
+            .unwrap();
+        let mut request = request;
+        request
+            .extensions_mut()
+            .insert(MockConnectInfo(SocketAddr::new(DEFAULT_TEST_IP, 0)));
+        match app.clone().oneshot(request).await.unwrap().status() {
+            StatusCode::UNAUTHORIZED => saw_401 = true,
+            StatusCode::TOO_MANY_REQUESTS => {
+                saw_429 = true;
+                break;
+            }
+            other => panic!("a wrong-credential introspection returned {other}"),
+        }
+    }
+    assert!(saw_401, "wrong credentials must be refused with 401 first");
+    assert!(
+        saw_429,
+        "a flood of failed authentications must eventually be rate limited"
+    );
     Ok(())
 }
 

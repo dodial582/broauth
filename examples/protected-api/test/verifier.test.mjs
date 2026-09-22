@@ -14,7 +14,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createVerifier, DpopError } from "../dpop-verifier.mjs";
-import { startStubIssuer, makeKey, mintProof, sleep, b64u, STUB_AUDIENCE } from "./stub-issuer.mjs";
+import { startStubIssuer, makeKey, mintProof, sleep, b64u, STUB_AUDIENCE, STUB_INTROSPECTION_SECRET } from "./stub-issuer.mjs";
 
 const URL_ = "http://rs.example/notes";
 const TOKEN = "11111111-1111-4111-8111-111111111111";
@@ -30,6 +30,7 @@ async function fixture(t, cacheOpts = null, verifierOpts = {}) {
   stub.addToken(TOKEN, key);
   const verify = createVerifier({
     audience: STUB_AUDIENCE,
+    introspectionSecret: STUB_INTROSPECTION_SECRET,
     issuer: stub.issuer,
     ...(cacheOpts ? { cache: { feedToken: "t", ...cacheOpts } } : {}),
     ...verifierOpts,
@@ -60,7 +61,8 @@ test("rejects a proof signed by a key the token is NOT bound to", async (t) => {
   const attacker = await makeKey();
   stub.addToken(TOKEN, bound); // token is bound to `bound`
   const verify = createVerifier({
-    audience: STUB_AUDIENCE, issuer: stub.issuer });
+    audience: STUB_AUDIENCE,
+    introspectionSecret: STUB_INTROSPECTION_SECRET, issuer: stub.issuer });
   await assert.rejects(
     verify({
       method: "GET",
@@ -232,7 +234,8 @@ test("an unreachable issuer raises DpopError 503, not a generic error", async (t
   const key = await makeKey();
   // Port 1 is reserved and never listening.
   const verify = createVerifier({
-    audience: STUB_AUDIENCE, issuer: "http://127.0.0.1:1" });
+    audience: STUB_AUDIENCE,
+    introspectionSecret: STUB_INTROSPECTION_SECRET, issuer: "http://127.0.0.1:1" });
   await assert.rejects(
     verify({
       method: "GET",
@@ -261,6 +264,7 @@ test("a cold verifier seeks to the feed head instead of draining history", async
   stub.addToken(TOKEN, key);
   createVerifier({
     audience: STUB_AUDIENCE,
+    introspectionSecret: STUB_INTROSPECTION_SECRET,
     issuer: stub.issuer,
     cache: { feedToken: "t", pollIntervalMs: 50 },
   });
@@ -282,6 +286,7 @@ test("introspection is capped by the token bucket when the feed is stale", async
   const key = await makeKey();
   const verify = createVerifier({
     audience: STUB_AUDIENCE,
+    introspectionSecret: STUB_INTROSPECTION_SECRET,
     issuer: stub.issuer,
     cache: {
       feedToken: "t",
@@ -371,7 +376,12 @@ test("the example server answers 503 with Retry-After and no auth challenge", as
   const key = await makeKey();
   const port = 4100 + Math.floor(Math.random() * 400);
   const child = spawn(process.execPath, [new URL("../server.mjs", import.meta.url).pathname], {
-    env: { ...process.env, API_PORT: String(port), BROAUTH_ISSUER: "http://127.0.0.1:1" },
+    env: {
+      ...process.env,
+      API_PORT: String(port),
+      BROAUTH_ISSUER: "http://127.0.0.1:1",
+      BROAUTH_INTROSPECTION_SECRET: "any-secret-the-issuer-is-down-anyway",
+    },
     stdio: "ignore",
   });
   try {
@@ -417,7 +427,8 @@ test("rejects a token whose audience is a different resource server", async (t) 
   stub.addToken(TOKEN, key);
   stub.state.tokens.get(TOKEN).aud = "https://another-api.example";
   const verify = createVerifier({
-    audience: STUB_AUDIENCE, issuer: stub.issuer, audience: STUB_AUDIENCE });
+    audience: STUB_AUDIENCE,
+    introspectionSecret: STUB_INTROSPECTION_SECRET, issuer: stub.issuer, audience: STUB_AUDIENCE });
   await assert.rejects(
     verify({
       method: "GET",
@@ -438,3 +449,33 @@ test("a verifier cannot be created without naming its own audience", () => {
   );
 });
 
+
+test("a verifier cannot be created without its introspection secret", () => {
+  assert.throws(
+    () => createVerifier({ issuer: "http://127.0.0.1:1", audience: STUB_AUDIENCE }),
+    /introspectionSecret/,
+    "the issuer refuses unauthenticated introspection (RFC 7662 §4); failing at startup beats failing every request",
+  );
+});
+
+test("an issuer that rejects this server's introspection credentials is a 500, not an outage", async (t) => {
+  const stub = await startStubIssuer();
+  t.after(() => stub.close());
+  const key = await makeKey();
+  stub.addToken(TOKEN, key);
+  const verify = createVerifier({
+    audience: STUB_AUDIENCE,
+    introspectionSecret: "not-the-registered-secret",
+    issuer: stub.issuer,
+  });
+  await assert.rejects(
+    verify({
+      method: "GET",
+      url: URL_,
+      authorization: `DPoP ${TOKEN}`,
+      dpop: await mintProof(key, { htu: URL_, token: TOKEN }),
+    }),
+    (e) => e.status === 500 && /credentials/.test(e.message),
+  );
+  assert.equal(stub.state.introspectUnauthorized, 1, "the stub must have refused the credentials");
+});

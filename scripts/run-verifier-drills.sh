@@ -28,6 +28,10 @@ cd "$REPO_ROOT"
 EX=examples/protected-api
 WORK="$(mktemp -d)"
 FEED_TOKEN="${BROAUTH_REVOCATION_FEED_TOKEN:-drill-feed-secret-$(head -c8 /dev/urandom | base64 | tr -d '/+=')}"
+# Every drill resource server authenticates to introspection (RFC 7662 §4) as
+# http://localhost:<port> with this secret; the issuer's resource-server
+# registry must list each drill port with its SHA-256 (DESIGN_DELTA #175).
+INTROSPECTION_SECRET="${BROAUTH_INTROSPECTION_SECRET:?set BROAUTH_INTROSPECTION_SECRET to the secret registered for the drill resource servers}"
 POOL="$WORK/pool.json"
 results=()
 pids=()
@@ -47,10 +51,12 @@ start_rs() { # start_rs <port> <cached:yes|no> [extra env...]
     local cached="$1"; shift
     if [ "$cached" = "yes" ]; then
         env API_PORT="$port" API_BASE_URL="http://localhost:$port" \
+            BROAUTH_INTROSPECTION_SECRET="$INTROSPECTION_SECRET" \
             BROAUTH_REVOCATION_FEED_TOKEN="$FEED_TOKEN" "$@" \
             node "$EX/server.mjs" >"$WORK/rs-$port.log" 2>&1 &
     else
-        env API_PORT="$port" API_BASE_URL="http://localhost:$port" "$@" \
+        env API_PORT="$port" API_BASE_URL="http://localhost:$port" \
+            BROAUTH_INTROSPECTION_SECRET="$INTROSPECTION_SECRET" "$@" \
             node "$EX/server.mjs" >"$WORK/rs-$port.log" 2>&1 &
     fi
     pids+=("$!")

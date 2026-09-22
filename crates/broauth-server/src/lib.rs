@@ -13,6 +13,7 @@ pub mod prune;
 pub mod rate_limit;
 pub mod repository;
 pub mod request_context;
+pub mod resource_servers;
 pub mod routes;
 pub mod rsa_signing;
 pub mod security;

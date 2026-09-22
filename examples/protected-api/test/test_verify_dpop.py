@@ -65,6 +65,12 @@ class Key:
 # The audience every stub token carries unless a test says otherwise.
 STUB_AUDIENCE = "https://rs.example"
 
+# Registered for STUB_AUDIENCE. Like the real issuer (RFC 7662 §4) the stub
+# refuses introspection without it, so a verifier that stops sending
+# credentials fails these tests instead of passing them.
+STUB_INTROSPECTION_SECRET = "stub-resource-server-secret"
+STUB_INTROSPECTION_AUTH = V._basic_auth(STUB_AUDIENCE, STUB_INTROSPECTION_SECRET)
+
 
 class StubIssuer:
     """Counts every call and can make either endpoint fail on demand."""
@@ -72,6 +78,7 @@ class StubIssuer:
     def __init__(self):
         self.tokens = {}
         self.introspect_count = 0
+        self.introspect_unauthorized = 0
         self.feed_count = 0
         self.feed_fails = False
         outer = self
@@ -90,6 +97,9 @@ class StubIssuer:
 
             def do_POST(self):
                 outer.introspect_count += 1
+                if self.headers.get("authorization") != STUB_INTROSPECTION_AUTH:
+                    outer.introspect_unauthorized += 1
+                    return self._json(401, {"error": "invalid_client"})
                 n = int(self.headers.get("content-length", 0))
                 body = self.rfile.read(n).decode()
                 token = dict(
@@ -151,6 +161,7 @@ class VerifierTest(unittest.TestCase):
             dpop=self.key.proof(token=token, **kw),
             issuer=self.stub.issuer,
             audience=STUB_AUDIENCE,
+            introspection_secret=STUB_INTROSPECTION_SECRET,
         )
 
     def cache_on(self, **cfg):
@@ -173,6 +184,7 @@ class VerifierTest(unittest.TestCase):
             V.verify(
                 method="GET", url=URL, authorization=f"DPoP {TOKEN}",
                 dpop=self.key.proof(), issuer=self.stub.issuer, audience=STUB_AUDIENCE,
+                introspection_secret=STUB_INTROSPECTION_SECRET,
             )
         self.assertEqual(caught.exception.status, 401)
 
@@ -184,6 +196,21 @@ class VerifierTest(unittest.TestCase):
             )
 
     # -- core checks that must never regress --------------------------------
+    def test_verify_requires_an_introspection_secret(self):
+        with self.assertRaisesRegex(TypeError, "introspection_secret"):
+            V.verify(method="GET", url=URL, authorization=f"DPoP {TOKEN}",
+                     dpop=self.key.proof(), issuer=self.stub.issuer,
+                     audience=STUB_AUDIENCE)
+
+    def test_rejected_introspection_credentials_are_a_500_not_an_outage(self):
+        with self.assertRaises(V.DpopError) as ctx:
+            V.verify(method="GET", url=URL, authorization=f"DPoP {TOKEN}",
+                     dpop=self.key.proof(), issuer=self.stub.issuer,
+                     audience=STUB_AUDIENCE, introspection_secret="not-the-secret")
+        self.assertEqual(ctx.exception.status, 500)
+        self.assertIn("credentials", str(ctx.exception))
+        self.assertEqual(self.stub.introspect_unauthorized, 1)
+
     def test_accepts_a_valid_proof(self):
         self.assertEqual(self.call()["sub"], "subject-1")
 
@@ -192,7 +219,8 @@ class VerifierTest(unittest.TestCase):
         with self.assertRaisesRegex(V.DpopError, "bound to a different key"):
             V.verify(method="GET", url=URL, authorization=f"DPoP {TOKEN}",
                      dpop=attacker.proof(), issuer=self.stub.issuer,
-                     audience=STUB_AUDIENCE)
+                     audience=STUB_AUDIENCE,
+                     introspection_secret=STUB_INTROSPECTION_SECRET)
 
     def test_rejects_bad_ath_htm_htu_and_replay(self):
         with self.assertRaisesRegex(V.DpopError, "ath"):
@@ -203,7 +231,8 @@ class VerifierTest(unittest.TestCase):
             self.call(over={"htu": "http://evil.test/notes"})
         proof = self.key.proof()
         kw = dict(method="GET", url=URL, authorization=f"DPoP {TOKEN}",
-                  dpop=proof, issuer=self.stub.issuer, audience=STUB_AUDIENCE)
+                  dpop=proof, issuer=self.stub.issuer, audience=STUB_AUDIENCE,
+                     introspection_secret=STUB_INTROSPECTION_SECRET)
         V.verify(**kw)
         with self.assertRaisesRegex(V.DpopError, "replay"):
             V.verify(**kw)
@@ -280,7 +309,8 @@ class VerifierTest(unittest.TestCase):
         with self.assertRaises(V.DpopError) as cm:
             V.verify(method="GET", url=URL, authorization=f"DPoP {TOKEN}",
                      dpop=self.key.proof(), issuer="http://127.0.0.1:1",
-                     audience=STUB_AUDIENCE)
+                     audience=STUB_AUDIENCE,
+                     introspection_secret=STUB_INTROSPECTION_SECRET)
         self.assertEqual(cm.exception.status, 503,
                          "an issuer outage is 503, never 500 and never 401")
 

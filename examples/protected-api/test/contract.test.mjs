@@ -11,7 +11,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createVerifier } from "../dpop-verifier.mjs";
-import { startStubIssuer, STUB_AUDIENCE } from "./stub-issuer.mjs";
+import { startStubIssuer, STUB_AUDIENCE, STUB_INTROSPECTION_SECRET } from "./stub-issuer.mjs";
 
 const corpus = JSON.parse(
   readFileSync(new URL("../../../tests/fixtures/dpop-contract.json", import.meta.url), "utf8"),
@@ -53,6 +53,7 @@ test("every corpus case matches this implementation", async (t) => {
     const verify = createVerifier({
       issuer: stub.issuer,
       audience: STUB_AUDIENCE,
+    introspectionSecret: STUB_INTROSPECTION_SECRET,
       maxAgeSeconds: c.max_age_seconds,
     });
     const req = {

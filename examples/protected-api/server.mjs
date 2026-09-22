@@ -40,9 +40,14 @@ const MAX_AGE_MS = Number(process.env.BROAUTH_CACHE_MAX_AGE_MS ?? 3600000);
 // BroAuth, and the bounded-stale window it falls back to when that cap binds.
 const MAX_INTROSPECT_PER_S = Number(process.env.BROAUTH_MAX_INTROSPECTIONS_PER_S ?? 20);
 const STALE_IF_ERROR_MS = Number(process.env.BROAUTH_STALE_IF_ERROR_MS ?? 60000);
+// REQUIRED: this API's introspection secret, registered with the issuer in
+// its resource-server registry under AUDIENCE (RFC 7662 §4). createVerifier
+// refuses to start without it.
+const INTROSPECTION_SECRET = process.env.BROAUTH_INTROSPECTION_SECRET;
 const verify = createVerifier({
   issuer: ISSUER,
   audience: AUDIENCE,
+  introspectionSecret: INTROSPECTION_SECRET,
   ...(FEED_TOKEN
     ? {
         cache: {

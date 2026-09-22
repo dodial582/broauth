@@ -55,6 +55,62 @@ fn random_signing_key() -> SigningKey {
     SigningKey::from_bytes(&seed)
 }
 
+/// Protected resources registered for introspection in every test app here
+/// (RFC 7662 §4). Secrets are test-only.
+const RS_A_SECRET: &str = "rs-a-test-secret-0123456789abcdef0123456789abcdef";
+const RS_B_SECRET: &str = "rs-b-test-secret-fedcba9876543210fedcba9876543210";
+
+fn sha256_hex(s: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(s.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn test_resource_servers() -> broauth_server::resource_servers::ResourceServerRegistry {
+    broauth_server::resource_servers::ResourceServerRegistry::from_json(&format!(
+        r#"[{{"resource":"{API_A}","secret_sha256":"{}"}},{{"resource":"{API_B}","secret_sha256":"{}"}}]"#,
+        sha256_hex(RS_A_SECRET),
+        sha256_hex(RS_B_SECRET),
+    ))
+    .unwrap()
+}
+
+/// `Authorization: Basic ...` for a protected resource (RFC 6749 §2.3.1).
+fn basic_auth(id: &str, secret: &str) -> String {
+    let enc = |v: &str| url::form_urlencoded::byte_serialize(v.as_bytes()).collect::<String>();
+    format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", enc(id), enc(secret)))
+    )
+}
+
+/// Introspects `token` authenticated as resource server `rs` (`API_A` or
+/// `API_B`), with optional extra form fields.
+async fn introspect_as(
+    app: &Router,
+    rs: &str,
+    token: &str,
+    extra: &[(&str, &str)],
+) -> (StatusCode, Value) {
+    let secret = if rs == API_A {
+        RS_A_SECRET
+    } else {
+        RS_B_SECRET
+    };
+    let mut form = vec![("token", token)];
+    form.extend_from_slice(extra);
+    let auth = basic_auth(rs, secret);
+    send_form(
+        app,
+        "/v1/oidc/introspect",
+        &form,
+        &[("authorization", &auth)],
+    )
+    .await
+}
+
 async fn test_state(pool: PgPool) -> (AppState, common::SignerGuard) {
     let (issuer, http_client, signers) = common::spawn_test_issuer().await;
     (
@@ -64,6 +120,7 @@ async fn test_state(pool: PgPool) -> (AppState, common::SignerGuard) {
             issuer: Arc::new(issuer),
             issuer_url: "https://broauth.test".to_string(),
             revocation_feed_token: None,
+            resource_servers: Arc::new(test_resource_servers()),
             http_client,
             at_rest_identity: Arc::new(age::x25519::Identity::generate()),
             dpop_validity_seconds: 60,
@@ -1292,11 +1349,20 @@ async fn register_confidential_client_issues_a_secret_usable_at_the_token_endpoi
 #[sqlx::test]
 async fn introspection_reports_the_key_an_access_token_is_bound_to(pool: PgPool) {
     let (state, _guard) = test_state(pool).await;
-    let app = router(state);
-    let email = "introspect-positive@example.com";
-    let password = b"a perfectly good password";
-    register_user(&app, email, password).await;
-    let (session_id, dpop_key) = login_user(&app, email, password).await;
+    let app = router(state.clone());
+    // A token issued for resource server A, introspected by A (RFC 7662 §4:
+    // the caller must be an authenticated protected resource, and may only
+    // see its own tokens - DESIGN_DELTA #175).
+    let (status, body, dpop_key) = tokens_for(
+        &app,
+        &state,
+        "introspect-positive@example.com",
+        Some(API_A),
+        Some(API_A),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "token: {body:?}");
+    let session_id = body["access_token"].as_str().unwrap().to_string();
 
     // The thumbprint of the key that session is bound to, derived the same
     // way a resource server would derive it from a proof it received.
@@ -1308,8 +1374,7 @@ async fn introspection_reports_the_key_an_access_token_is_bound_to(pool: PgPool)
     .unwrap()
     .jkt;
 
-    let (status, body) =
-        send_form(&app, "/v1/oidc/introspect", &[("token", &session_id)], &[]).await;
+    let (status, body) = introspect_as(&app, API_A, &session_id, &[]).await;
 
     assert_eq!(status, StatusCode::OK, "introspection: {body:?}");
     assert_eq!(body["active"], json!(true), "a live session must be active");
@@ -1330,15 +1395,9 @@ async fn introspection_is_indistinguishable_for_unknown_and_malformed_tokens(poo
     let (state, _guard) = test_state(pool).await;
     let app = router(state);
 
-    let (s1, unknown) = send_form(
-        &app,
-        "/v1/oidc/introspect",
-        &[("token", "00000000-0000-4000-8000-000000000000")],
-        &[],
-    )
-    .await;
-    let (s2, malformed) =
-        send_form(&app, "/v1/oidc/introspect", &[("token", "not-a-uuid")], &[]).await;
+    let (s1, unknown) =
+        introspect_as(&app, API_A, "00000000-0000-4000-8000-000000000000", &[]).await;
+    let (s2, malformed) = introspect_as(&app, API_A, "not-a-uuid", &[]).await;
 
     assert_eq!(s1, StatusCode::OK);
     assert_eq!(s2, StatusCode::OK);
@@ -1362,13 +1421,18 @@ async fn introspection_is_indistinguishable_for_unknown_and_malformed_tokens(poo
 async fn introspection_reports_a_revoked_session_as_inactive(pool: PgPool) {
     let (state, _guard) = test_state(pool).await;
     let app = router(state.clone());
-    let email = "introspect-revoked@example.com";
-    let password = b"a perfectly good password";
-    register_user(&app, email, password).await;
-    let (session_id, _key) = login_user(&app, email, password).await;
+    let (status, body, _key) = tokens_for(
+        &app,
+        &state,
+        "introspect-revoked@example.com",
+        Some(API_A),
+        Some(API_A),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "token: {body:?}");
+    let session_id = body["access_token"].as_str().unwrap().to_string();
 
-    let (status, body) =
-        send_form(&app, "/v1/oidc/introspect", &[("token", &session_id)], &[]).await;
+    let (status, body) = introspect_as(&app, API_A, &session_id, &[]).await;
     assert_eq!(
         body["active"],
         json!(true),
@@ -1381,12 +1445,113 @@ async fn introspection_reports_a_revoked_session_as_inactive(pool: PgPool) {
         .await
         .unwrap();
 
-    let (_status, after) =
-        send_form(&app, "/v1/oidc/introspect", &[("token", &session_id)], &[]).await;
+    let (_status, after) = introspect_as(&app, API_A, &session_id, &[]).await;
     assert_eq!(
         after,
         json!({"active": false}),
         "a revoked session must introspect inactive, and reveal nothing else"
+    );
+}
+
+/// RFC 7662 §2.1/§4: introspection MUST authenticate the protected resource
+/// calling it. Every way of failing that - none, wrong scheme, wrong secret,
+/// unknown resource, one resource's secret under another's name - is the same
+/// 401 `invalid_client` with a Basic challenge, and says nothing about the
+/// token, even a live one (DESIGN_DELTA #175).
+#[sqlx::test]
+async fn introspection_refuses_every_unauthenticated_or_misauthenticated_caller(pool: PgPool) {
+    let (state, _guard) = test_state(pool).await;
+    let app = router(state.clone());
+    let (status, body, _key) = tokens_for(
+        &app,
+        &state,
+        "introspect-authn@example.com",
+        Some(API_A),
+        Some(API_A),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "token: {body:?}");
+    let token = body["access_token"].as_str().unwrap().to_string();
+
+    // Sanity: the rightful resource server sees it as active.
+    let (_, ok) = introspect_as(&app, API_A, &token, &[]).await;
+    assert_eq!(ok["active"], json!(true), "{ok:?}");
+
+    let cases: Vec<(&str, Option<String>)> = vec![
+        ("no credentials", None),
+        (
+            "bearer instead of basic",
+            Some(format!("Bearer {RS_A_SECRET}")),
+        ),
+        ("wrong secret", Some(basic_auth(API_A, "not-the-secret"))),
+        (
+            "unknown resource",
+            Some(basic_auth("https://unknown.example", RS_A_SECRET)),
+        ),
+        (
+            "A's secret under B's name",
+            Some(basic_auth(API_B, RS_A_SECRET)),
+        ),
+        ("malformed basic", Some("Basic %%%".to_string())),
+    ];
+    for (name, auth) in cases {
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri("/v1/oidc/introspect")
+            .header("content-type", "application/x-www-form-urlencoded");
+        if let Some(a) = &auth {
+            builder = builder.header("authorization", a);
+        }
+        let response = app
+            .clone()
+            .oneshot(builder.body(Body::from(format!("token={token}"))).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{name}");
+        let challenge = response
+            .headers()
+            .get("www-authenticate")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            challenge.starts_with("Basic"),
+            "{name}: challenge {challenge:?}"
+        );
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            body,
+            json!({"error": "invalid_client"}),
+            "{name}: must say nothing about the token"
+        );
+    }
+}
+
+/// No registry file => no resource server can introspect: the endpoint fails
+/// closed rather than falling back to open access.
+#[sqlx::test]
+async fn introspection_fails_closed_when_no_resource_server_is_registered(pool: PgPool) {
+    let (mut state, _guard) = test_state(pool).await;
+    state.resource_servers = Default::default();
+    let app = router(state);
+    let (status, body) =
+        introspect_as(&app, API_A, "00000000-0000-4000-8000-000000000000", &[]).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body:?}");
+    assert_eq!(body, json!({"error": "invalid_client"}));
+}
+
+#[sqlx::test]
+async fn discovery_advertises_how_protected_resources_authenticate_to_introspection(pool: PgPool) {
+    let (state, _guard) = test_state(pool).await;
+    let app = router(state);
+    let ((status, body), _) =
+        send(&app, "GET", "/.well-known/openid-configuration", None, &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["introspection_endpoint_auth_methods_supported"],
+        json!(["client_secret_basic"]),
+        "{body:?}"
     );
 }
 
@@ -1861,7 +2026,7 @@ async fn a_token_minted_for_one_resource_is_refused_for_another(pool: PgPool) {
     assert_eq!(status, StatusCode::OK, "token: {body:?}");
     let token = body["access_token"].as_str().unwrap().to_string();
 
-    let (_, plain) = send_form(&app, "/v1/oidc/introspect", &[("token", &token)], &[]).await;
+    let (_, plain) = introspect_as(&app, API_A, &token, &[]).await;
     assert_eq!(plain["active"], json!(true), "{plain:?}");
     assert_eq!(
         plain["aud"],
@@ -1869,30 +2034,28 @@ async fn a_token_minted_for_one_resource_is_refused_for_another(pool: PgPool) {
         "introspection must report the token's audience: {plain:?}"
     );
 
-    let (_, as_a) = send_form(
-        &app,
-        "/v1/oidc/introspect",
-        &[("token", &token), ("resource", API_A)],
-        &[],
-    )
-    .await;
+    let (_, as_a) = introspect_as(&app, API_A, &token, &[("resource", API_A)]).await;
     assert_eq!(
         as_a["active"],
         json!(true),
         "resource server A must accept its own token: {as_a:?}"
     );
 
-    let (_, as_b) = send_form(
-        &app,
-        "/v1/oidc/introspect",
-        &[("token", &token), ("resource", API_B)],
-        &[],
-    )
-    .await;
+    // Resource server B, authenticated as itself, must learn nothing about
+    // A's token - enforced by the issuer, not left to B's own `aud` check.
+    let (_, as_b) = introspect_as(&app, API_B, &token, &[]).await;
     assert_eq!(
         as_b,
         json!({"active": false}),
         "a token minted for resource A must be inactive to resource B"
+    );
+
+    // A cannot ask on B's behalf either: `resource` must name the caller.
+    let (_, a_for_b) = introspect_as(&app, API_A, &token, &[("resource", API_B)]).await;
+    assert_eq!(
+        a_for_b,
+        json!({"active": false}),
+        "resource server A naming resource B must get nothing"
     );
 }
 
@@ -1913,15 +2076,21 @@ async fn a_first_party_session_has_the_issuer_as_its_audience(pool: PgPool) {
     )
     .await;
 
-    let (_, body) = send_form(&app, "/v1/oidc/introspect", &[("token", &session_id)], &[]).await;
-    assert_eq!(body["aud"], json!("https://broauth.test"), "{body:?}");
-    let (_, as_api) = send_form(
-        &app,
-        "/v1/oidc/introspect",
-        &[("token", &session_id), ("resource", API_A)],
-        &[],
-    )
-    .await;
+    // Since DESIGN_DELTA #175 a first-party session (audience = the issuer)
+    // is inactive to EVERY authenticated resource server, so its `aud` is no
+    // longer observable through introspection; this now pins that stronger
+    // property. (Its use at first-party endpoints is covered by the login and
+    // /v1/me tests.)
+    for rs in [API_A, API_B] {
+        let (status, body) = introspect_as(&app, rs, &session_id, &[]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body,
+            json!({"active": false}),
+            "a first-party session must be inactive to resource server {rs}"
+        );
+    }
+    let (_, as_api) = introspect_as(&app, API_A, &session_id, &[("resource", API_A)]).await;
     assert_eq!(
         as_api,
         json!({"active": false}),
@@ -2043,7 +2212,7 @@ async fn a_refresh_cannot_change_the_resource_and_keeps_the_original_audience(po
     .await;
     assert_eq!(status, StatusCode::OK, "refresh: {body:?}");
     let refreshed = body["access_token"].as_str().unwrap().to_string();
-    let (_, info) = send_form(&app, "/v1/oidc/introspect", &[("token", &refreshed)], &[]).await;
+    let (_, info) = introspect_as(&app, API_A, &refreshed, &[]).await;
     assert_eq!(
         info["aud"],
         json!(API_A),

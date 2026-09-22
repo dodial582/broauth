@@ -41,11 +41,24 @@ opaque token you ask the issuer, which is what
 
 ```
 POST /v1/oidc/introspect
+Authorization: Basic base64(urlencode(<your API identifier>) ":" urlencode(<your secret>))
 token=<the access token>
 
-{"active":true,"sub":"...","exp":1788...,"token_type":"DPoP",
+{"active":true,"sub":"...","exp":1788...,"token_type":"DPoP","aud":"<your API identifier>",
  "cnf":{"jkt":"wuduTsuA3QpUXIu1Iwk9v6MUWn_2KxQVmueYh6kwGrI"}}
 ```
+
+**Your API must be registered with the issuer, and authenticate.** RFC 7662 §4
+requires it; BroAuth answers 401 `invalid_client` to anyone else, and tells an
+authenticated API only about tokens issued *for it* (`aud` = its identifier;
+any other token, including a first-party one, is `{"active":false}`). The
+operator lists each API's identifier and the SHA-256 of its secret in the
+issuer's resource-server registry (`crates/broauth-server/src/resource_servers.rs`);
+you give both verifiers the secret: `introspectionSecret` (Node) /
+`introspection_secret=` (Python), or `BROAUTH_INTROSPECTION_SECRET` for
+`server.mjs`. A 401 from the issuer means *your* credentials are wrong, and the
+verifiers report it as a 500 (your misconfiguration), not a 503. *(Added
+2026-09-22, DESIGN_DELTA #175; before that the endpoint accepted any caller.)*
 
 Skipping that call leaves you checking only that the caller holds *a* key, not
 *the* key — which a stolen token plus any freshly generated key would satisfy.

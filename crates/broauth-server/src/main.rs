@@ -89,7 +89,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|e| ServerError::Internal(format!("migration failed: {e}")))?;
 
     let at_rest_identity = broauth_server::age_identity::load_identity()?;
-    let issuer = config::load(&PathBuf::from(secrets_dir), &at_rest_identity)?;
+    let issuer = config::load(&PathBuf::from(&secrets_dir), &at_rest_identity)?;
 
     // Sandboxed authorization policy (crates/broauth-policy-host).
     //
@@ -134,6 +134,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing::info!("revocation feed enabled at GET /v1/oidc/revocations");
     }
 
+    // RFC 7662 §4: only registered, authenticated protected resources may
+    // introspect. No file => empty registry => every call refused (fail
+    // closed); a file that does not parse stops startup here.
+    let resource_servers_path = env::var("BROAUTH_RESOURCE_SERVERS_FILE")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| format!("{secrets_dir}/resource-servers.json"));
+    let resource_servers = match broauth_server::resource_servers::ResourceServerRegistry::load(
+        std::path::Path::new(&resource_servers_path),
+    )
+    .map_err(|e| ServerError::Internal(format!("resource-server registry: {e}")))?
+    {
+        Some(r) => {
+            tracing::info!(path = %resource_servers_path, count = r.len(), "introspection enabled for registered resource servers");
+            r
+        }
+        None => {
+            tracing::warn!(path = %resource_servers_path, "no resource-server registry - POST /v1/oidc/introspect refuses every caller");
+            broauth_server::resource_servers::ResourceServerRegistry::default()
+        }
+    };
+
     // Every signer request is bounded - see `credential::SIGNER_REQUEST_TIMEOUT`.
     let http_client = broauth_server::credential::signer_http_client()?;
 
@@ -143,6 +165,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         issuer: Arc::new(issuer),
         issuer_url,
         revocation_feed_token,
+        resource_servers: Arc::new(resource_servers),
         http_client,
         at_rest_identity: Arc::new(at_rest_identity),
         dpop_validity_seconds,

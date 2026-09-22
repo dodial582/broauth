@@ -36,6 +36,10 @@ pub struct AppState {
     /// `routes::oidc::revocations` for why a shared secret is the right
     /// credential here and what it does not give you.
     pub revocation_feed_token: Option<String>,
+    /// Protected resources allowed to call `POST /v1/oidc/introspect`
+    /// (RFC 7662 §4) - see `resource_servers`. Empty by default, and empty
+    /// refuses every introspection call.
+    pub resource_servers: Arc<crate::resource_servers::ResourceServerRegistry>,
     /// Shared HTTP client this coordinator uses to reach real, separate
     /// `broauth-signer` processes for every FROST signing ceremony
     /// (`credential::frost_sign`, `id_token::build_id_token`) -

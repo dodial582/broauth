@@ -1241,3 +1241,21 @@ Item 71 above and the admin-credential residual gap named in item 66 were flagge
     No job checked out anything else, so there is **no release-integrity defect** here. Nothing was re-tagged or deleted.
 
     *Release for `9a0cc9f`.* Its CI, 35700825014, succeeded (push, 07:40:53Z). Its Release, 35704029289 (08:17:46Z), **executed 0 steps**. The gate job carries the annotation "The job was not started because recent account payments have failed or your spending limit needs to be increased", and every downstream job was skipped. It is billing-blocked: no images were built for `9a0cc9f`, and nothing about them is known.
+
+180. **The restart drill is not in CI; the cost of adding it.** `drill_restart_invariants` (#178) is not run by any workflow. The only live-stack job, `docker-deployment-e2e` (`timeout-minutes: 90`), took 36m45s wall time in 35700825014:
+    - compose build and up: 30m47s;
+    - DPoP negative matrix: 4m52s;
+    - OIDC flow: 3s.
+
+    The same job took 34m38s in 35681449597.
+
+    Adding the drill would cost:
+    - its measured 48 s run;
+    - compiling one more test target on a warm cache (estimated 1-2 min, **not measured**);
+    - up to 60 s waiting for a rate-limit window with enough budget left.
+
+    That is roughly +2 to +4 min per run, which fits under the 90-minute timeout. It also needs two changes to the job:
+    - the stack must run under a non-`broauth` project name, because the drill refuses `broauth`;
+    - the drill must run last, because it restarts services.
+
+    **Not added**; this is an owner decision.

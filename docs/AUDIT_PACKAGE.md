@@ -96,6 +96,8 @@ RUSTSEC-2026-0285 (rustls) with no code change: runs `34871723545` (`9f91cb4`),
 `34875356191`, `34876276953`, `34889544080` and `34913925568`. That was a real
 advisory, not an injected regression, and it is why the scheduled scan exists.
 
+*Where these runs live:* every run ID on this page up to `34997496291`, and the 0-step runs after it, is on the old repository `dodialfayed583-source/broauth` (old repository, private, not publicly reachable); runs from `35641574726` on are on `reasonable582-collab/broauth`. `docs/evidence/actions-runs.tsv` records the repository of every cited run. *(Added 2026-09-22.)*
+
 **When CI stopped.** The last run that executed any step was `34997496291`
 (`26884e0`) at **2026-09-15T16:50Z** (73 steps, success). The first that did not
 was `35050267620` (`b1c87e3`) at **2026-09-16T03:02Z**. Every run since — 10 CI

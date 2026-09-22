@@ -24,8 +24,11 @@
 #      ("0 steps", "billing", "blocked", "never executed", ...): a 0-step
 #      run is evidence that nothing ran, never evidence that something did.
 #
-# The snapshot exists because the runs live in a private repository CI cannot
-# read. `--live` re-queries every snapshot row through `gh api` (the run must
+# The snapshot exists because some runs live in a private repository CI cannot
+# read (the old dodialfayed583-source/broauth). Every run prints how many cited
+# runs per repository were checked only against the snapshot. `--live-here`
+# (what CI runs) re-verifies the rows on the current repository with the job's
+# own token. `--live` re-queries every snapshot row through `gh api` (the run must
 # exist and its executed-step count must match); `--refresh` rewrites the
 # snapshot for any newly cited run IDs. Both need `gh` authenticated with read
 # access to the repository named in each row.
@@ -217,6 +220,32 @@ if mode == "--live":
             fail.append(f"--live: run {rid} has {steps} steps, snapshot says {row[2]}")
     print(f"==> --live: re-verified {len(runs)} snapshot rows against the GitHub API")
 
+# --live-here: re-verify the rows on THIS repository - what CI's own token can
+# read - and say exactly how many rows could only be checked against the
+# committed snapshot because they live in a repository this token cannot read
+# (the old, private dodialfayed583-source/broauth).
+if mode == "--live-here":
+    import json, os
+    here = os.environ.get("GITHUB_REPOSITORY") or subprocess.run(
+        ["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"],
+        capture_output=True, text=True).stdout.strip()
+    if not here:
+        sys.exit("FAIL: --live-here cannot determine this repository")
+    live = 0
+    for rid, row in sorted(runs.items()):
+        if row[1] != here:
+            continue
+        p = subprocess.run(["gh", "api", f"repos/{here}/actions/runs/{rid}/jobs?per_page=100&filter=all"],
+                           capture_output=True, text=True)
+        if p.returncode:
+            fail.append(f"--live-here: run {rid} is recorded as on {here} but is not readable there")
+            continue
+        steps = sum(len(j["steps"]) for j in json.loads(p.stdout)["jobs"])
+        if str(steps) != row[2]:
+            fail.append(f"--live-here: run {rid} has {steps} steps, snapshot says {row[2]}")
+        live += 1
+    print(f"==> --live-here: {live} snapshot rows on {here} re-verified against the GitHub API")
+
 if commits_checked == 0 or not runids:
     fail.append(f"vacuous scan: {commits_checked} commit citations, {len(runids)} run IDs found")
 
@@ -225,6 +254,19 @@ for f in fail:
 if fail:
     sys.exit(1)
 zero = sum(1 for r in runids if runs[r][2] == "0")
+# Say, every time, which cited runs were checked only against the snapshot.
+import collections
+by_repo = collections.Counter(runs[r][1] for r in runids)
+verified_live_repo = None
+if mode == "--live-here":
+    import os
+    verified_live_repo = os.environ.get("GITHUB_REPOSITORY") or subprocess.run(
+        ["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"],
+        capture_output=True, text=True).stdout.strip()
+for repo, n in sorted(by_repo.items()):
+    how = ("re-verified live" if mode == "--live" or repo == verified_live_repo
+           else "checked against the committed snapshot only (not live)")
+    print(f"==> cited run IDs on {repo}: {n} - {how}")
 print(f"==> OK: {commits_checked} commit citations resolve; {len(allow)} allowlisted non-commits; "
       f"{len(runids)} run IDs in the snapshot ({zero} with 0 steps, each cited as such) "
       f"across {len(files)} Markdown files")

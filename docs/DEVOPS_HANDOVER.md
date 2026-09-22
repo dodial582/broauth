@@ -33,7 +33,7 @@ ingress.
 | **kube-dns / CoreDNS** reachable on 53 | `allow-dns-egress` targets `k8s-app: kube-dns`; DKG waits on signer DNS names | If your DNS pods use a different label, all egress (incl. DNS) is denied → nothing resolves. |
 | **Pod Security Admission `restricted`-compatible nodes** | Namespace is labelled `enforce: restricted`; all pods run non-root uid 10001, RO rootfs, drop ALL caps, seccomp RuntimeDefault | Admission rejects the pods if a policy/webhook conflicts. |
 | **Secrets created out-of-band** (not in git) | `secrets.example.yaml` is placeholders; each signer needs a distinct bearer token + age identity, plus coordinator age identity, DB URL/password, and `signers.json` | `secretKeyRef` unresolved → pods stuck `CreateContainerConfigError`. |
-| **Registry pull access to GHCR** for the pinned digests | Images are private on `ghcr.io/dodialfayed583-source` | `ImagePullBackOff`. Provide an `imagePullSecret` or make the packages readable. |
+| **Registry pull access to GHCR** for the pinned digests | Images are private on `ghcr.io/dodialfayed583-source` *(old repository, private, not publicly reachable. Since 2026-09-22 the Kubernetes base names `ghcr.io/reasonable582-collab` while keeping these digests, which do not exist there - see `deploy/kubernetes/base/kustomization.yaml` and DESIGN_DELTA #175)* | `ImagePullBackOff`. Provide an `imagePullSecret` or make the packages readable. |
 
 ## Recommended (not enforced by the manifests)
 

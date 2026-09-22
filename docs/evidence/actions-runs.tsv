@@ -1,3 +1,4 @@
+# Rows whose repo is dodialfayed583-source/broauth: old repository, private, not publicly reachable. They were verified live with that account's token (`scripts/check-references.sh --live`); CI checks them only against this snapshot.
 # run_id	repo	executed_steps	workflow	head_sha	created_at	conclusion
 34782800068	dodialfayed583-source/broauth	54	CI	2d08f78893e88ced63e26539e2767e5e5ca4dc18	2026-09-13T21:06:20Z	cancelled
 34784447906	dodialfayed583-source/broauth	70	CI	8765f8c6df9ac2ac38e97b327dcff0a2a908f947	2026-09-13T21:38:49Z	failure

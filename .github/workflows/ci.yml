@@ -383,12 +383,20 @@ jobs:
   references:
     name: cited commits and runs exist
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: every cited commit resolves; every cited run is recorded, 0-step runs cited as such
-        run: ./scripts/check-references.sh
+        # --live-here re-verifies runs on this repository with the job token and
+        # prints how many cited runs (on the old private repository) could only
+        # be checked against docs/evidence/actions-runs.tsv.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/check-references.sh --live-here
 
   # One Rust toolchain (rust-toolchain.toml) for every release-critical CI job
   # and Dockerfile builder, and every Dockerfile FROM pinned by digest - at RC1

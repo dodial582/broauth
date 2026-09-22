@@ -1,0 +1,4 @@
+# Local-dev resource-server registry written by scripts/add-resource-server.mjs.
+# It holds only SHA-256 hashes, but it is per-developer state: never commit it.
+*
+!.gitignore

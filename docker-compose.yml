@@ -183,6 +183,10 @@ services:
       # per the same table).
       ISSUER_URL: http://localhost:8080
       BROAUTH_AGE_IDENTITY: "AGE-SECRET-KEY-1NFD6GGL2ZREE3VE8AZUDT7PHS2726QL3S3R7ZMTNW6SPD3U0GG4QUMS0LE"
+      # Protected resources allowed to introspect (RFC 7662 §4). Empty until
+      # `node scripts/add-resource-server.mjs <api>` writes an entry; with no
+      # file every introspection call is refused (DESIGN_DELTA #175).
+      BROAUTH_RESOURCE_SERVERS_FILE: /run/broauth/resource-servers/resource-servers.json
       RUST_LOG: info
     ports:
       - "8080:8080"
@@ -210,6 +214,7 @@ services:
         hard: 65536
     volumes:
       - coordinator-secrets:/secrets
+      - ./dev-resource-servers:/run/broauth/resource-servers:ro
     depends_on:
       postgres:
         condition: service_healthy

@@ -51,6 +51,16 @@ that sends one. Quickstart step 4 makes you do it, and
 [examples/protected-api/](examples/protected-api/) ships a working verifier in
 Node and Python to copy. Meet that cost at minute five, not at hour two.
 
+**Your API must be registered to introspect.** A resource server learns which
+key a token is bound to from `POST /v1/oidc/introspect`, which answers only
+registered, authenticated protected resources (RFC 7662 §4), and only about
+tokens issued for that resource. One command registers an API and prints its
+secret: `node scripts/add-resource-server.mjs https://api.example.com`. Then
+restart the coordinator and give the API the secret
+(`BROAUTH_INTROSPECTION_SECRET`). The registry stores only SHA-256 hashes;
+production uses the file `BROAUTH_RESOURCE_SERVERS_FILE` names
+([docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)).
+
 The Compose stack ships local-dev-only secrets. Read
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) and rotate them before real users reach it.
 

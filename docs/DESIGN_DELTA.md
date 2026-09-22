@@ -1223,3 +1223,21 @@ Item 71 above and the admin-credential residual gap named in item 66 were flagge
     *Falsified* on an untracked copy: deleting the 21 rows of `dpop_jti_replay` between the first presentation and the restart made the replayed proof return **200**, and the drill failed at "a used DPoP proof must still be rejected as a replay after a restart" - so the 401 comes from the durable replay store, not from proof staleness (the drill also refuses a replay older than 50 s as an invalid sample).
 
     *Already covered elsewhere, before this drill:* a valid session and refresh surviving a coordinator recreate - live, `drill_rollback_timed` (#172), which runs `verify()` after recreating the coordinator on another image; replay and rate-limit state shared between two coordinator instances - in-process, `cross_instance_tests` (`dpop_jti_seen_by_instance_a_is_rejected_by_instance_b`, `rate_limit_hit_on_instance_a_is_enforced_by_instance_b`); issuance with one of three signers unreachable - in-process, `failure_tests::signing_ceremony_completes_with_one_of_three_signers_unreachable`. **New here:** a revoked session staying revoked across a real restart, replay rejection across a real restart (and its falsification), rate-limit persistence across a real restart, one signer actually stopped, and issuance after all three signers restart.
+
+179. **Release source binding checked: each Release built the commit its tag names.** Report only; no workflow change.
+
+    *The question.* `release.yml` runs on `workflow_run`. For that event GitHub sets `GITHUB_SHA` to the "Last commit on default branch" and `GITHUB_REF` to the "Default branch" (GitHub Docs, *Events that trigger workflows*, `workflow_run`), not to the commit whose CI triggered the Release. `gh run list` accordingly shows the default-branch head, not the built commit: it shows the three Releases below all as `b995007`. A build that checked out `GITHUB_SHA` would publish the wrong source under a `sha-<commit>` tag.
+
+    *What the workflow does.* The `gate` job sets `RUN_SHA: ${{ github.event.workflow_run.head_sha }}` and, on `workflow_run`, outputs `sha="$RUN_SHA"`. The `images` (build) and `smoke` (deploy) jobs run `actions/checkout` with `ref: ${{ needs.gate.outputs.sha }}`. The publish and promote jobs do not check out source; they operate on the per-platform digests the build jobs pushed.
+
+    *What the Releases actually did* (job logs, `RUN_SHA:` from the gate and `HEAD is now at` from each checkout, re-read 2026-09-22):
+
+    | Release | gate `RUN_SHA` | triggering CI (push) | build jobs checked out | deploy jobs checked out |
+    |---|---|---|---|---|
+    | 35682456382 | `9f88fca` | 35680283987, success | `9f88fca` x 12 | `9f88fca` x 2 |
+    | 35683292904 | `415b0a3` | 35681048084, success | `415b0a3` x 12 | `415b0a3` x 2 |
+    | 35683603969 | `b995007` | 35681449597, success | `b995007` x 12 | `b995007` x 2 |
+
+    No job checked out anything else, so there is **no release-integrity defect** here. Nothing was re-tagged or deleted.
+
+    *Release for `9a0cc9f`.* Its CI, 35700825014, succeeded (push, 07:40:53Z). Its Release, 35704029289 (08:17:46Z), **executed 0 steps**. The gate job carries the annotation "The job was not started because recent account payments have failed or your spending limit needs to be increased", and every downstream job was skipped. It is billing-blocked: no images were built for `9a0cc9f`, and nothing about them is known.

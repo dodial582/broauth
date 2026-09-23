@@ -17,3 +17,4 @@ e31592bfab53f87b9c80ab4bef544618	not-a-commit	OPERABILITY_DRILLS: hash prefix of
 09999a938996	not-a-commit	OPERABILITY_DRILLS Drill 3: Docker image ID of the prior image.
 a42c2cff8892	not-a-commit	OPERABILITY_DRILLS Drill 3: Docker image ID of the current image.
 8badf00d1	cited-as-nonexistent	CI_FALSIFICATION_PLAN guard 8: the fabricated hash injected to falsify this guard; must never resolve.	docs/CI_FALSIFICATION_PLAN.md
+4c662d45	not-a-commit	DESIGN_DELTA #183: the git TREE hash shared by f3e7616 and the restore commit that follows the accidental merges - a tree object, not a commit.	docs/DESIGN_DELTA.md

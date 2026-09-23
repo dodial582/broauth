@@ -225,6 +225,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.98.1" # = rust-toolchain.toml (scripts/check-toolchain.sh)
+      # No secret ships in this repository any more (DESIGN_DELTA #185): the
+      # compose files read ${VAR:?...}, so this job generates its own throwaway
+      # set first. They live only in this runner's .env, for this one job.
+      - name: generate this run's dev secrets
+        run: ./scripts/init-secrets.sh
       - name: docker compose up --wait --build
         run: docker compose up --wait --wait-timeout 600 --build
       - name: DPoP negative matrix against the live container
@@ -368,11 +373,11 @@ jobs:
         # downloads a version-matched chromedriver itself, same as verified locally.
         run: wasm-pack test --headless --chrome
 
-  # Committed secrets. Six LOCAL-DEV-ONLY age identities live in the local-dev
-  # compose files by design - labeled as such, gating only throwaway stacks, and
-  # verified absent from the published RC1 images (docs/DESIGN_DELTA.md #168).
-  # This guards against a SEVENTH - or a bearer token, or a real database
-  # credential - landing anywhere outside that explicit allowlist. Its own fast
+  # Committed secrets. Since docs/DESIGN_DELTA.md #185 the key-material
+  # allowlist is EMPTY: no age identity and no bearer token may appear in any
+  # tracked file, because every one is generated per installation into a
+  # gitignored .env. This guards against one coming back - and against a
+  # database credential landing outside CI's own throwaway service container. Its own fast
   # job, no toolchain. Same run-shape discipline as check-policy-sandbox.sh and
   # check-verifier-tests.sh: every pattern carries a positive control, so a
   # regex that silently stops matching turns this red instead of passing

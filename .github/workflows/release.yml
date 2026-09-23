@@ -331,7 +331,12 @@ jobs:
             echo "verified $image"
           done
       - name: deploy from the registry, never building
-        run: docker compose -f docker-compose.yml -f docker-compose.release.yml up -d --wait --no-build
+        run: |
+          # The compose files carry no secrets (DESIGN_DELTA #185); this smoke
+          # run generates its own throwaway set into a .env this runner
+          # discards with the job.
+          ./scripts/init-secrets.sh
+          docker compose -f docker-compose.yml -f docker-compose.release.yml up -d --wait --no-build
       - uses: actions/setup-node@v4
         with:
           node-version: "24"

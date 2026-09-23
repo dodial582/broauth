@@ -18,7 +18,7 @@ services:
       context: .
       dockerfile: docker/broauth-server.Dockerfile
     environment:
-      DATABASE_URL: postgres://broauth:broauth_dev_password@postgres:5432/broauth
+      DATABASE_URL: postgres://broauth:${BROAUTH_DB_PASSWORD:?set by scripts/init-secrets.sh - run it once, it writes a gitignored .env (DESIGN_DELTA 185)}@postgres:5432/broauth
       SECRETS_DIR: /secrets
       BIND_ADDR: 0.0.0.0:8080
       ISSUER_URL: http://localhost:8080

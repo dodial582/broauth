@@ -86,10 +86,15 @@ the published container images, and the Kubernetes manifests.
 ## Known and already documented — please do not report these
 
 - **No third-party audit** has been done; that is the standing gate, not a bug.
-- **Six LOCAL-DEV-ONLY age identities and dev credentials are committed** in
-  `docker-compose.yml` and `docker-compose.quorum-3of5.yml`. They are labeled as
-  such, gate only throwaway local stacks, and were verified absent from the
-  published images (`docs/DESIGN_DELTA.md` #168). Never reuse them anywhere.
+- **Six age identities and five signer bearer tokens used to be committed** in
+  `docker-compose.yml` and `docker-compose.quorum-3of5.yml`. Since
+  `docs/DESIGN_DELTA.md` #185 they are generated per installation by
+  `scripts/init-secrets.sh` into a gitignored `.env`, and no tracked file may
+  contain key material at all. The old values remain in git history, where they
+  are dead fixtures: they were only ever used by throwaway local stacks, were
+  verified absent from the published images (#168), and no deployment may use
+  them. History is deliberately not rewritten - see #185 for why, and for
+  GitHub's own guidance on removing sensitive data.
 - The gaps listed under "Never externally reviewed" in
   [`docs/AUDIT_PACKAGE.md`](docs/AUDIT_PACKAGE.md), including unmeasured
   saturation, unproven disaster recovery, and the release `promote` path that

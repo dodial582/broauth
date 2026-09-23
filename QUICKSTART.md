@@ -5,16 +5,23 @@ Five commands. The only prerequisites are **Docker Compose** and **Node 18+**.
 Measured end to end on a clean clone: **~5 minutes**, almost all of it the
 one-time Rust build. See [Measured timings](#measured-timings) for the split.
 
-> Local-development secrets are baked into `docker-compose.yml` so this works
-> with no setup. They are **not** safe for anything real — read
-> `docs/DEPLOYMENT.md` before exposing this to actual users.
+> This stack generates its **own** development secrets on first run — nothing
+> secret is committed (`docs/DESIGN_DELTA.md` #185). They are still
+> development secrets: read `docs/DEPLOYMENT.md` before exposing this to
+> actual users.
 
 ## 1. Start the stack
 
 ```bash
 git clone https://github.com/dodial582/broauth.git && cd broauth
+./scripts/init-secrets.sh
 docker compose up --wait --build
 ```
+
+`init-secrets.sh` writes `.env` (mode 600, gitignored) with this
+installation's own age identities, signer bearer tokens and database password.
+It prints nothing secret, and it is safe to run once. Without it the stack
+refuses to start and tells you to run it.
 
 That builds and starts Postgres, three independent FROST signer processes, and
 the coordinator, then runs a real distributed key-generation ceremony between

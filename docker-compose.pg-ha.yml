@@ -37,8 +37,9 @@
 # touches the default stack's data - and that data is not migrated into the
 # new cluster.
 #
-# Every password below is a LOCAL-DEV-ONLY value, exactly like those in
-# docker-compose.yml; BROAUTH_DB_PASSWORD must match its DATABASE_URL.
+# Every password below comes from this installation's own .env
+# (scripts/init-secrets.sh), exactly like docker-compose.yml's; nothing is
+# hardcoded. BROAUTH_DB_PASSWORD must match the one in its DATABASE_URL.
 
 x-patroni-node: &patroni-node
   build:
@@ -70,10 +71,10 @@ x-patroni-node: &patroni-node
 x-patroni-env: &patroni-env
   PATRONI_ETCD3_HOSTS: etcd1:2379,etcd2:2379,etcd3:2379
   PATRONI_SUPERUSER_USERNAME: postgres
-  PATRONI_SUPERUSER_PASSWORD: pgha_dev_superuser_password
+  PATRONI_SUPERUSER_PASSWORD: ${BROAUTH_PGHA_SUPERUSER_PASSWORD:?set by scripts/init-secrets.sh - run it once, it writes a gitignored .env (DESIGN_DELTA 185)}
   PATRONI_REPLICATION_USERNAME: replicator
-  PATRONI_REPLICATION_PASSWORD: pgha_dev_replication_password
-  BROAUTH_DB_PASSWORD: broauth_dev_password
+  PATRONI_REPLICATION_PASSWORD: ${BROAUTH_PGHA_REPLICATION_PASSWORD:?set by scripts/init-secrets.sh - run it once, it writes a gitignored .env (DESIGN_DELTA 185)}
+  BROAUTH_DB_PASSWORD: ${BROAUTH_DB_PASSWORD:?set by scripts/init-secrets.sh - run it once, it writes a gitignored .env (DESIGN_DELTA 185)}
 
 x-etcd: &etcd
   image: quay.io/coreos/etcd:v3.5.17

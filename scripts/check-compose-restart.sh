@@ -17,7 +17,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 check() { # check <compose files...>
-    docker compose "$@" config --format json | python3 -c '
+    # --no-interpolate: since DESIGN_DELTA #185 the compose files read their
+    # secrets from the environment, so plain `config` fails without a .env.
+    # This check reads restart policies, never values, so leaving ${...}
+    # unexpanded is exactly right - and it keeps the guard runnable in CI,
+    # which has no .env and must not need one.
+    docker compose "$@" config --no-interpolate --format json | python3 -c '
 import json, sys
 cfg = json.load(sys.stdin)
 bad = []

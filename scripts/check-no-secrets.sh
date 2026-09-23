@@ -4,12 +4,14 @@
 #
 # Why this exists, specifically
 # ----------------------------
-# Six real age private identities live in this repo's local-dev compose files
-# (see the allowlist below). They are labeled LOCAL-DEV-ONLY, they gate only
-# throwaway dev stacks, and they were verified absent from the published RC1
-# images (docs/DESIGN_DELTA.md #168). That is a deliberate, bounded exposure.
-# What must never happen is a *seventh* key - or a bearer token, or a real
-# database credential - landing anywhere else without anyone noticing.
+# This repository used to ship six real age identities and five signer bearer
+# tokens in its local-dev compose files, on the argument that they were
+# labeled LOCAL-DEV-ONLY and gated only throwaway stacks. Since DESIGN_DELTA
+# #185 they are generated per installation by scripts/init-secrets.sh into a
+# gitignored .env, and the KEY-MATERIAL ALLOWLIST BELOW IS EMPTY: no age
+# identity and no bearer token may appear in ANY tracked file, with no
+# exceptions to argue about. The old values remain in git history, where they
+# are dead fixtures protecting nothing.
 #
 # A plain `grep -q && exit 1` catches a secret that is added. It does NOT catch
 # the regex silently ceasing to match anything (a pattern typo, a renamed
@@ -25,7 +27,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$REPO_ROOT"
 
 # Raise this when patterns are added, never lower it to make a red build green.
-EXPECTED_CHECKS=3
+EXPECTED_CHECKS=4
 
 # Lines that are obviously not credentials, in any file.
 PLACEHOLDER='REPLACE_ME|CHANGEME|<password>|\$\{|\$\(|EXAMPLE|example\.com'
@@ -33,32 +35,51 @@ PLACEHOLDER='REPLACE_ME|CHANGEME|<password>|\$\{|\$\(|EXAMPLE|example\.com'
 fail=0
 checks=0
 
-# scan <name> <regex> <positive-control-file> <allowlisted paths...>
-scan() {
+# A pattern with an EMPTY allowlist has no fixture left in the tree to prove it
+# still matches anything - and "found nothing" would then be indistinguishable
+# from "stopped looking". So the control is synthesised here, outside the
+# repository, and the pattern must match it. A typo in the regex fails this
+# before it can report a clean tree.
+CONTROL_DIR="$(mktemp -d)"
+trap 'rm -rf "$CONTROL_DIR"' EXIT
+printf 'BROAUTH_AGE_IDENTITY: "AGE-SECRET-KEY-1%s"\n' "QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ" >"$CONTROL_DIR/age.txt"
+printf 'SIGNER_BEARER_TOKEN: "%s"\n' "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" >"$CONTROL_DIR/bearer.txt"
+# The '@' and the password are spliced in at runtime (\x40, %s) so these lines
+# do not themselves match the patterns below - this script is a tracked file and
+# is scanned like any other.
+printf 'DATABASE_URL: postgres://broauth:%s\x40postgres:5432/broauth\n' "some_real_password" >"$CONTROL_DIR/db.txt"
+printf 'POSTGRES_PASSWORD: %s\n' "some_real_password" >"$CONTROL_DIR/pwenv.txt"
+
+# scan_synthetic <name> <regex> <synthetic-control-file> [allowlisted paths...]
+# With no allowlisted paths - the case for all key material since #185 - the
+# tree must contain NO match at all. The control proves the regex still works.
+scan_synthetic() {
     local name="$1" re="$2" control="$3"; shift 3
     local -a excl=()
     local p
     for p in "$@"; do excl+=(":!$p"); done
-    excl+=(':!target' ':!**/node_modules/**')
-
-    # POSITIVE CONTROL: the pattern must still match its known fixture, or this
-    # whole check is vacuous and must not be reported as a pass.
-    if ! git grep -qE "$re" -- "$control" 2>/dev/null; then
-        echo "FAIL[$name]: positive control did not match in $control." >&2
+    if ! grep -qE "$re" "$control"; then
+        echo "FAIL[$name]: positive control did not match the synthetic sample." >&2
         echo "       The pattern no longer detects anything it is supposed to detect." >&2
-        echo "       Re-point this check (scripts/check-no-secrets.sh) before trusting it." >&2
         fail=1
         return
     fi
-
     local hits
-    hits="$(git grep -nE "$re" -- "${excl[@]}" 2>/dev/null | grep -vE "$PLACEHOLDER" || true)"
+    hits="$(git grep -nE "$re" -- "${excl[@]}" ':!target' ':!**/node_modules/**' 2>/dev/null | grep -vE "$PLACEHOLDER" || true)"
     if [ -n "$hits" ]; then
-        echo "FAIL[$name]: secret-shaped content outside the allowlist:" >&2
+        if [ "${#excl[@]}" -eq 0 ]; then
+            echo "FAIL[$name]: key material in a tracked file - the allowlist for this pattern is EMPTY:" >&2
+        else
+            echo "FAIL[$name]: secret-shaped content outside the allowlist:" >&2
+        fi
         printf '%s\n' "$hits" | sed 's/^/       /' >&2
         fail=1
     else
-        echo "==> OK[$name]: control matched in $control; no occurrences outside the allowlist"
+        if [ "${#excl[@]}" -eq 0 ]; then
+            echo "==> OK[$name]: control matched the synthetic sample; zero occurrences in any tracked file"
+        else
+            echo "==> OK[$name]: control matched the synthetic sample; no occurrences outside the allowlist (${#excl[@]} path(s))"
+        fi
     fi
     checks=$((checks + 1))
 }
@@ -66,37 +87,42 @@ scan() {
 echo "==> Scanning tracked files for committed secrets (allowlist is explicit below)"
 
 # --- 1. age private identities -------------------------------------------
-# Allowlist: EXACTLY the two local-dev compose files. These carry six
-# LOCAL-DEV-ONLY identities, documented as such in docker-compose.yml's header,
-# and verified absent from the published RC1 images. Nothing else may hold one.
-scan "age-key" \
+# ALLOWLIST: EMPTY. Since #185 every identity is generated per installation
+# into a gitignored .env, so an age identity in a tracked file is a defect with
+# no legitimate exception - including in a compose file, a doc or a test.
+scan_synthetic "age-key" \
     'AGE-SECRET-KEY-1[023456789ACDEFGHJKLMNPQRSTUVWXYZ]{20}' \
-    'docker-compose.yml' \
-    'docker-compose.yml' 'docker-compose.quorum-3of5.yml'
+    "$CONTROL_DIR/age.txt"
 
 # --- 2. bearer tokens -----------------------------------------------------
-# Token-SHAPED only (no hyphens/underscores in the value), so descriptive test
-# strings like "irrelevant-proxy-does-not-check-this" are not flagged while the
-# real 64-hex signer tokens are. Same two-file allowlist as the age keys.
-scan "bearer-token" \
-    'bearer[_-]?token["'"'"' :=]+"?[A-Za-z0-9+/=]{32,}' \
-    'docker-compose.yml' \
-    'docker-compose.yml' 'docker-compose.quorum-3of5.yml'
+# ALLOWLIST: EMPTY, same reasoning. Token-SHAPED only (no hyphens/underscores
+# in the value), so descriptive test strings like
+# "irrelevant-proxy-does-not-check-this" are not flagged while a real 64-hex
+# signer token is. Case-insensitive since #185: the old pattern was lower-case only, so the five
+# `SIGNER_BEARER_TOKEN:` values that sat in the compose files for months never
+# matched it. The guard reported a clean tree while shipping them.
+scan_synthetic "bearer-token" \
+    '[Bb][Ee][Aa][Rr][Ee][Rr][_-]?[Tt][Oo][Kk][Ee][Nn]["'"'"' :=]+"?[A-Za-z0-9+/=]{32,}' \
+    "$CONTROL_DIR/bearer.txt"
 
 # --- 3. database URLs carrying credentials --------------------------------
-# NOTE (deviation, deliberate and documented): the age-key/bearer allowlist is
-# exactly two files, but the dev/CI *database* password legitimately appears in
-# three more. Each is a throwaway, non-production credential:
-#   docker-compose.yml / .ha.yml / .lb.yml -> broauth_dev_password, the local
-#       dev stack's Postgres, same LOCAL-DEV-ONLY fixture set.
-#   .github/workflows/ci.yml -> broauth_ci_password, the password of an
-#       ephemeral CI service container that exists only for one job.
-# Placeholders (<password>, REPLACE_ME) are filtered by $PLACEHOLDER, so
-# deploy/kubernetes/base/secrets.example.yaml needs no allowlist entry.
-scan "db-credentials" \
+# The compose stacks' passwords are generated per installation since #185, so
+# the only allowlisted occurrence left is the ephemeral Postgres service
+# container CI creates for one job and throws away. Its password is not a
+# credential to anything that outlives the job.
+scan_synthetic "db-credentials" \
     'postgres(ql)?://[A-Za-z0-9_.-]+:[^@[:space:]"]+@' \
-    'docker-compose.yml' \
-    'docker-compose.yml' 'docker-compose.ha.yml' 'docker-compose.lb.yml' \
+    "$CONTROL_DIR/db.txt" \
+    '.github/workflows/ci.yml'
+
+# --- 4. passwords in plain environment variables --------------------------
+# The URL pattern above only sees credentials inside a connection string. A
+# bare `POSTGRES_PASSWORD: hunter2` is just as committed, and the inventory for
+# #185 found four of them that no pattern here had ever looked at. Same
+# allowlist as #3: CI's throwaway service container.
+scan_synthetic "password-env" \
+    '(POSTGRES_PASSWORD|PGPASSWORD|PATRONI_[A-Z_]*PASSWORD)[[:space:]]*[:=][[:space:]]*"?[A-Za-z0-9_./+-]{8,}' \
+    "$CONTROL_DIR/pwenv.txt" \
     '.github/workflows/ci.yml'
 
 echo "==> checks run=$checks (minimum expected: $EXPECTED_CHECKS)"

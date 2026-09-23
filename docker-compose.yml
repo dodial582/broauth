@@ -6,13 +6,18 @@
 #   exits 0) -> broauth-server
 # matching docs/DEPLOYMENT.md Sec.3's documented startup order exactly.
 #
-# Every literal secret value below (bearer tokens, age identities, the
-# Postgres password) is a freshly generated, LOCAL-DEV-ONLY value with no
-# other use anywhere - see docs/DEPLOYMENT.md's new "Docker Compose
-# Deployment" section for the full list, where each one is set, and what a
-# real deployment must do differently (docs/DEPLOYMENT.md Sec.7's
-# pre-launch checklist item 2 in particular: rotate every bearer token from
-# any placeholder before real use).
+# This file contains NO secret values. Every bearer token, age identity and
+# password is read from the environment as ${VAR:?...}, so a stack with no
+# .env refuses to start and says which script to run, instead of quietly
+# coming up with keys that are published in this repository's history.
+# Generate this installation's own with:
+#
+#     scripts/init-secrets.sh          # writes .env, mode 600, gitignored
+#
+# The values this file used to carry are still in git history and still
+# decrypt nothing that matters: no deployment may use them (DESIGN_DELTA
+# #185). A real deployment injects its own through a secrets manager - see
+# docs/DEPLOYMENT.md Sec.7's pre-launch checklist.
 #
 # Signer count: 3, not 2. docs/DEPLOYMENT.md Sec.1 documents why a 2-of-2
 # topology is unsafe to run (`credential::frost_sign` calls a *fixed*
@@ -30,7 +35,7 @@ services:
     image: postgres:18@sha256:4ef4dbc939d61acea57712655ddb4b4ab27419c913f94cca0cd57cb3ea3c2280
     environment:
       POSTGRES_USER: broauth
-      POSTGRES_PASSWORD: broauth_dev_password
+      POSTGRES_PASSWORD: ${BROAUTH_DB_PASSWORD:?set by scripts/init-secrets.sh - run it once, it writes a gitignored .env (DESIGN_DELTA 185)}
       POSTGRES_DB: broauth
     volumes:
       # postgres:18's official image requires the volume mounted at
@@ -61,10 +66,10 @@ services:
       SIGNER_IDENTIFIER: "1"
       SIGNER_MAX_SIGNERS: "3"
       SIGNER_MIN_SIGNERS: "2"
-      SIGNER_BEARER_TOKEN: "4a543c6920fe438d35fe28540dafac8d8424ea75a40f89bfd882ac1273d7a700"
+      SIGNER_BEARER_TOKEN: ${BROAUTH_SIGNER1_BEARER_TOKEN:?set by scripts/init-secrets.sh - run it once, it writes a gitignored .env (DESIGN_DELTA 185)}
       SIGNER_SECRETS_DIR: /data
       SIGNER_BIND_ADDR: 0.0.0.0:9100
-      BROAUTH_AGE_IDENTITY: "AGE-SECRET-KEY-10DK7RJGERCYYEG99TAJSJ4C22SE0FQLJMQVV7PKG63ASFK58308SLR8WJ2"
+      BROAUTH_AGE_IDENTITY: ${BROAUTH_SIGNER1_AGE_IDENTITY:?set by scripts/init-secrets.sh - run it once, it writes a gitignored .env (DESIGN_DELTA 185)}
     volumes:
       - signer1-data:/data
     healthcheck:
@@ -83,10 +88,10 @@ services:
       SIGNER_IDENTIFIER: "2"
       SIGNER_MAX_SIGNERS: "3"
       SIGNER_MIN_SIGNERS: "2"
-      SIGNER_BEARER_TOKEN: "115c4beac74ce54138e0a8998fda12c7d84f4d42c12457c4e3f2333ed0193370"
+      SIGNER_BEARER_TOKEN: ${BROAUTH_SIGNER2_BEARER_TOKEN:?set by scripts/init-secrets.sh - run it once, it writes a gitignored .env (DESIGN_DELTA 185)}
       SIGNER_SECRETS_DIR: /data
       SIGNER_BIND_ADDR: 0.0.0.0:9100
-      BROAUTH_AGE_IDENTITY: "AGE-SECRET-KEY-14R0U9VPJSHUCD8YGCUTMXFVW8DA2Q5RYJEE370Q7FA0JC4F3U7WS0PP0N8"
+      BROAUTH_AGE_IDENTITY: ${BROAUTH_SIGNER2_AGE_IDENTITY:?set by scripts/init-secrets.sh - run it once, it writes a gitignored .env (DESIGN_DELTA 185)}
     volumes:
       - signer2-data:/data
     healthcheck:
@@ -105,10 +110,10 @@ services:
       SIGNER_IDENTIFIER: "3"
       SIGNER_MAX_SIGNERS: "3"
       SIGNER_MIN_SIGNERS: "2"
-      SIGNER_BEARER_TOKEN: "7d15e7334bc9cf912c828f46b787c10bafa45b858e7953c628a0bc790605f859"
+      SIGNER_BEARER_TOKEN: ${BROAUTH_SIGNER3_BEARER_TOKEN:?set by scripts/init-secrets.sh - run it once, it writes a gitignored .env (DESIGN_DELTA 185)}
       SIGNER_SECRETS_DIR: /data
       SIGNER_BIND_ADDR: 0.0.0.0:9100
-      BROAUTH_AGE_IDENTITY: "AGE-SECRET-KEY-1Z4UHM9NG5TQA3YA8M0SWU4EA46YK6VYVHHDZQJL8TZTVUKHS6LVS2X4CXG"
+      BROAUTH_AGE_IDENTITY: ${BROAUTH_SIGNER3_AGE_IDENTITY:?set by scripts/init-secrets.sh - run it once, it writes a gitignored .env (DESIGN_DELTA 185)}
     volumes:
       - signer3-data:/data
     healthcheck:
@@ -151,9 +156,9 @@ services:
         {
           "min_signers": 2,
           "signers": [
-            {"identifier": "0100000000000000000000000000000000000000000000000000000000000000", "base_url": "http://signer1:9100", "bearer_token": "4a543c6920fe438d35fe28540dafac8d8424ea75a40f89bfd882ac1273d7a700"},
-            {"identifier": "0200000000000000000000000000000000000000000000000000000000000000", "base_url": "http://signer2:9100", "bearer_token": "115c4beac74ce54138e0a8998fda12c7d84f4d42c12457c4e3f2333ed0193370"},
-            {"identifier": "0300000000000000000000000000000000000000000000000000000000000000", "base_url": "http://signer3:9100", "bearer_token": "7d15e7334bc9cf912c828f46b787c10bafa45b858e7953c628a0bc790605f859"}
+            {"identifier": "0100000000000000000000000000000000000000000000000000000000000000", "base_url": "http://signer1:9100", "bearer_token": "${BROAUTH_SIGNER1_BEARER_TOKEN:?set by scripts/init-secrets.sh - run it once, it writes a gitignored .env (DESIGN_DELTA 185)}"},
+            {"identifier": "0200000000000000000000000000000000000000000000000000000000000000", "base_url": "http://signer2:9100", "bearer_token": "${BROAUTH_SIGNER2_BEARER_TOKEN:?set by scripts/init-secrets.sh - run it once, it writes a gitignored .env (DESIGN_DELTA 185)}"},
+            {"identifier": "0300000000000000000000000000000000000000000000000000000000000000", "base_url": "http://signer3:9100", "bearer_token": "${BROAUTH_SIGNER3_BEARER_TOKEN:?set by scripts/init-secrets.sh - run it once, it writes a gitignored .env (DESIGN_DELTA 185)}"}
           ]
         }
     volumes:
@@ -173,7 +178,7 @@ services:
       context: .
       dockerfile: docker/broauth-server.Dockerfile
     environment:
-      DATABASE_URL: postgres://broauth:broauth_dev_password@postgres:5432/broauth
+      DATABASE_URL: postgres://broauth:${BROAUTH_DB_PASSWORD:?set by scripts/init-secrets.sh - run it once, it writes a gitignored .env (DESIGN_DELTA 185)}@postgres:5432/broauth
       SECRETS_DIR: /secrets
       BIND_ADDR: 0.0.0.0:8080
       # Must match however this stack is actually reached - see
@@ -182,7 +187,7 @@ services:
       # override for anything else (a real deployment must also use HTTPS,
       # per the same table).
       ISSUER_URL: http://localhost:8080
-      BROAUTH_AGE_IDENTITY: "AGE-SECRET-KEY-1NFD6GGL2ZREE3VE8AZUDT7PHS2726QL3S3R7ZMTNW6SPD3U0GG4QUMS0LE"
+      BROAUTH_AGE_IDENTITY: ${BROAUTH_COORDINATOR_AGE_IDENTITY:?set by scripts/init-secrets.sh - run it once, it writes a gitignored .env (DESIGN_DELTA 185)}
       # Protected resources allowed to introspect (RFC 7662 §4). Empty until
       # `node scripts/add-resource-server.mjs <api>` writes an entry; with no
       # file every introspection call is refused (DESIGN_DELTA #175).
@@ -235,7 +240,7 @@ services:
       dockerfile: docker/admin-setup.Dockerfile
     environment:
       SECRETS_DIR: /secrets
-      BROAUTH_AGE_IDENTITY: "AGE-SECRET-KEY-1NFD6GGL2ZREE3VE8AZUDT7PHS2726QL3S3R7ZMTNW6SPD3U0GG4QUMS0LE"
+      BROAUTH_AGE_IDENTITY: ${BROAUTH_COORDINATOR_AGE_IDENTITY:?set by scripts/init-secrets.sh - run it once, it writes a gitignored .env (DESIGN_DELTA 185)}
     volumes:
       - coordinator-secrets:/secrets
     depends_on:

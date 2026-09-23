@@ -12,9 +12,14 @@
 *.pid
 /crates/broauth-server/.env
 
-# Real, local, native (non-Docker) dev-only secrets - NOT the disposable,
-# already-public, explicitly-labeled "LOCAL-DEV-ONLY" values hardcoded in
-# docker-compose.yml (those are intentionally checked in). These four
+# This installation's generated dev secrets: scripts/init-secrets.sh writes
+# .env (mode 600) with the age identities, signer bearer tokens and database
+# passwords the compose stacks read. Nothing secret is committed any more -
+# the values that used to be hardcoded in docker-compose.yml are gone from the
+# tree (DESIGN_DELTA #185) and check-no-secrets.sh now allows none.
+/.env
+
+# Real, local, native (non-Docker) dev-only secrets. These four
 # directories hold this machine's actual age identities
 # (secrets/coordinator-identity.txt, .signerN/identity.txt - the literal
 # AGE-SECRET-KEY that decrypts everything else in these directories) and

@@ -44,6 +44,7 @@ jobs:
       version: ${{ steps.commit.outputs.version }}
       owner: ${{ steps.commit.outputs.owner }}
       edge: ${{ steps.edge.outputs.edge }}
+      tested: ${{ steps.tested.outputs.tested }}
     steps:
       - id: commit
         env:
@@ -79,6 +80,40 @@ jobs:
             fi
           fi
           echo "edge=$edge" >> "$GITHUB_OUTPUT"
+      # "CI was green" is not the same as "the tests ran". CI skips its heavy
+      # jobs on a docs-only commit (ci.yml's `changes` job), and such a run
+      # still concludes success - so a job conclusion of `skipped` must never
+      # be read as a pass. This asks the CI run itself which jobs executed:
+      # each of the three must be present exactly once AND `success`, or this
+      # release publishes nothing. It is also the backstop if a code change is
+      # ever misclassified as docs-only - its images are simply never built
+      # (DESIGN_DELTA #184).
+      - id: tested
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          jobs_json="$(gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID/jobs?per_page=100&filter=all" \
+            --jq '[.jobs[] | {name, conclusion}]' | jq -s 'add')"
+          tested=true
+          for prefix in "fmt, clippy, test" "live Docker deployment E2E" "security-critical"; do
+            matches="$(jq -r --arg p "$prefix" '[.[] | select(.name | startswith($p))] | length' <<<"$jobs_json")"
+            concl="$(jq -r --arg p "$prefix" '[.[] | select(.name | startswith($p))] | map(.conclusion) | join(",")' <<<"$jobs_json")"
+            if [ "$matches" != "1" ]; then
+              echo "::notice::gate: expected exactly one CI job starting \"$prefix\", found $matches - not publishing"
+              tested=false
+            elif [ "$concl" != "success" ]; then
+              echo "::notice::gate: CI job \"$prefix\" concluded '$concl', not 'success' - not publishing"
+              tested=false
+            fi
+          done
+          echo "tested=$tested" >> "$GITHUB_OUTPUT"
+          if [ "$tested" = "true" ]; then
+            echo "::notice::gate: the test, E2E and security-critical jobs all ran and passed on this commit"
+          fi
+
       # A tag push does not run CI, so its commit must already have a
       # successful CI run on main. No green run, no release.
       - name: require a successful CI run for a tagged commit
@@ -100,7 +135,7 @@ jobs:
     # Build ONLY on main's green CI (workflow_run). A version tag never rebuilds
     # (build once, promote by retag - see the `promote` job and DESIGN_DELTA
     # #167); rebuilding on tag produced a divergent index digest for 1.0.0-RC1.
-    if: github.event_name == 'workflow_run'
+    if: github.event_name == 'workflow_run' && needs.gate.outputs.tested == 'true'
     # Native runners for each architecture: building the Rust images for arm64
     # under QEMU emulation on an amd64 runner is many times slower. Each build
     # pushes by digest only; the `publish` job joins the two into one tag.
@@ -171,7 +206,7 @@ jobs:
   publish:
     name: publish multi-arch, sign, attest (${{ matrix.image }})
     needs: [gate, images]
-    if: github.event_name == 'workflow_run'
+    if: github.event_name == 'workflow_run' && needs.gate.outputs.tested == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -260,7 +295,7 @@ jobs:
     needs: [gate, publish]
     # Build path only. A tag promotes the already-smoke-tested main build
     # unchanged (same digest), so there is nothing new to smoke on a tag.
-    if: github.event_name == 'workflow_run'
+    if: github.event_name == 'workflow_run' && needs.gate.outputs.tested == 'true'
     # On both architectures: each runner pulls the multi-arch tag and gets its
     # own platform's image, so an arm64 image that builds but cannot serve a
     # login fails the release too.

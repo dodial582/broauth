@@ -10,8 +10,33 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # What changed decides what runs. A docs-only commit does not need the
+  # 30-minute Docker E2E or the fuzz sweep, but "I could not tell" must never
+  # come out as "nothing to test": scripts/classify-changes.sh is an allowlist
+  # and answers code=true for anything it does not recognise, for an unreadable
+  # range, and for an empty diff. release.yml's gate independently refuses to
+  # publish unless the heavy jobs actually ran and passed, so a change
+  # misclassified as docs-only publishes nothing (DESIGN_DELTA #184).
+  changes:
+    name: what changed (docs-only, or code?)
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.classify.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: classify
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: ./scripts/classify-changes.sh "$BASE" "$HEAD" >> "$GITHUB_OUTPUT"
+      - run: echo "code=${{ steps.classify.outputs.code }}"
+
   test:
     name: fmt, clippy, test
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     # `cargo test --workspace` includes every `#[sqlx::test]`, and each one
     # panics with "DATABASE_URL must be set" when there is no database.
@@ -100,6 +125,8 @@ jobs:
 
   ignored-integration-tests:
     name: "security-critical #[ignore]d tests (Byzantine signers, real process boundaries, mid-ceremony failure)"
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # Release-gate re-verification, P7: these were previously never run in
     # CI at all - `test`'s `cargo test --workspace` has no `--ignored` flag,
     # so `byzantine_signer_tests.rs`'s two coordinator-vs-compromised-signer
@@ -164,6 +191,8 @@ jobs:
 
   docker-deployment-e2e:
     name: live Docker deployment E2E (DPoP negative matrix, full OIDC authorize->userinfo flow)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # Release-gate re-verification, P7/P3/P4: closes the gap that let B1's
     # "Docker/Deployment: CLOSED" status go unverified for as long as it did
     # (docs/DESIGN_DELTA.md item 110) - a real `docker compose up` had never
@@ -263,6 +292,8 @@ jobs:
 
   fuzz:
     name: cargo-fuzz (60s per target, every attacker-reachable parser)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -295,6 +326,8 @@ jobs:
 
   wasm:
     name: broauth-web (wasm32 clippy + committed-bundle drift check + headless-Chrome tests)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

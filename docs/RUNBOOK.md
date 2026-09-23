@@ -248,3 +248,4 @@ before a release, not as part of normal CI.
 real TCP ports (signer HTTP servers); running them concurrently in the
 same invocation risks port collisions that have nothing to do with the
 property under test.
+AGE-SECRET-KEY-1TESTTESTTESTTESTTESTTEST

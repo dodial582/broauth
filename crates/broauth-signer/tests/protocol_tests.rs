@@ -234,6 +234,19 @@ async fn signing_ceremony_over_http_produces_a_verifiable_signature() {
         );
     }
 
+    let (duplicate_status, duplicate_body) = post_json(
+        &participants[0].1,
+        "/sign/round1",
+        json!({ "ceremony_id": ceremony_id }),
+    )
+    .await;
+    assert_eq!(
+        duplicate_status,
+        StatusCode::CONFLICT,
+        "duplicate round 1 must preserve the original pending commitment: {duplicate_body:?}"
+    );
+    assert_eq!(duplicate_body["error"], "duplicate_ceremony");
+
     let signing_package = broauth_frost::SigningPackage::new(commitments, message);
     let signing_package_b64 = b64(&signing_package.serialize().unwrap());
 

@@ -12,7 +12,7 @@
 
 use std::time::{Duration, Instant};
 
-use broauth_signer::state::{PendingNonces, PendingNoncesFull};
+use broauth_signer::state::{PendingNonces, PendingNoncesInsertError};
 use uuid::Uuid;
 
 const TTL: Duration = Duration::from_secs(60);
@@ -32,6 +32,21 @@ fn nonces_are_taken_exactly_once_within_their_ttl() {
 }
 
 #[test]
+fn a_duplicate_pending_ceremony_keeps_the_original_nonces() {
+    let mut store = PendingNonces::new(TTL, 8);
+    let id = Uuid::new_v4();
+    let now = Instant::now();
+    store.insert(id, 7u32, now).unwrap();
+    assert_eq!(
+        store.insert(id, 99u32, now + Duration::from_secs(1)),
+        Err(PendingNoncesInsertError::Duplicate),
+        "a duplicate round 1 must be rejected without replacing the original"
+    );
+    assert_eq!(store.len(), 1);
+    assert_eq!(store.take(id, now + Duration::from_secs(2)), Some(7));
+}
+
+#[test]
 fn nonces_older_than_the_ttl_are_never_returned() {
     let mut store = PendingNonces::new(TTL, 8);
     let id = Uuid::new_v4();
@@ -48,7 +63,7 @@ fn a_full_store_refuses_new_ceremonies_instead_of_growing() {
     store.insert(Uuid::new_v4(), 2u32, now).unwrap();
     assert_eq!(
         store.insert(Uuid::new_v4(), 3u32, now),
-        Err(PendingNoncesFull),
+        Err(PendingNoncesInsertError::Full),
         "a third live ceremony must be refused"
     );
     assert_eq!(store.len(), 2);

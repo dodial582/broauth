@@ -1,7 +1,8 @@
-# One-command local/dev stack for BroAuth: Postgres, a 3-signer FROST
+# Local/dev stack for BroAuth: Postgres, a 3-signer FROST
 # topology, a one-shot DKG ceremony, and the coordinator.
 #
-# `docker compose up` (a clean checkout, no manual setup) brings up:
+# From a clean checkout, run `./scripts/init-secrets.sh` once, then
+# `docker compose up --wait --build`. This brings up:
 #   postgres -> signer1/signer2/signer3 (healthy) -> dkg-setup (runs once,
 #   exits 0) -> broauth-server
 # matching docs/DEPLOYMENT.md Sec.3's documented startup order exactly.

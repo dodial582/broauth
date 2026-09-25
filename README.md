@@ -36,9 +36,15 @@ established library, and `unsafe_code = "forbid"` is set workspace-wide.
 ## Get it running
 
 ```bash
+./scripts/init-secrets.sh        # creates this installation's ignored .env
 docker compose up --wait --build   # postgres, 3 FROST signers, coordinator
 curl -sf http://localhost:8080/health
 ```
+
+Run these from the repository root. The stack refuses to start without the
+generated `.env`; no development credential is shipped in the checkout.
+For the SDK-backed login and verified ID token flow, follow
+[QUICKSTART.md](QUICKSTART.md) with Node 22 or newer.
 
 Then open `http://localhost:8080/v1/oidc/login`, register, and log in — that is
 the real OPAQUE protocol end to end, not a mock. **[QUICKSTART.md](QUICKSTART.md)**

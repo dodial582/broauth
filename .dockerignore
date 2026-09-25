@@ -2,7 +2,7 @@
 # dev secrets into an image layer. `target/` alone is tens of GB on a
 # machine that has run the workspace test suite - without this file every
 # `docker build` would try to send all of it as build context.
-target/
+**/target/
 docs/
 scripts/
 # ...except the wasm build, which broauth-server.Dockerfile runs to produce
@@ -11,10 +11,39 @@ scripts/
 # copy of these commands would be exactly the drift this script exists to
 # prevent.
 !scripts/build-wasm.sh
-secrets/
-.signer1/
-.signer2/
-.signer3/
-*.log
-.git/
+# Git ignores only known local paths. Docker must also exclude equivalent
+# runtime material nested under crates/ before any broad COPY sees it.
+# There are currently no tracked .env templates or key files needed by a build.
+**/.env*
+**/.git
+**/.git/
+**/.pgdata/
+**/.signer*/
+**/secrets/
+**/.policy-live/
+**/node_modules/
+**/coverage/
+**/test-results/
+**/playwright-report/
+**/.pytest_cache/
+**/__pycache__/
+**/bench-output/
+**/benchmark-results/
+**/*.age
+**/identity.txt
+**/signers.json
+**/issuer-frost.json
+**/resource-servers.json
+**/client.json
+**/*.pem
+**/*.key
+**/*.log
+**/*.pid
+**/*.tmp
+**/*.profraw
+**/*.profdata
+**/*.gcda
+**/*.gcno
+**/*.cpuprofile
+**/*.heapprofile
 .gitignore

@@ -51,7 +51,7 @@ quorum — no mocks. Six tests, including the two that matter:
 | **stolen session id** | useless from a client holding a different key |
 
 ```sh
-npm install && npm run build
+npm ci && npm run build
 BROAUTH_ISSUER=http://localhost:8090 npm test
 ```
 

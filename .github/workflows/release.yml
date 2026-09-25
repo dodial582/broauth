@@ -165,21 +165,21 @@ jobs:
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.gate.outputs.sha }}
       - id: arch
         env:
           PLATFORM: ${{ matrix.arch.platform }}
         run: echo "pair=${PLATFORM//\//-}" >> "$GITHUB_OUTPUT"
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: ${{ matrix.target.dockerfile }}
@@ -196,7 +196,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/digests"
           touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: digests-${{ matrix.target.image }}-${{ steps.arch.outputs.pair }}
           path: ${{ runner.temp }}/digests/*
@@ -226,7 +226,7 @@ jobs:
     env:
       IMAGE: ghcr.io/${{ needs.gate.outputs.owner }}/${{ matrix.image }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: digests-${{ matrix.image }}-*
           merge-multiple: true
@@ -238,14 +238,14 @@ jobs:
             echo "::error::expected 2 platform digests (amd64, arm64), found $count"
             exit 1
           fi
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ${{ env.IMAGE }}
           tags: |
@@ -271,7 +271,7 @@ jobs:
           done
           digest=$(docker buildx imagetools inspect "$IMAGE:sha-$SHA" --format '{{json .Manifest}}' | jq -r .digest)
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
-      - uses: sigstore/cosign-installer@v3
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
       - name: sign the manifest list and every platform image (keyless, bound to this workflow)
         env:
           DIGEST: ${{ steps.index.outputs.digest }}
@@ -284,7 +284,7 @@ jobs:
       # cosign signature above, and the SBOM and provenance buildx attaches to
       # each image, do not depend on this step.
       - if: ${{ !github.event.repository.private }}
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.index.outputs.digest }}
@@ -311,15 +311,15 @@ jobs:
       BROAUTH_REGISTRY: ghcr.io/${{ needs.gate.outputs.owner }}
       BROAUTH_VERSION: sha-${{ needs.gate.outputs.sha }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.gate.outputs.sha }}
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: sigstore/cosign-installer@v3
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
       - name: every image verifies against this workflow's identity
         env:
           IDENTITY: ^https://github.com/${{ github.repository }}/.github/workflows/release.yml@
@@ -337,7 +337,7 @@ jobs:
           # discards with the job.
           ./scripts/init-secrets.sh
           docker compose -f docker-compose.yml -f docker-compose.release.yml up -d --wait --no-build
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "24"
       - name: register, log in, complete OIDC, verify the ID token (examples/quickstart.mjs)
@@ -390,8 +390,8 @@ jobs:
     env:
       IMAGE: ghcr.io/${{ needs.gate.outputs.owner }}/${{ matrix.image }}
     steps:
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -423,7 +423,7 @@ jobs:
           fi
           echo "digest=$promoted" >> "$GITHUB_OUTPUT"
           echo "::notice::$IMAGE:$VERSION promoted from the tested sha-$SHA build at $promoted"
-      - uses: sigstore/cosign-installer@v3
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
       - name: sign the version ref (same digest as the tested, already-signed build)
         env:
           DIGEST: ${{ steps.index.outputs.digest }}

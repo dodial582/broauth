@@ -42,8 +42,8 @@ jobs:
     # Same runner as the push-gate `deny` job in ci.yml.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master action code; Rust version set by toolchain input
         with:
           toolchain: "1.98.1" # = rust-toolchain.toml (scripts/check-toolchain.sh)
       - name: install cargo-deny

@@ -156,7 +156,10 @@ impl SignerState {
             .lock()
             .expect("signing nonces mutex poisoned")
             .insert(ceremony_id, nonces, Instant::now())
-            .map_err(|PendingNoncesFull| SignerError::Busy)
+            .map_err(|error| match error {
+                PendingNoncesInsertError::Full => SignerError::Busy,
+                PendingNoncesInsertError::Duplicate => SignerError::DuplicateCeremony,
+            })
     }
 
     #[allow(clippy::expect_used)]
@@ -185,18 +188,21 @@ pub const MAX_PENDING_CEREMONIES: usize = 10_000;
 /// a coordinator crash between rounds, a round-1 loop by a bearer-token holder)
 /// leaked an entry for the life of the process.
 ///
-/// Expired entries are never returned. They are swept only when the store is
-/// full, so the common path stays O(1) and the O(n) sweep runs at most once per
-/// time capacity is reached.
+/// Expired entries are never returned. The matching entry is removed on a
+/// retry after its TTL; other expired entries are swept only when the store
+/// is full, so the common path stays O(1).
 pub struct PendingNonces<V> {
     entries: HashMap<Uuid, (Instant, V)>,
     ttl: Duration,
     capacity: usize,
 }
 
-/// The store holds `capacity` live ceremonies; the new one is refused.
+/// Why a round-1 nonce insertion was refused.
 #[derive(Debug, PartialEq, Eq)]
-pub struct PendingNoncesFull;
+pub enum PendingNoncesInsertError {
+    Full,
+    Duplicate,
+}
 
 impl<V> PendingNonces<V> {
     pub fn new(ttl: Duration, capacity: usize) -> Self {
@@ -207,14 +213,25 @@ impl<V> PendingNonces<V> {
         }
     }
 
-    pub fn insert(&mut self, id: Uuid, value: V, now: Instant) -> Result<(), PendingNoncesFull> {
+    pub fn insert(
+        &mut self,
+        id: Uuid,
+        value: V,
+        now: Instant,
+    ) -> Result<(), PendingNoncesInsertError> {
+        if let Some((at, _)) = self.entries.get(&id) {
+            if now.saturating_duration_since(*at) <= self.ttl {
+                return Err(PendingNoncesInsertError::Duplicate);
+            }
+            self.entries.remove(&id);
+        }
         if self.entries.len() >= self.capacity {
             let ttl = self.ttl;
             self.entries
                 .retain(|_, (at, _)| now.saturating_duration_since(*at) <= ttl);
         }
         if self.entries.len() >= self.capacity {
-            return Err(PendingNoncesFull);
+            return Err(PendingNoncesInsertError::Full);
         }
         self.entries.insert(id, (now, value));
         Ok(())

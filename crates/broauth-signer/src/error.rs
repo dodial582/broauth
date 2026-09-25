@@ -21,6 +21,9 @@ pub enum SignerError {
     #[error("no signing ceremony found for this ceremony_id, or it already completed")]
     UnknownCeremony,
 
+    #[error("a signing ceremony with this ceremony_id is already awaiting round 2")]
+    DuplicateCeremony,
+
     /// `state::MAX_PENDING_CEREMONIES` live ceremonies already await round 2.
     /// 503, so the coordinator treats this signer as unavailable for round 1
     /// and uses a spare.
@@ -54,6 +57,7 @@ impl SignerError {
             SignerError::DkgWrongPhase => (StatusCode::CONFLICT, "dkg_wrong_phase"),
             SignerError::NoKeyPackage => (StatusCode::SERVICE_UNAVAILABLE, "no_key_package"),
             SignerError::UnknownCeremony => (StatusCode::NOT_FOUND, "unknown_ceremony"),
+            SignerError::DuplicateCeremony => (StatusCode::CONFLICT, "duplicate_ceremony"),
             SignerError::Busy => (StatusCode::SERVICE_UNAVAILABLE, "busy"),
             SignerError::Malformed(_) => (StatusCode::BAD_REQUEST, "malformed"),
             SignerError::Transport(_) => (StatusCode::BAD_REQUEST, "transport_crypto_error"),

@@ -1,11 +1,13 @@
 # Quickstart — zero to a verified ID token
 
-Five commands. The only prerequisites are **Docker Compose** and **Node 18+**.
+Prerequisites: **Docker Compose** and **Node 22+**. The SDK declares Node
+`>=22`; the current CI and release smoke jobs run Node 24.
 
 Measured end to end on a clean clone: **~5 minutes**, almost all of it the
 one-time Rust build. See [Measured timings](#measured-timings) for the split.
 
-> This stack generates its **own** development secrets on first run — nothing
+> `init-secrets.sh` generates this installation's development secrets before
+> the stack starts — nothing
 > secret is committed (`docs/DESIGN_DELTA.md` #185). They are still
 > development secrets: read `docs/DEPLOYMENT.md` before exposing this to
 > actual users.
@@ -37,7 +39,7 @@ to start with `Bind for 0.0.0.0:8080 failed: port is already allocated`.
 ## 2. Build the client SDK
 
 ```bash
-cd sdk/broauth-client && npm install && npm run build && cd ../..
+cd sdk/broauth-client && npm ci && npm run build && cd ../..
 ```
 
 ## 3. Run the quickstart
@@ -169,7 +171,7 @@ pruned first. **LIVE EVIDENCE**, not an estimate:
 |---|---|
 | `docker compose up --wait --build` (cold Rust build + DKG ceremony) | **244s** (earlier measurement); **299s** re-measured 2026-09-22 on a fresh clone of `9f88fca`, base images already present |
 | Subsequent `docker compose up --wait` (build cached) | **7s** |
-| `npm install && npm run build` (SDK, one dependency) | ~5s |
+| `npm ci && npm run build` (SDK, historical measurement used `npm install`) | ~5s |
 | `node examples/quickstart.mjs` | ~1s |
 
 Caveat, stated rather than hidden: base images (`rust`, `postgres`, `debian`)

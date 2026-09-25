@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -93,6 +96,8 @@ jobs:
       # in docker-compose.yml turns this red.
       - name: every long-running compose service restarts after a crash
         run: ./scripts/check-compose-restart.sh
+      - name: Docker build context excludes local secrets and Git history
+        run: ./scripts/check-docker-build-context.sh
       - name: cargo clippy (all targets, warnings as errors)
         run: cargo clippy --workspace --all-targets -- -D warnings
       # Builds the wasm32 guest these tests load (`cargo test` does not - it is
@@ -112,14 +117,15 @@ jobs:
       # defects were found in them by hand-run drills, several
       # security-relevant. This runs their regression suites in both
       # languages and, like the policy-sandbox guard above, asserts on the
-      # SHAPE of the run: a suite that stops existing, gets skipped, or
-      # discovers nothing turns this red rather than passing quietly.
-      # Falsified: skipping one Node test or deleting one Python test makes
-      # this fail.
+      # SHAPE of the run: both required Node and Python test files must run,
+      # skipped tests fail, and coarse floors catch catastrophic count drops.
+      # Individual passing test additions or deletions need no floor edit.
       # Pinned like the sdk job; without it the runner's default Node 20 is used.
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+      - name: verifier guard rejects missing modules and large-output false failures
+        run: ./scripts/test-verifier-guard.sh
       - name: verifier regression suites ran, and none were skipped
         run: ./scripts/check-verifier-tests.sh
 
@@ -244,18 +250,21 @@ jobs:
         run: docker compose down -v
 
   sdk:
-    name: "@broauth/client: build, and the no-server security tests"
+    name: "@broauth/client: Node ${{ matrix.node }} build and no-server security tests"
     # The SDK's live suite needs a running stack with TRUSTED_PROXY_IPS set, so
     # it is not run here. test/origin.test.mjs needs no server - it seeds a
     # session through `storage` and records requests through `fetch` - and
     # proves the session token is never sent to another origin. Falsified:
     # disabling the origin check fails 4 of its 5 tests.
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: ["22", "24"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
-          node-version: "24"
+          node-version: ${{ matrix.node }}
       - name: npm ci and build
         working-directory: sdk/broauth-client
         run: |

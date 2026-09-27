@@ -4,6 +4,12 @@ One page for an external reviewer. It assembles existing evidence and links to
 it; it makes no new claims. **Readiness gate: `NO-GO — audit`.** Nothing here has
 been externally reviewed — see "Never externally reviewed" below.
 
+This is a historical RC1 evidence package. Current six-component completion and
+consumer verification follow [RELEASE_CONTROL_PLANE.md](RELEASE_CONTROL_PLANE.md):
+one verified signed OCI release-set, immutable component digests and separate
+required evidence classes. The historical image signatures below do not qualify
+an RC1 artifact as a completed set under that policy.
+
 ## The exact artifact under review
 
 - **Git tag:** `v1.0.0-RC1` (GitHub prerelease) at commit
@@ -44,8 +50,10 @@ been externally reviewed — see "Never externally reviewed" below.
   current owner (`dodial582/broauth` since the 2026-09-23 mirror, DESIGN_DELTA
   #182) would make a genuine signature fail. Images published **after** that
   mirror carry the `dodial582/broauth` identity instead;
-  `scripts/release-attack.sh` now derives the identity from each image's own
-  owner rather than assuming one.
+  the historical release-attack harness derived identity from each image's owner.
+  The current `scripts/release-attack.sh` instead requires the dedicated completed
+  release-set and exact current policy identity. It cannot adopt this historical
+  RC1 pair as a current six-component release.
 
 ## What to review, and where it is
 

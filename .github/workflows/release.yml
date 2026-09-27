@@ -1,430 +1,409 @@
 name: Release
 
-# Publishes signed, attested container images - with no human step - and only
-# for a commit whose CI run passed:
-#
-# Every image is published for linux/amd64 and linux/arm64 under one tag.
-#
-#   * every green CI run on main  -> images tagged sha-<commit> and edge
-#   * a pushed v*.*.* tag         -> images tagged with the version, after
-#                                    confirming CI passed on the tagged commit
-#
-# Then it pulls what it just published, by digest, deploys it with
-# docker-compose.release.yml, and runs a real register -> login -> OIDC flow
-# against it. A published image that cannot serve a login fails the release.
-
+# Publication is deliberate. A normal main CI run, PR, or tag push performs
+# no registry write. Dispatch this workflow from main with an exact source SHA.
+# The edge channel publishes immutable sha-<commit> tags, never the legacy edge
+# aliases. The version channel promotes a signed, complete prior edge set by
+# digest; it does not rebuild and does not create/move the supplied Git tag.
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
-    branches: [main]
-  push:
-    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact 40-hex source commit (current main for edge)
+        required: true
+        type: string
+      channel:
+        description: Publication channel
+        required: true
+        type: choice
+        options: [edge, version]
+      version_tag:
+        description: Existing v<semver> Git tag, required only for version
+        required: false
+        type: string
 
 permissions:
   contents: read
 
+# Serialize this workflow's own mutations. GHCR has no transaction spanning six
+# repositories; only the final signed release-set artifact declares completion.
 concurrency:
-  group: release-${{ github.event.workflow_run.head_sha || github.sha }}
+  group: broauth-release-control-plane
   cancel-in-progress: false
 
 env:
-  REGISTRY: ghcr.io
+  BUILDX_VERSION: v0.37.1
+  BUILDKIT_IMAGE: docker.io/moby/buildkit@sha256:6c2fa84a6b61ccd72899dde4239f8d5717f05f9a8ca6f3cad185fb1a95a94de3 # v0.33.0
+  COSIGN_VERSION: v2.5.2 # matches the pinned installer's hash-checked bootstrap
 
 jobs:
   gate:
-    name: CI passed on this exact commit
-    runs-on: ubuntu-latest
-    if: github.event_name == 'push' || github.event.workflow_run.conclusion == 'success'
+    name: admit an explicit exact-source publication
+    if: github.repository == 'dodial582/broauth' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
     permissions:
-      actions: read
       contents: read
+      actions: read
     outputs:
-      sha: ${{ steps.commit.outputs.sha }}
-      version: ${{ steps.commit.outputs.version }}
-      owner: ${{ steps.commit.outputs.owner }}
-      edge: ${{ steps.edge.outputs.edge }}
-      tested: ${{ steps.tested.outputs.tested }}
+      sha: ${{ steps.admit.outputs.sha }}
+      channel: ${{ steps.admit.outputs.channel }}
+      version: ${{ steps.admit.outputs.version }}
+      ci_run_id: ${{ steps.admit.outputs.ci_run_id }}
+      targets: ${{ steps.admit.outputs.targets }}
+      images: ${{ steps.admit.outputs.images }}
     steps:
-      - id: commit
-        env:
-          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
-          OWNER: ${{ github.repository_owner }}
-        run: |
-          if [ "$GITHUB_EVENT_NAME" = "workflow_run" ]; then
-            sha="$RUN_SHA"; version=""
-          else
-            sha="$GITHUB_SHA"; version="${GITHUB_REF_NAME#v}"
-          fi
-          {
-            echo "sha=$sha"
-            echo "version=$version"
-            echo "owner=${OWNER,,}"
-          } >> "$GITHUB_OUTPUT"
-      # `edge` means "the newest green commit on main", so only the release of
-      # the current tip may move it. CI runs for different commits finish in any
-      # order; without this, CI for an older commit finishing last would move
-      # `edge` back onto that older commit. `sha-<commit>` tags always publish.
-      - id: edge
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: admit
         env:
           GH_TOKEN: ${{ github.token }}
-          SHA: ${{ steps.commit.outputs.sha }}
+          REQUESTED_SHA: ${{ inputs.source_sha }}
+          REQUESTED_CHANNEL: ${{ inputs.channel }}
+          REQUESTED_TAG: ${{ inputs.version_tag }}
         run: |
-          edge=false
-          if [ "$GITHUB_EVENT_NAME" = "workflow_run" ]; then
-            tip=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
-            if [ "$tip" = "$SHA" ]; then
-              edge=true
-            else
-              echo "::notice::$SHA is no longer the tip of main ($tip); publishing sha-$SHA without moving edge"
-            fi
-          fi
-          echo "edge=$edge" >> "$GITHUB_OUTPUT"
-      # "CI was green" is not the same as "the tests ran". CI skips its heavy
-      # jobs on a docs-only commit (ci.yml's `changes` job), and such a run
-      # still concludes success - so a job conclusion of `skipped` must never
-      # be read as a pass. This asks the CI run itself which jobs executed:
-      # each of the three must be present exactly once AND `success`, or this
-      # release publishes nothing. It is also the backstop if a code change is
-      # ever misclassified as docs-only - its images are simply never built
-      # (DESIGN_DELTA #184).
-      - id: tested
-        if: github.event_name == 'workflow_run'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CI_RUN_ID: ${{ github.event.workflow_run.id }}
-        run: |
-          jobs_json="$(gh api --paginate \
-            "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID/jobs?per_page=100&filter=all" \
-            --jq '[.jobs[] | {name, conclusion}]' | jq -s 'add')"
-          tested=true
-          for prefix in "fmt, clippy, test" "live Docker deployment E2E" "security-critical"; do
-            matches="$(jq -r --arg p "$prefix" '[.[] | select(.name | startswith($p))] | length' <<<"$jobs_json")"
-            concl="$(jq -r --arg p "$prefix" '[.[] | select(.name | startswith($p))] | map(.conclusion) | join(",")' <<<"$jobs_json")"
-            if [ "$matches" != "1" ]; then
-              echo "::notice::gate: expected exactly one CI job starting \"$prefix\", found $matches - not publishing"
-              tested=false
-            elif [ "$concl" != "success" ]; then
-              echo "::notice::gate: CI job \"$prefix\" concluded '$concl', not 'success' - not publishing"
-              tested=false
-            fi
-          done
-          echo "tested=$tested" >> "$GITHUB_OUTPUT"
-          if [ "$tested" = "true" ]; then
-            echo "::notice::gate: the test, E2E and security-critical jobs all ran and passed on this commit"
-          fi
-
-      # A tag push does not run CI, so its commit must already have a
-      # successful CI run on main. No green run, no release.
-      - name: require a successful CI run for a tagged commit
-        if: github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SHA: ${{ steps.commit.outputs.sha }}
-        run: |
-          conclusion=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow CI \
-            --commit "$SHA" --json conclusion --jq '[.[] | select(.conclusion == "success")] | length')
-          if [ "${conclusion:-0}" -lt 1 ]; then
-            echo "::error::no successful CI run for $SHA - push to main and let CI pass before tagging"
-            exit 1
-          fi
+          python3 scripts/release_gate.py --source "$REQUESTED_SHA" --channel "$REQUESTED_CHANNEL" \
+            --version-tag "$REQUESTED_TAG" --output "$RUNNER_TEMP/release-admission.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-admission
+          path: ${{ runner.temp }}/release-admission.json
+          if-no-files-found: error
+          retention-days: 90
 
   images:
     name: build ${{ matrix.target.image }} (${{ matrix.arch.platform }})
     needs: gate
-    # Build ONLY on main's green CI (workflow_run). A version tag never rebuilds
-    # (build once, promote by retag - see the `promote` job and DESIGN_DELTA
-    # #167); rebuilding on tag produced a divergent index digest for 1.0.0-RC1.
-    if: github.event_name == 'workflow_run' && needs.gate.outputs.tested == 'true'
-    # Native runners for each architecture: building the Rust images for arm64
-    # under QEMU emulation on an amd64 runner is many times slower. Each build
-    # pushes by digest only; the `publish` job joins the two into one tag.
+    if: needs.gate.outputs.channel == 'edge'
     runs-on: ${{ matrix.arch.runner }}
+    # The platform jobs push only unnamed digest evidence. They need package
+    # write for that export; no signing/OIDC/attestation token is available.
     permissions:
       contents: read
       packages: write
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
-        target:
-          - image: broauth-server
-            dockerfile: docker/broauth-server.Dockerfile
-          - image: broauth-signer
-            dockerfile: docker/broauth-signer.Dockerfile
-          - image: broauth-dkg-setup
-            dockerfile: docker/dkg-setup.Dockerfile
-          - image: broauth-admin-setup
-            dockerfile: docker/admin-setup.Dockerfile
-          - image: broauth-admin-disable-user
-            dockerfile: docker/admin-disable-user.Dockerfile
-          - image: broauth-patroni
-            dockerfile: docker/patroni/Dockerfile
+        target: ${{ fromJSON(needs.gate.outputs.targets) }}
         arch:
           - platform: linux/amd64
             runner: ubuntu-24.04
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.gate.outputs.sha }}
-      - id: arch
-        env:
-          PLATFORM: ${{ matrix.arch.platform }}
-        run: echo "pair=${PLATFORM//\//-}" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        with:
+          version: ${{ env.BUILDX_VERSION }}
+          driver-opts: image=${{ env.BUILDKIT_IMAGE }}
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
-          registry: ${{ env.REGISTRY }}
+          registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: build
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
-          context: .
+          # BuildKit resolves this Git context itself. Its configSource commit
+          # digest is checked later; a local-context VCS label is insufficient.
+          context: https://github.com/dodial582/broauth.git#${{ needs.gate.outputs.sha }}
+          github-token: ${{ github.token }}
           file: ${{ matrix.target.dockerfile }}
           platforms: ${{ matrix.arch.platform }}
           labels: org.opencontainers.image.revision=${{ needs.gate.outputs.sha }}
-          outputs: type=image,name=${{ env.REGISTRY }}/${{ needs.gate.outputs.owner }}/${{ matrix.target.image }},push-by-digest=true,name-canonical=true,push=true
-          provenance: mode=max
-          sbom: true
-          cache-from: type=gha,scope=${{ matrix.target.image }}-${{ steps.arch.outputs.pair }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.target.image }}-${{ steps.arch.outputs.pair }}
-      - name: record the digest for the manifest list
+          outputs: type=image,name=ghcr.io/dodial582/${{ matrix.target.image }},push-by-digest=true,name-canonical=true,push=true
+          provenance: mode=max,version=v1
+          sbom: generator=docker.io/docker/buildkit-syft-scanner@sha256:ae4f3b554449e7e25548e7d8ccc029d17357348e30c6e3df01b92bc93654d6a9 # stable-1 resolved 2026-09-27
+      - name: record the immutable platform digest only
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
-          mkdir -p "$RUNNER_TEMP/digests"
-          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+          python3 - <<'PY'
+          import os, pathlib, re
+          digest = os.environ['DIGEST']
+          assert re.fullmatch(r'sha256:[0-9a-f]{64}', digest), 'invalid build digest'
+          directory = pathlib.Path(os.environ['RUNNER_TEMP']) / 'digests'
+          directory.mkdir()
+          (directory / digest[7:]).touch()
+          PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: digests-${{ matrix.target.image }}-${{ steps.arch.outputs.pair }}
+          name: digests-${{ matrix.target.image }}-${{ strategy.job-index }}
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 90
 
   publish:
-    name: publish multi-arch, sign, attest (${{ matrix.image }})
+    name: stage and sign ${{ matrix.image }}
     needs: [gate, images]
-    if: github.event_name == 'workflow_run' && needs.gate.outputs.tested == 'true'
+    if: needs.gate.outputs.channel == 'edge'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write
-      id-token: write
-      attestations: write
+      id-token: write # cosign keyless signing only
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
-        image:
-          - broauth-server
-          - broauth-signer
-          - broauth-dkg-setup
-          - broauth-admin-setup
-          - broauth-admin-disable-user
-          - broauth-patroni
+        image: ${{ fromJSON(needs.gate.outputs.images) }}
     env:
-      IMAGE: ghcr.io/${{ needs.gate.outputs.owner }}/${{ matrix.image }}
+      IMAGE: ghcr.io/dodial582/${{ matrix.image }}
+      SOURCE_SHA: ${{ needs.gate.outputs.sha }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # Only digest records from THIS explicit run are downloaded. No PR or
+      # workflow_run artifact, executable or source file is consumed.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: digests-${{ matrix.image }}-*
           merge-multiple: true
           path: ${{ runner.temp }}/digests
-      - name: both architectures were built
-        run: |
-          count=$(find "$RUNNER_TEMP/digests" -type f | wc -l)
-          if [ "$count" -ne 2 ]; then
-            echo "::error::expected 2 platform digests (amd64, arm64), found $count"
-            exit 1
-          fi
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        with:
+          version: ${{ env.BUILDX_VERSION }}
+          driver-opts: image=${{ env.BUILDKIT_IMAGE }}
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
-          registry: ${{ env.REGISTRY }}
+          registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - id: meta
-        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
-        with:
-          images: ${{ env.IMAGE }}
-          tags: |
-            type=raw,value=sha-${{ needs.gate.outputs.sha }}
-            type=raw,value=edge,enable=${{ needs.gate.outputs.edge == 'true' }}
-            type=raw,value=${{ needs.gate.outputs.version }},enable=${{ needs.gate.outputs.version != '' }}
-      - name: join the platform images into one multi-arch tag
-        working-directory: ${{ runner.temp }}/digests
-        run: |
-          # shellcheck disable=SC2046
-          docker buildx imagetools create \
-            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
-            $(printf "$IMAGE@sha256:%s " *)
       - id: index
-        name: resolve the manifest list digest, and require both platforms in it
+        name: join only into a run-scoped candidate index
         env:
-          SHA: ${{ needs.gate.outputs.sha }}
+          COMPONENT: ${{ matrix.image }}
         run: |
-          raw=$(docker buildx imagetools inspect "$IMAGE:sha-$SHA" --raw)
-          for platform in amd64 arm64; do
-            jq -e --arg a "$platform" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $a)' <<< "$raw" > /dev/null \
-              || { echo "::error::$IMAGE:sha-$SHA has no linux/$platform image"; exit 1; }
-          done
-          digest=$(docker buildx imagetools inspect "$IMAGE:sha-$SHA" --format '{{json .Manifest}}' | jq -r .digest)
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          python3 scripts/release_verify.py stage --image "$COMPONENT" --source "$SOURCE_SHA" \
+            --directory "$RUNNER_TEMP/digests" --output-dir "$RUNNER_TEMP/indexes"
       - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
-      - name: sign the manifest list and every platform image (keyless, bound to this workflow)
-        env:
-          DIGEST: ${{ steps.index.outputs.digest }}
-        run: cosign sign --yes --recursive "$IMAGE@$DIGEST"
-      # GitHub stores these attestations only for public repositories (and
-      # Enterprise ones). On this private repository the first release built,
-      # joined and cosign-signed every image, then failed here with "Failed to
-      # persist attestation: Feature not available for user-owned private
-      # repositories", and fail-fast cancelled every other publish job. The
-      # cosign signature above, and the SBOM and provenance buildx attaches to
-      # each image, do not depend on this step.
-      - if: ${{ !github.event.repository.private }}
-        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
-          subject-name: ${{ env.IMAGE }}
-          subject-digest: ${{ steps.index.outputs.digest }}
-          push-to-registry: true
+          cosign-release: ${{ env.COSIGN_VERSION }}
+      - name: cryptographically sign and verify the exact candidate index
+        env:
+          INDEX_DIGEST: ${{ steps.index.outputs.digest }}
+        run: |
+          cosign sign --yes --recursive "$IMAGE@$INDEX_DIGEST"
+          python3 - <<'PY'
+          import os, sys
+          sys.path.insert(0, 'scripts')
+          from release_verify import command, signature_flags
+          command(['cosign', 'verify', *signature_flags(os.environ['GITHUB_SHA']),
+                   os.environ['IMAGE'] + '@' + os.environ['INDEX_DIGEST']])
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: indexes-${{ matrix.image }}
+          path: ${{ runner.temp }}/indexes/*.json
+          if-no-files-found: error
+          retention-days: 90
 
   smoke:
-    name: deploy the published images and log in through them (${{ matrix.runner }})
+    name: verify all components and smoke linux/${{ matrix.arch.name }}
     needs: [gate, publish]
-    # Build path only. A tag promotes the already-smoke-tested main build
-    # unchanged (same digest), so there is nothing new to smoke on a tag.
-    if: github.event_name == 'workflow_run' && needs.gate.outputs.tested == 'true'
-    # On both architectures: each runner pulls the multi-arch tag and gets its
-    # own platform's image, so an arm64 image that builds but cannot serve a
-    # login fails the release too.
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    if: needs.gate.outputs.channel == 'edge'
+    runs-on: ${{ matrix.arch.runner }}
     permissions:
       contents: read
       packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        arch:
+          - name: amd64
+            runner: ubuntu-24.04
+          - name: arm64
+            runner: ubuntu-24.04-arm
     env:
-      BROAUTH_REGISTRY: ghcr.io/${{ needs.gate.outputs.owner }}
-      BROAUTH_VERSION: sha-${{ needs.gate.outputs.sha }}
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_SHA: ${{ needs.gate.outputs.sha }}
+      CI_RUN_ID: ${{ needs.gate.outputs.ci_run_id }}
+      ARCH: ${{ matrix.arch.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.gate.outputs.sha }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: indexes-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/indexes
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
-          registry: ${{ env.REGISTRY }}
+          registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
-      - name: every image verifies against this workflow's identity
-        env:
-          IDENTITY: ^https://github.com/${{ github.repository }}/.github/workflows/release.yml@
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+      - name: verify every inventory component by immutable digest
         run: |
-          for image in broauth-server broauth-signer broauth-dkg-setup broauth-admin-setup; do
-            cosign verify "$BROAUTH_REGISTRY/$image:$BROAUTH_VERSION" \
-              --certificate-identity-regexp "$IDENTITY" \
-              --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
-            echo "verified $image"
-          done
-      - name: deploy from the registry, never building
+          python3 scripts/release_verify.py verify --indexes "$RUNNER_TEMP/indexes" \
+            --source "$SOURCE_SHA" --workflow-sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" \
+            --ci-run-id "$CI_RUN_ID" --output "$RUNNER_TEMP/smoke-$ARCH.json" \
+            --compose "$RUNNER_TEMP/release-digests.yml"
+      - name: deploy only digest-pinned verified images on this ephemeral runner
         run: |
-          # The compose files carry no secrets (DESIGN_DELTA #185); this smoke
-          # run generates its own throwaway set into a .env this runner
-          # discards with the job.
           ./scripts/init-secrets.sh
-          docker compose -f docker-compose.yml -f docker-compose.release.yml up -d --wait --no-build
+          docker compose -f docker-compose.yml -f "$RUNNER_TEMP/release-digests.yml" up -d --wait --no-build
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "24"
-      - name: register, log in, complete OIDC, verify the ID token (examples/quickstart.mjs)
+      - name: register, log in, complete OIDC and verify the ID token
         run: |
           npm --prefix sdk/broauth-client ci
           npm --prefix sdk/broauth-client run build
           node examples/quickstart.mjs
+      # A smoke record is uploaded only after both cryptographic verification
+      # and the real runtime flow passed. finalize requires both architectures.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: smoke-${{ matrix.arch.name }}
+          path: ${{ runner.temp }}/smoke-${{ matrix.arch.name }}.json
+          if-no-files-found: error
+          retention-days: 90
       - name: logs on failure
         if: failure()
-        run: docker compose -f docker-compose.yml -f docker-compose.release.yml logs
-      - name: tear down (ephemeral runner)
+        run: docker compose -f docker-compose.yml -f "$RUNNER_TEMP/release-digests.yml" logs
+      - name: tear down this ephemeral runner only
         if: always()
-        run: docker compose -f docker-compose.yml -f docker-compose.release.yml down -v
+        run: docker compose -f docker-compose.yml -f "$RUNNER_TEMP/release-digests.yml" down -v
 
-  # Tag path (build once, promote by retag). A v*.*.* tag does NOT rebuild:
-  # 1.0.0-RC1 rebuilt db4d342 and got a divergent index digest (fc85b64e vs the
-  # tested eaea8c28) - the per-arch runtime images were byte-identical, only the
-  # provenance/SBOM attestation manifests differed, but the index an auditor
-  # pins by digest still differed (DESIGN_DELTA #167). Instead, promote the
-  # already-built, already-smoke-tested `sha-<commit>` index to the version tag.
-  # `imagetools create` copies the index unchanged, so the version tag carries
-  # the SAME digest (attestations included) as the tested build - proven with
-  # `imagetools create --dry-run` locally. Fail-closed: if the tested build is
-  # absent, or the promoted digest is not identical, it errors rather than
-  # publishing something unverified.
-  #
-  # NOTE: this tag path has not yet run in CI (the account's Actions billing is
-  # currently blocked, so no release can run at all); the promotion mechanism is
-  # locally proven and every step is fail-closed. It must be observed on the
-  # first RC2 tag once billing is restored - see DESIGN_DELTA #167.
-  promote:
-    name: promote the tested build to the version tag (${{ matrix.image }})
-    needs: gate
-    if: github.event_name == 'push'
+  finalize:
+    name: complete the verified immutable edge set
+    needs: [gate, publish, smoke]
+    if: needs.gate.outputs.channel == 'edge'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      actions: read # exact-source CI and main are rechecked before/after tagging
       packages: write
-      id-token: write
-    strategy:
-      fail-fast: true
-      matrix:
-        image:
-          - broauth-server
-          - broauth-signer
-          - broauth-dkg-setup
-          - broauth-admin-setup
-          - broauth-admin-disable-user
-          - broauth-patroni
+      id-token: write # signed completion manifest
     env:
-      IMAGE: ghcr.io/${{ needs.gate.outputs.owner }}/${{ matrix.image }}
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_SHA: ${{ needs.gate.outputs.sha }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: smoke-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/smoke
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        with:
+          version: ${{ env.BUILDX_VERSION }}
+          driver-opts: image=${{ env.BUILDKIT_IMAGE }}
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
-          registry: ${{ env.REGISTRY }}
+          registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: the tested sha-<commit> build must already exist
-        env:
-          SHA: ${{ needs.gate.outputs.sha }}
-        run: |
-          docker buildx imagetools inspect "$IMAGE:sha-$SHA" >/dev/null 2>&1 || {
-            echo "::error::$IMAGE:sha-$SHA not found - a version tag must point at a commit whose main-branch release already built and smoke-tested it (build once, promote by retag)."
-            exit 1
-          }
-      - name: promote that index to the version tag (same digest, no rebuild)
-        env:
-          SHA: ${{ needs.gate.outputs.sha }}
-          VERSION: ${{ needs.gate.outputs.version }}
-        run: docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE:sha-$SHA"
-      - id: index
-        name: the promoted digest must equal the tested digest
-        env:
-          SHA: ${{ needs.gate.outputs.sha }}
-          VERSION: ${{ needs.gate.outputs.version }}
-        run: |
-          tested=$(docker buildx imagetools inspect "$IMAGE:sha-$SHA" --format '{{json .Manifest}}' | jq -r .digest)
-          promoted=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)
-          if [ "$promoted" != "$tested" ]; then
-            echo "::error::promotion produced $promoted but the tested build is $tested - not identical"
-            exit 1
-          fi
-          echo "digest=$promoted" >> "$GITHUB_OUTPUT"
-          echo "::notice::$IMAGE:$VERSION promoted from the tested sha-$SHA build at $promoted"
       - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
-      - name: sign the version ref (same digest as the tested, already-signed build)
-        env:
-          DIGEST: ${{ steps.index.outputs.digest }}
-        run: cosign sign --yes --recursive "$IMAGE@$DIGEST"
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+      - name: require both smoke jobs to have verified the identical complete set
+        run: |
+          python3 scripts/release_verify.py combine-smoke --directory "$RUNNER_TEMP/smoke" \
+            --source "$SOURCE_SHA" --output "$RUNNER_TEMP/verified-set.json"
+      - name: recheck exact source and CI before any customer-facing tag
+        run: |
+          python3 scripts/release_gate.py --source "$SOURCE_SHA" --channel edge --output "$RUNNER_TEMP/recheck.json"
+      - name: promote verified digests to immutable source tags, never edge
+        run: |
+          python3 scripts/release_verify.py promote --manifest "$RUNNER_TEMP/verified-set.json" \
+            --tag "sha-$SOURCE_SHA" --channel edge --output "$RUNNER_TEMP/release-set.json"
+      - name: recheck main before declaring this set complete
+        run: |
+          python3 scripts/release_gate.py --source "$SOURCE_SHA" --channel edge --output "$RUNNER_TEMP/recheck.json"
+      - name: sign and verify the completion manifest
+        run: |
+          cosign sign-blob --yes --bundle "$RUNNER_TEMP/release-set.sigstore.json" "$RUNNER_TEMP/release-set.json"
+          python3 - <<'PY'
+          import os, sys
+          sys.path.insert(0, 'scripts')
+          from release_verify import command, signature_flags
+          root = os.environ['RUNNER_TEMP']
+          command(['cosign', 'verify-blob', '--bundle', root + '/release-set.sigstore.json',
+                   *signature_flags(os.environ['GITHUB_SHA']), root + '/release-set.json'])
+          PY
+      # This is the completion marker. Candidate/source tags alone are not one.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: complete-edge-release-set
+          path: |
+            ${{ runner.temp }}/release-set.json
+            ${{ runner.temp }}/release-set.sigstore.json
+          if-no-files-found: error
+          retention-days: 90
+
+  promote:
+    name: promote a completed edge set to the existing version tag
+    needs: gate
+    if: needs.gate.outputs.channel == 'version'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read # authenticated completion artifact from the exact source
+      packages: write
+      id-token: write # signs only the new completion manifest; images are unchanged
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_SHA: ${{ needs.gate.outputs.sha }}
+      VERSION: ${{ needs.gate.outputs.version }}
+      VERSION_TAG: ${{ inputs.version_tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        with:
+          version: ${{ env.BUILDX_VERSION }}
+          driver-opts: image=${{ env.BUILDKIT_IMAGE }}
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+      - name: require an authenticated successful exact-source completion manifest
+        run: |
+          python3 scripts/release_verify.py find-complete --source "$SOURCE_SHA" --directory "$RUNNER_TEMP/completed-edge"
+      - name: recheck the exact tag target, lineage and CI
+        run: |
+          python3 scripts/release_gate.py --source "$SOURCE_SHA" --channel version \
+            --version-tag "$VERSION_TAG" --output "$RUNNER_TEMP/recheck.json"
+      - name: promote only authenticated immutable digests, refusing tag overwrite
+        run: |
+          python3 scripts/release_verify.py promote --manifest "$RUNNER_TEMP/completed-edge/release-set.json" \
+            --tag "$VERSION" --channel version --output "$RUNNER_TEMP/release-set.json"
+      - name: recheck the Git tag before declaring version completion
+        run: |
+          python3 scripts/release_gate.py --source "$SOURCE_SHA" --channel version \
+            --version-tag "$VERSION_TAG" --output "$RUNNER_TEMP/recheck.json"
+      - name: sign and verify version completion without rebuilding or resigning images
+        run: |
+          cosign sign-blob --yes --bundle "$RUNNER_TEMP/release-set.sigstore.json" "$RUNNER_TEMP/release-set.json"
+          python3 - <<'PY'
+          import os, sys
+          sys.path.insert(0, 'scripts')
+          from release_verify import command, signature_flags
+          root = os.environ['RUNNER_TEMP']
+          command(['cosign', 'verify-blob', '--bundle', root + '/release-set.sigstore.json',
+                   *signature_flags(os.environ['GITHUB_SHA']), root + '/release-set.json'])
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: complete-version-release-set
+          path: |
+            ${{ runner.temp }}/release-set.json
+            ${{ runner.temp }}/release-set.sigstore.json
+          if-no-files-found: error
+          retention-days: 90

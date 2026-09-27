@@ -463,3 +463,7 @@ jobs:
         run: |
           python3 scripts/test-action-pins.py
           python3 scripts/check-action-pins.py
+      - name: explicit release trust boundary and falsification
+        run: |
+          python3 scripts/check-release-workflow.py
+          python3 scripts/test-release-control.py

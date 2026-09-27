@@ -13,8 +13,8 @@
 # Rules:
 #   1. rust-toolchain.toml sets `channel = "<X.Y.Z>"` - an exact version.
 #   2. Every `dtolnay/rust-toolchain` step in .github/workflows names that
-#      version (`@master` with `toolchain: "<X.Y.Z>"`). The one exception is
-#      `@nightly`, allowed only in the fuzz job, which needs it.
+#      version through its explicit toolchain input. Action code is separately
+#      pinned by check-action-pins.py. Only fuzz may request nightly.
 #   3. Every Dockerfile `FROM rust:...` uses `rust:<X.Y.Z>-...`.
 #   4. Every Dockerfile `FROM` (other than a named build stage) is pinned by
 #      `@sha256:` digest.
@@ -49,13 +49,11 @@ for wf in sorted(glob.glob(".github/workflows/*.yml")):
         steps += 1
         ref = u.group(1)
         where = f"{wf}:{i + 1} (job {job})"
-        if ref == "nightly":
-            if job != "fuzz":
-                fail.append(f"{where}: @nightly is allowed only in the fuzz job")
-            continue
         block = "\n".join(lines[i + 1:i + 6])
         t = re.search(r'toolchain:\s*"?([0-9A-Za-z.\-]+)"?', block)
         got = t.group(1) if t else ref
+        if got == "nightly" and job == "fuzz":
+            continue
         if got != want:
             fail.append(f"{where}: toolchain {got!r}, rust-toolchain.toml says {want!r}")
 

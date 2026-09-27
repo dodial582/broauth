@@ -26,7 +26,7 @@ jobs:
     outputs:
       code: ${{ steps.classify.outputs.code }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - id: classify
@@ -83,8 +83,8 @@ jobs:
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master action code; Rust version set by toolchain input
         with:
           toolchain: "1.98.1" # = rust-toolchain.toml (scripts/check-toolchain.sh)
           components: clippy, rustfmt
@@ -121,7 +121,7 @@ jobs:
       # skipped tests fail, and coarse floors catch catastrophic count drops.
       # Individual passing test additions or deletions need no floor edit.
       # Pinned like the sdk job; without it the runner's default Node 20 is used.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "24"
       - name: verifier guard rejects missing modules and large-output false failures
@@ -178,8 +178,8 @@ jobs:
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master action code; Rust version set by toolchain input
         with:
           toolchain: "1.98.1" # = rust-toolchain.toml (scripts/check-toolchain.sh)
       # e2e_real_processes.rs spawns the real broauth-server/dkg-setup/
@@ -227,8 +227,8 @@ jobs:
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master action code; Rust version set by toolchain input
         with:
           toolchain: "1.98.1" # = rust-toolchain.toml (scripts/check-toolchain.sh)
       # No secret ships in this repository any more (DESIGN_DELTA #185): the
@@ -261,8 +261,8 @@ jobs:
       matrix:
         node: ["22", "24"]
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: ${{ matrix.node }}
       - name: npm ci and build
@@ -278,8 +278,8 @@ jobs:
     name: cargo-deny (licenses, advisories, bans, sources)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master action code; Rust version set by toolchain input
         with:
           toolchain: "1.98.1" # = rust-toolchain.toml (scripts/check-toolchain.sh)
       - name: install cargo-deny
@@ -300,7 +300,7 @@ jobs:
     name: k8s manifest static assertions (cluster-free)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: static assertions ran, and none were skipped
         run: ./scripts/check-k8s-manifests.sh
 
@@ -310,8 +310,10 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@be39649afda95dbf70f87cce95f68b8d5797b296 # nightly action code; compiler remains nightly
+        with:
+          toolchain: nightly
       - name: install cargo-fuzz
         run: cargo +nightly install cargo-fuzz --locked
       - name: broauth-token fuzz targets
@@ -344,12 +346,12 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Pinned to match docker/broauth-server.Dockerfile's rust:1.98-bookworm.
       # This runner's toolchain does NOT decide the bundle's bytes - the drift
       # check builds inside that container - but keeping clippy on the same
       # compiler the image ships avoids lint drift between the two.
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master action code; Rust version set by toolchain input
         with:
           toolchain: "1.98.1" # = rust-toolchain.toml (scripts/check-toolchain.sh)
           components: clippy
@@ -397,7 +399,7 @@ jobs:
     name: committed-secret scan (allowlist-based)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: secret patterns checked, each controlled, none skipped
         run: ./scripts/check-no-secrets.sh
 
@@ -415,7 +417,7 @@ jobs:
     name: "every #[ignore] carries a reason"
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: "no bare #[ignore], controlled, count-checked"
         run: ./scripts/check-ignore-reasons.sh
 
@@ -434,7 +436,7 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: every cited commit resolves; every cited run is recorded, 0-step runs cited as such
@@ -451,9 +453,17 @@ jobs:
   # runtime base floated by tag (docs/DESIGN_DELTA.md #175). Falsified locally
   # (never in CI yet; see docs/CI_FALSIFICATION_PLAN.md).
   toolchain-pins:
-    name: one pinned toolchain, digest-pinned base images
+    name: pinned toolchain, base images and Actions
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: toolchain and base-image pins agree
         run: ./scripts/check-toolchain.sh
+      - name: immutable Actions references, including guard regressions
+        run: |
+          python3 scripts/test-action-pins.py
+          python3 scripts/check-action-pins.py
+      - name: explicit release trust boundary and falsification
+        run: |
+          python3 scripts/check-release-workflow.py
+          python3 scripts/test-release-control.py

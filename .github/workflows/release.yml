@@ -26,7 +26,7 @@ permissions:
   contents: read
 
 # Serialize this workflow's own mutations. GHCR has no transaction spanning six
-# repositories; only the final signed release-set artifact declares completion.
+# repositories; only the verified signed OCI release-set declares completion.
 concurrency:
   group: broauth-release-control-plane
   cancel-in-progress: false
@@ -244,32 +244,23 @@ jobs:
             --source "$SOURCE_SHA" --workflow-sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" \
             --ci-run-id "$CI_RUN_ID" --output "$RUNNER_TEMP/smoke-$ARCH.json" \
             --compose "$RUNNER_TEMP/release-digests.yml"
-      - name: deploy only digest-pinned verified images on this ephemeral runner
-        run: |
-          ./scripts/init-secrets.sh
-          docker compose -f docker-compose.yml -f "$RUNNER_TEMP/release-digests.yml" up -d --wait --no-build
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "24"
-      - name: register, log in, complete OIDC and verify the ID token
+      - name: all six native component evidence classes
         run: |
           npm --prefix sdk/broauth-client ci
           npm --prefix sdk/broauth-client run build
-          node examples/quickstart.mjs
-      # A smoke record is uploaded only after both cryptographic verification
-      # and the real runtime flow passed. finalize requires both architectures.
+          python3 scripts/release_smoke.py run --candidate "$RUNNER_TEMP/smoke-$ARCH.json" \
+            --arch "$ARCH" --output "$RUNNER_TEMP/evidence-$ARCH.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: smoke-${{ matrix.arch.name }}
-          path: ${{ runner.temp }}/smoke-${{ matrix.arch.name }}.json
+          path: |
+            ${{ runner.temp }}/smoke-${{ matrix.arch.name }}.json
+            ${{ runner.temp }}/evidence-${{ matrix.arch.name }}.json
           if-no-files-found: error
           retention-days: 90
-      - name: logs on failure
-        if: failure()
-        run: docker compose -f docker-compose.yml -f "$RUNNER_TEMP/release-digests.yml" logs
-      - name: tear down this ephemeral runner only
-        if: always()
-        run: docker compose -f docker-compose.yml -f "$RUNNER_TEMP/release-digests.yml" down -v
 
   finalize:
     name: complete the verified immutable edge set
@@ -310,45 +301,92 @@ jobs:
         run: |
           python3 scripts/release_verify.py combine-smoke --directory "$RUNNER_TEMP/smoke" \
             --source "$SOURCE_SHA" --output "$RUNNER_TEMP/verified-set.json"
+          python3 scripts/release_smoke.py combine --directory "$RUNNER_TEMP/smoke" --output "$RUNNER_TEMP/evidence.json"
       - name: recheck exact source and CI before any customer-facing tag
         run: |
           python3 scripts/release_gate.py --source "$SOURCE_SHA" --channel edge --output "$RUNNER_TEMP/recheck.json"
       - name: promote verified digests to immutable source tags, never edge
         run: |
           python3 scripts/release_verify.py promote --manifest "$RUNNER_TEMP/verified-set.json" \
-            --tag "sha-$SOURCE_SHA" --channel edge --output "$RUNNER_TEMP/release-set.json"
+            --tag "sha-$SOURCE_SHA" --channel edge --evidence "$RUNNER_TEMP/evidence.json" --output "$RUNNER_TEMP/promoted-set.json"
       - name: recheck main before declaring this set complete
         run: |
           python3 scripts/release_gate.py --source "$SOURCE_SHA" --channel edge --output "$RUNNER_TEMP/recheck.json"
-      - name: sign and verify the completion manifest
+      - name: publish sign and reverify the dedicated OCI release-set
         run: |
-          cosign sign-blob --yes --bundle "$RUNNER_TEMP/release-set.sigstore.json" "$RUNNER_TEMP/release-set.json"
-          python3 - <<'PY'
-          import os, sys
-          sys.path.insert(0, 'scripts')
-          from release_verify import command, signature_flags
-          root = os.environ['RUNNER_TEMP']
-          command(['cosign', 'verify-blob', '--bundle', root + '/release-set.sigstore.json',
-                   *signature_flags(os.environ['GITHUB_SHA']), root + '/release-set.json'])
-          PY
-      # This is the completion marker. Candidate/source tags alone are not one.
+          python3 scripts/release_set.py complete --candidate "$RUNNER_TEMP/promoted-set.json" \
+            --evidence "$RUNNER_TEMP/evidence.json" --channel edge --output "$RUNNER_TEMP/release-set.json"
+      # Secondary convenience copy. The verified signed OCI digest is authoritative.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        continue-on-error: true
         with:
           name: complete-edge-release-set
           path: |
             ${{ runner.temp }}/release-set.json
-            ${{ runner.temp }}/release-set.sigstore.json
+          if-no-files-found: error
+          retention-days: 90
+
+  qualify:
+    name: dedicated Patroni HA qualification linux/${{ matrix.arch.name }}
+    needs: gate
+    if: needs.gate.outputs.channel == 'version'
+    runs-on: ${{ matrix.arch.runner }}
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        arch:
+          - name: amd64
+            runner: ubuntu-24.04
+          - name: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_SHA: ${{ needs.gate.outputs.sha }}
+      ARCH: ${{ matrix.arch.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+      - name: resolve the signed durable edge set
+        run: |
+          python3 scripts/release_verify.py find-complete --source "$SOURCE_SHA" --directory "$RUNNER_TEMP/completed-edge"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - name: dedicated exact-digest failover and authentication traffic
+        run: |
+          npm --prefix sdk/broauth-client ci
+          npm --prefix sdk/broauth-client run build
+          python3 scripts/release_ha.py --release-set "$RUNNER_TEMP/completed-edge/release-set.json" \
+            --arch "$ARCH" --output "$RUNNER_TEMP/ha-$ARCH.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ha-${{ matrix.arch.name }}
+          path: ${{ runner.temp }}/ha-${{ matrix.arch.name }}.json
           if-no-files-found: error
           retention-days: 90
 
   promote:
     name: promote a completed edge set to the existing version tag
-    needs: gate
+    needs: [gate, qualify]
     if: needs.gate.outputs.channel == 'version'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      actions: read # authenticated completion artifact from the exact source
+      actions: read # independent exact-source CI/producer metadata correlation
       packages: write
       id-token: write # signs only the new completion manifest; images are unchanged
     env:
@@ -374,36 +412,43 @@ jobs:
         with:
           cosign-release: ${{ env.COSIGN_VERSION }}
       - name: require an authenticated successful exact-source completion manifest
+        id: completed
         run: |
           python3 scripts/release_verify.py find-complete --source "$SOURCE_SHA" --directory "$RUNNER_TEMP/completed-edge"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: ha-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/ha
+      - name: require both dedicated native HA results
+        run: python3 scripts/release_smoke.py combine --ha --directory "$RUNNER_TEMP/ha" --output "$RUNNER_TEMP/ha.json"
       - name: recheck the exact tag target, lineage and CI
         run: |
           python3 scripts/release_gate.py --source "$SOURCE_SHA" --channel version \
             --version-tag "$VERSION_TAG" --output "$RUNNER_TEMP/recheck.json"
       - name: promote only authenticated immutable digests, refusing tag overwrite
+        env:
+          PARENT_REF: ${{ steps.completed.outputs.release_set_ref }}
         run: |
-          python3 scripts/release_verify.py promote --manifest "$RUNNER_TEMP/completed-edge/release-set.json" \
-            --tag "$VERSION" --channel version --output "$RUNNER_TEMP/release-set.json"
+          python3 scripts/release_verify.py promote --manifest "$RUNNER_TEMP/completed-edge/candidate.json" \
+            --tag "$VERSION" --channel version --parent-release-set "$PARENT_REF" \
+            --evidence "$RUNNER_TEMP/completed-edge/evidence.json" --ha "$RUNNER_TEMP/ha.json" --output "$RUNNER_TEMP/promoted-set.json"
       - name: recheck the Git tag before declaring version completion
         run: |
           python3 scripts/release_gate.py --source "$SOURCE_SHA" --channel version \
             --version-tag "$VERSION_TAG" --output "$RUNNER_TEMP/recheck.json"
-      - name: sign and verify version completion without rebuilding or resigning images
+      - name: publish sign and reverify the dedicated OCI release-set
+        env:
+          PARENT_DIGEST: ${{ steps.completed.outputs.release_set_digest }}
         run: |
-          cosign sign-blob --yes --bundle "$RUNNER_TEMP/release-set.sigstore.json" "$RUNNER_TEMP/release-set.json"
-          python3 - <<'PY'
-          import os, sys
-          sys.path.insert(0, 'scripts')
-          from release_verify import command, signature_flags
-          root = os.environ['RUNNER_TEMP']
-          command(['cosign', 'verify-blob', '--bundle', root + '/release-set.sigstore.json',
-                   *signature_flags(os.environ['GITHUB_SHA']), root + '/release-set.json'])
-          PY
+          python3 scripts/release_set.py complete --candidate "$RUNNER_TEMP/promoted-set.json" \
+            --evidence "$RUNNER_TEMP/completed-edge/evidence.json" --ha "$RUNNER_TEMP/ha.json" \
+            --parent "$PARENT_DIGEST" --channel version --version "$VERSION" --output "$RUNNER_TEMP/release-set.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        continue-on-error: true
         with:
           name: complete-version-release-set
           path: |
             ${{ runner.temp }}/release-set.json
-            ${{ runner.temp }}/release-set.sigstore.json
           if-no-files-found: error
           retention-days: 90

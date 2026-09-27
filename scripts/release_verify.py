@@ -9,7 +9,6 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -40,12 +39,14 @@ def checked_json(raw, digest):
 
 
 def signature_flags(workflow_sha):
-    require(SHA.fullmatch(workflow_sha or '') is not None, 'invalid producer workflow SHA')
-    return ['--certificate-identity', IDENTITY, '--certificate-oidc-issuer', ISSUER,
+    require(workflow_sha is None or SHA.fullmatch(workflow_sha or '') is not None, 'invalid producer workflow SHA')
+    flags = ['--certificate-identity', IDENTITY, '--certificate-oidc-issuer', ISSUER,
             '--certificate-github-workflow-repository', REPOSITORY,
             '--certificate-github-workflow-ref', 'refs/heads/main',
-            '--certificate-github-workflow-sha', workflow_sha,
             '--certificate-github-workflow-trigger', 'workflow_dispatch']
+    if workflow_sha is not None:
+        flags += ['--certificate-github-workflow-sha', workflow_sha]
+    return flags
 
 
 def command(args):
@@ -59,15 +60,19 @@ def command(args):
 
 
 class Registry:
-    """Pull-only GHCR client. Mutations use an explicitly gated Docker command."""
-    def __init__(self, image):
+    """GHCR reads; push tokens are gated and restricted to release-set artifacts."""
+    def __init__(self, image, write=False):
         self.image = image
-        require(image in {c['image'] for c in components()}, 'unknown registry component')
+        require(image in {c['image'] for c in components()} | {'broauth-release-set'}, 'unknown registry component')
+        if write:
+            mutations_allowed()
+            require(image == 'broauth-release-set', 'HTTP registry writes are limited to release-set artifacts')
         token = os.environ.get('GH_TOKEN', '')
         actor = os.environ.get('GITHUB_ACTOR', '')
         require(token and actor, 'GH_TOKEN and GITHUB_ACTOR required for private registry reads')
         auth = base64.b64encode(f'{actor}:{token}'.encode()).decode()
-        query = urlencode({'service': 'ghcr.io', 'scope': f'repository:dodial582/{image}:pull'})
+        scope = 'pull,push' if write else 'pull'
+        query = urlencode({'service': 'ghcr.io', 'scope': f'repository:dodial582/{image}:{scope}'})
         request = Request('https://ghcr.io/token?' + query, headers={'Authorization': 'Basic ' + auth})
         try:
             with urlopen(request, timeout=30) as response:
@@ -271,41 +276,19 @@ def stage(image, directory, source, workflow_sha, run_id, attempt, run=command):
 
 
 def find_complete(api, source, directory, run=command, registry_factory=Registry):
-    repository_id = api.get(f'repos/{REPOSITORY}')['id']
-    query = urlencode({'head_sha': source, 'event': 'workflow_dispatch', 'branch': 'main', 'status': 'success'})
-    runs = api.pages(f'repos/{REPOSITORY}/actions/workflows/release.yml/runs?{query}', 'workflow_runs')
-    for candidate in runs:
-        if not (candidate.get('event') == 'workflow_dispatch' and candidate.get('head_sha') == source
-                and candidate.get('head_branch') == 'main' and candidate.get('status') == 'completed'
-                and candidate.get('conclusion') == 'success' and candidate.get('path') == WORKFLOW
-                and candidate.get('repository', {}).get('id') == repository_id
-                and candidate.get('head_repository', {}).get('id') == repository_id):
-            continue
-        artifacts = api.pages(f'repos/{REPOSITORY}/actions/runs/{candidate["id"]}/artifacts', 'artifacts')
-        matches = [a for a in artifacts if a.get('name') == 'complete-edge-release-set' and not a.get('expired')]
-        if len(matches) != 1:
-            continue
-        with tempfile.TemporaryDirectory(prefix='broauth-release-set-') as temporary:
-            run(['gh', 'run', 'download', str(candidate['id']), '--repo', REPOSITORY,
-                 '--name', 'complete-edge-release-set', '--dir', temporary])
-            paths = {p.relative_to(temporary).as_posix(): p for p in Path(temporary).rglob('*') if p.is_file()}
-            require(set(paths) == {'release-set.json', 'release-set.sigstore.json'}, 'unexpected completion artifact files')
-            manifest_path = paths['release-set.json']
-            run(['cosign', 'verify-blob', '--bundle', str(paths['release-set.sigstore.json']),
-                 *signature_flags(source), str(manifest_path)])
-            value = validate_set(json.loads(manifest_path.read_text()), source, 'complete')
-            require(value.get('channel') == 'edge' and value['release_run_id'] == candidate['id'],
-                    'completion artifact is not an exact-source edge publication')
-            require(value.get('smoke_architectures') == ['amd64', 'arm64'], 'both smoke architectures did not complete')
-            # No mutable source tag is trusted; every digest is pulled and its
-            # authenticated content is checked again before version promotion.
-            observed = verify_records(value['components'], source, source, run=run, registry_factory=registry_factory)
-            require(observed == value['components'], 'completion metadata differs from current immutable content')
-            Path(directory).mkdir(parents=True, exist_ok=True)
-            for name, path in paths.items():
-                (Path(directory) / name).write_bytes(path.read_bytes())
-            return value
-    raise PolicyError('no authenticated complete edge set from a successful exact-source main dispatch')
+    """Resolve a dedicated signed OCI record; Actions artifact APIs are never used."""
+    from release_set import RECORD_REPOSITORY, locator, verify, candidate_from_complete
+    identity, value = verify(RECORD_REPOSITORY + ':' + locator(source, 'edge'), source, 'edge', api=api, run=run)
+    destination = Path(directory); destination.mkdir(parents=True, exist_ok=True)
+    (destination/'release-set.json').write_bytes(canonical(value))
+    (destination/'identity.json').write_bytes(canonical(identity))
+    (destination/'candidate.json').write_bytes(canonical(candidate_from_complete(value)))
+    evidence = {c['image']: {kind: item['reports'] for kind, item in c['evidence'].items() if item['requirement']=='REQUIRED'} for c in value['components']}
+    (destination/'evidence.json').write_bytes(canonical(evidence))
+    if os.environ.get('GITHUB_OUTPUT'):
+        with open(os.environ['GITHUB_OUTPUT'], 'a') as stream:
+            stream.write(f'release_set_ref={identity["reference"]}\nrelease_set_digest={identity["digest"]}\n')
+    return value
 
 
 def mutations_allowed():
@@ -344,6 +327,9 @@ def main():
     promote_parser.add_argument('--tag', required=True)
     promote_parser.add_argument('--channel', choices=['edge', 'version'], required=True)
     promote_parser.add_argument('--output', type=Path, required=True)
+    promote_parser.add_argument('--evidence', type=Path, required=True)
+    promote_parser.add_argument('--ha', type=Path)
+    promote_parser.add_argument('--parent-release-set')
     args = parser.parse_args()
     try:
         if args.operation == 'stage':
@@ -366,7 +352,7 @@ def main():
             if args.compose:
                 args.compose.write_text(compose_override(value))
         elif args.operation == 'combine-smoke':
-            files = {p.name: p for p in args.directory.glob('*.json')}
+            files = {p.name: p for p in args.directory.glob('smoke-*.json')}
             require(set(files) == {'smoke-amd64.json', 'smoke-arm64.json'}, 'both smoke results are required')
             first = validate_set(json.loads(files['smoke-amd64.json'].read_text()), args.source, 'verified-candidate')
             second = validate_set(json.loads(files['smoke-arm64.json'].read_text()), args.source, 'verified-candidate')
@@ -377,21 +363,29 @@ def main():
             find_complete(GitHub(), args.source, args.directory)
         elif args.operation == 'promote':
             mutations_allowed()
-            value = validate_set(json.loads(args.manifest.read_text()))
-            require(value.get('smoke_architectures') == ['amd64', 'arm64'], 'promotion lacks both smoke proofs')
-            require(value.get('state') in {'verified-candidate', 'complete'}, 'invalid promotion state')
+            from release_set import construct, verify as verify_release_set, candidate_from_complete
+            evidence = json.loads(args.evidence.read_text())
+            ha = json.loads(args.ha.read_text()) if args.ha else None
+            parent = None
             if args.channel == 'version':
-                require(value.get('state') == 'complete' and value.get('channel') == 'edge', 'version requires a completed edge set')
+                require(args.parent_release_set is not None, 'version requires a signed durable parent')
+                requested = json.loads(args.manifest.read_text())
+                source = requested['source'] if isinstance(requested['source'], str) else requested['source']['sha']
+                identity, completed = verify_release_set(args.parent_release_set, source, 'edge')
+                value = candidate_from_complete(completed)
                 require(VERSION_TAG.fullmatch('v' + args.tag), 'invalid version tag')
+                parent = identity['digest']
                 value['version'] = args.tag
             else:
-                require(args.tag == 'sha-' + value['source'], 'edge channel only creates immutable source tags')
+                require(not args.parent_release_set and not args.ha, 'edge forbids version/HA parent inputs')
+                value = validate_set(json.loads(args.manifest.read_text()), state='verified-candidate')
+                require(args.tag == 'sha-' + value['source'], 'edge only creates immutable source tags')
+            # Evidence and exact metadata must qualify BEFORE the first image alias write.
+            qualified = construct(value, evidence, GitHub(), args.channel, args.tag if args.channel=='version' else None, parent, ha)
             promote(value, args.tag)
-            value['state'] = 'complete'
-            value['channel'] = args.channel
-            value['completed_release_run_id'] = int(os.environ['GITHUB_RUN_ID'])
-            value['completion_workflow_sha'] = os.environ['GITHUB_SHA']
+            value['qualified_release_set'] = qualified
             args.output.write_bytes(canonical(value))
+
         return 0
     except (PolicyError, OSError, ValueError, KeyError) as exc:
         print(f'release verification refused: {exc}', file=sys.stderr)

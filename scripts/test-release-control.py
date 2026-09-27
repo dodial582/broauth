@@ -314,13 +314,15 @@ class PromotionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             manifest = Path(tmp) / 'verified.json'; output = Path(tmp) / 'complete.json'
             manifest.write_bytes(verify.canonical(value))
+            evidence = Path(tmp) / 'evidence.json'; evidence.write_text('{}')
             argv = ['release_verify.py', 'promote', '--manifest', str(manifest), '--tag', 'sha-' + SOURCE,
-                    '--channel', 'edge', '--output', str(output)]
+                    '--channel', 'edge', '--output', str(output), '--evidence', str(evidence)]
             env = {'GITHUB_ACTIONS': 'true', 'GITHUB_EVENT_NAME': 'workflow_dispatch',
                    'GITHUB_REF': 'refs/heads/main', 'GITHUB_REPOSITORY': gate.REPOSITORY,
-                   'GITHUB_RUN_ID': '123', 'GITHUB_SHA': SOURCE}
+                   'GITHUB_RUN_ID': '123', 'GITHUB_RUN_ATTEMPT':'1', 'GITHUB_SHA': SOURCE, 'GH_TOKEN':'fixture'}
             with patch.dict(os.environ, env), patch.object(sys, 'argv', argv), \
-                    patch.object(verify, 'promote', side_effect=gate.PolicyError('halfway failure')):
+                    patch.object(verify, 'promote', side_effect=gate.PolicyError('halfway failure')), \
+                    patch('release_set.construct', return_value={}):
                 self.assertEqual(verify.main(), 1)
             self.assertFalse(output.exists())
 
@@ -329,8 +331,9 @@ class PromotionTests(unittest.TestCase):
             manifest = Path(tmp) / 'candidate.json'; output = Path(tmp) / 'complete.json'
             value = copy.deepcopy(self.value); value['smoke_architectures'] = ['amd64', 'arm64']
             manifest.write_bytes(verify.canonical(value))
+            evidence = Path(tmp) / 'evidence.json'; evidence.write_text('{}')
             argv = ['release_verify.py', 'promote', '--manifest', str(manifest), '--tag', '1.2.3',
-                    '--channel', 'version', '--output', str(output)]
+                    '--channel', 'version', '--output', str(output), '--evidence', str(evidence)]
             env = {'GITHUB_ACTIONS': 'true', 'GITHUB_EVENT_NAME': 'workflow_dispatch',
                    'GITHUB_REF': 'refs/heads/main', 'GITHUB_REPOSITORY': gate.REPOSITORY}
             with patch.dict(os.environ, env), patch.object(sys, 'argv', argv), \
@@ -394,36 +397,32 @@ class CompletionTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0 if shape == 'green' else 1)
                 self.assertEqual((Path(tmp) / 'combined').exists(), shape == 'green')
 
-    def test_authenticated_complete_find_green(self):
-        api = API(); api.run.update(event='workflow_dispatch', path=gate.WORKFLOW)
-        value = copy.deepcopy(self.value); value.update(state='complete', smoke_architectures=['amd64', 'arm64'])
-        calls = []
-        def run(args):
-            calls.append(args)
-            if args[:3] == ['gh', 'run', 'download']:
-                directory = Path(args[-1]); (directory / 'release-set.json').write_bytes(verify.canonical(value))
-                (directory / 'release-set.sigstore.json').write_text('{}')
-        with tempfile.TemporaryDirectory() as tmp:
-            observed = verify.find_complete(api, SOURCE, tmp, run, lambda _: self.oci)
-            self.assertEqual(observed, value)
-        self.assertEqual(calls[1][:2], ['cosign', 'verify-blob'])
-        self.assertEqual(len([c for c in calls if c[:2] == ['cosign', 'verify']]), 6)
+    def test_durable_complete_find_uses_no_actions_artifact_api(self):
+        import release_set
+        fixture_spec = importlib.util.spec_from_file_location('durable_fixtures', Path(__file__).with_name('test-release-set.py'))
+        fixtures = importlib.util.module_from_spec(fixture_spec); fixture_spec.loader.exec_module(fixtures)
+        value, _ = fixtures.fixture()
+        identity = {'reference': release_set.RECORD_REPOSITORY+'@sha256:'+'d'*64, 'digest':'sha256:'+'d'*64}
+        for expired in (False, True):
+            api=API();api.artifacts[0]['expired']=expired
+            with tempfile.TemporaryDirectory() as tmp, patch.object(release_set,'verify',return_value=(identity,value)) as check:
+                observed=verify.find_complete(api,SOURCE,tmp)
+                self.assertEqual(observed,value)
+                self.assertEqual(json.loads((Path(tmp)/'identity.json').read_text()),identity)
+                self.assertTrue((Path(tmp)/'candidate.json').is_file())
+                check.assert_called_once()
+                self.assertEqual(check.call_args.args[0],release_set.RECORD_REPOSITORY+':edge-'+SOURCE)
 
-    def test_untrusted_or_expired_completion_red_before_download(self):
-        for key, bad in [('event', 'workflow_run'), ('event', 'pull_request'), ('head_sha', OTHER),
-                         ('conclusion', 'failure'), ('path', 'evil.yml'), ('head_repository', {'id': 99})]:
-            api = API(); api.run.update(event='workflow_dispatch', path=gate.WORKFLOW); api.run[key] = bad
-            with tempfile.TemporaryDirectory() as tmp, self.subTest(key=key), self.assertRaises(gate.PolicyError):
-                verify.find_complete(api, SOURCE, tmp, lambda _: self.fail('untrusted download'))
-        api = API(); api.run.update(event='workflow_dispatch', path=gate.WORKFLOW); api.artifacts[0]['expired'] = True
-        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(gate.PolicyError):
-            verify.find_complete(api, SOURCE, tmp, lambda _: self.fail('expired download'))
+    def test_missing_or_unsigned_durable_set_red(self):
+        with tempfile.TemporaryDirectory() as tmp, patch('release_set.verify',side_effect=gate.PolicyError('unsigned/missing')):
+            with self.assertRaises(gate.PolicyError):verify.find_complete(API(),SOURCE,tmp)
+            self.assertFalse((Path(tmp)/'release-set.json').exists())
 
 
 class WorkflowTests(unittest.TestCase):
     def setUp(self): self.text = (gate.ROOT / '.github/workflows/release.yml').read_text()
 
-    def test_final_graph_green(self): self.assertEqual(len(workflow.check(self.text)), 6)
+    def test_final_graph_green(self): self.assertEqual(len(workflow.check(self.text)), 7)
 
     def test_bad_trigger_permission_matrix_and_order_red(self):
         changes = [
@@ -448,7 +447,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn(old, self.text)
             with self.subTest(old=old), self.assertRaises(gate.PolicyError): workflow.check(self.text.replace(old, new))
         marker = '      - name: recheck main before declaring this set complete'
-        start = self.text.index(marker); end = self.text.index('      - name: sign and verify the completion manifest', start)
+        start = self.text.index(marker); end = self.text.index('      - name: publish sign and reverify the dedicated OCI release-set', start)
         with self.assertRaises(gate.PolicyError): workflow.check(self.text[:start] + self.text[end:])
 
 

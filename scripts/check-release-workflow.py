@@ -63,7 +63,8 @@ def check(text):
         'publish': ({'contents': 'read', 'packages': 'write', 'id-token': 'write'}, '[gate, images]'),
         'smoke': ({'contents': 'read', 'packages': 'read'}, '[gate, publish]'),
         'finalize': ({'contents': 'read', 'actions': 'read', 'packages': 'write', 'id-token': 'write'}, '[gate, publish, smoke]'),
-        'promote': ({'contents': 'read', 'actions': 'read', 'packages': 'write', 'id-token': 'write'}, 'gate'),
+        'qualify': ({'contents': 'read', 'actions': 'read', 'packages': 'read'}, 'gate'),
+        'promote': ({'contents': 'read', 'actions': 'read', 'packages': 'write', 'id-token': 'write'}, '[gate, qualify]'),
     }
     require(set(jobs) == set(expected), 'release job graph differs from the reviewed contract')
     for name, (permissions, needs) in expected.items():
@@ -79,11 +80,11 @@ def check(text):
             require(condition == "github.repository == 'dodial582/broauth' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'",
                     'gate must enforce expected repository, main and dispatch')
         else:
-            channel = 'version' if name == 'promote' else 'edge'
+            channel = 'version' if name in {'promote', 'qualify'} else 'edge'
             require(condition == f"needs.gate.outputs.channel == '{channel}'", f'{name}: unsafe job condition')
         steps = fields['steps'][1]
         if 'id-token' in permissions:
-            require('cosign sign' in steps, f'{name}: OIDC permission without signing')
+            require('cosign sign' in steps if name=='publish' else 'scripts/release_set.py complete ' in steps, f'{name}: OIDC permission without signing')
         if 'actions/checkout@' in steps:
             require('ref: ${{ github.sha }}' in steps and 'persist-credentials: false' in steps,
                     f'{name}: checkout must use trusted immutable workflow source')
@@ -98,19 +99,26 @@ def check(text):
     require('scripts/release_verify.py verify --indexes' in jobs['smoke'][1]
             and '--compose "$RUNNER_TEMP/release-digests.yml"' in jobs['smoke'][1],
             'smoke must verify the complete inventory and deploy only its digests')
+    require('scripts/release_smoke.py run --candidate' in jobs['smoke'][1], 'all-six native component smoke required')
+    require('scripts/release_verify.py find-complete' in jobs['qualify'][1]
+            and 'scripts/release_ha.py --release-set' in jobs['qualify'][1]
+            and 'name: ha-${{ matrix.arch.name }}' in jobs['qualify'][1], 'dedicated authenticated HA qualification required')
     for name, marker in [('finalize', 'complete-edge-release-set'), ('promote', 'complete-version-release-set')]:
         steps = blocks(jobs[name][1], 4)['steps'][1]
-        # Completion upload must be the last unconditional step, after tag
-        # mutation, a second admission check, and signed-blob verification.
         positions = [steps.find('scripts/release_verify.py promote '), steps.rfind('scripts/release_gate.py'),
-                     steps.find('cosign sign-blob'), steps.find("'verify-blob'"), steps.rfind('- uses: actions/upload-artifact@')]
+                     steps.find('scripts/release_set.py complete '), steps.rfind('- uses: actions/upload-artifact@')]
         require(all(p >= 0 for p in positions) and positions == sorted(positions), f'{name}: completion ordering is unsafe')
+        require('--evidence ' in steps, f'{name}: per-component evidence absent')
         last = steps[positions[-1]:]
         require(f'name: {marker}' in last and 'if-no-files-found: error' in last
+                and 'continue-on-error: true' in last
                 and not re.search(r'^\s*(?:if:|- )', '\n'.join(last.splitlines()[1:]), re.M),
-                f'{name}: completion marker must be final and unconditional')
-    require('scripts/release_verify.py find-complete' in jobs['promote'][1],
-            'version promotion requires authenticated exact-source completion')
+                f'{name}: convenience completion copy must be final and unconditional')
+    version = jobs['promote'][1]
+    require('scripts/release_verify.py find-complete' in version and '--parent-release-set "$PARENT_REF"' in version
+            and 'combine --ha' in version and '--ha "$RUNNER_TEMP/ha.json"' in version,
+            'version requires durable exact-source completion and native HA qualification')
+    require('docker/build-push-action@' not in version, 'version must not rebuild')
     return {name: {'permissions': permissions, 'needs': needs} for name, (permissions, needs) in expected.items()}
 
 

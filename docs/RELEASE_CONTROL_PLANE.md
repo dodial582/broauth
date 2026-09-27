@@ -1,179 +1,244 @@
 # Release control plane
 
-This is the local Task 017 source contract, not evidence of a completed release.
-The failed historical run is recorded in
-[`evidence/task017-failed-release.json`](evidence/task017-failed-release.json).
-Its twelve untagged platform indexes are **PARTIAL_UNSIGNED_BUILD_EVIDENCE**.
-Their build-attached SBOM/provenance does not make them a signed, smoke-tested
-six-component release. No repair, dispatch, registry mutation or billing change
-was performed while preparing this patch.
+Task 020 implements local source and local falsification evidence. It is not a
+completed BroAuth release. Historical Task-016 partial artifacts recorded in
+[evidence/task017-failed-release.json](evidence/task017-failed-release.json) remain
+untouched; they must never be adopted as a new completed set.
 
-## Deliberate publication
+## Deliberate admission and token boundary
 
-Normal pull requests, main pushes and tag pushes validate code and never trigger
-this release workflow. `.github/workflows/release.yml` accepts only a deliberate
-`workflow_dispatch` **from main**, with these inputs:
+Only an explicit `workflow_dispatch` of `.github/workflows/release.yml` from main
+can publish. PRs, ordinary main CI and Git tag pushes cannot trigger it. Edge
+requires an exact current-main source SHA. Version requires an existing
+`v<semver>` Git tag pointing to the exact source, reachable from current main.
+No Git tag or GitHub Release is created. Both channels require successful
+main-push CI for the exact source and all fourteen reviewed CI job identities.
+Admission is repeated before and after image-alias promotion. API errors and
+unknown state fail closed. No tenant/authentication/signer authorization change
+belongs to this control plane.
 
-| Input | Edge channel | Version channel |
+| Job | Token scopes beyond implicit metadata read |
+|---|---|
+| gate | contents read, actions read |
+| images | contents read, packages write |
+| publish | contents read, packages write, id-token write |
+| smoke | contents read, packages read |
+| qualify | contents read, actions read, packages read |
+| finalize / promote | contents read, actions read, packages write, id-token write |
+
+CI stays read-only. Its local registry test uses a disposable local key and
+loopback-only registry, without OIDC or GHCR mutation. Every external Action is
+pinned to a full-length SHA. Runtime/destructive release tests additionally refuse
+to run outside an explicit main dispatch on an ephemeral GitHub-hosted runner.
+
+## One versioned durable format
+
+[release/release-set-v1.schema.json](../release/release-set-v1.schema.json) describes
+`broauth.release-set`, schema version 1. [scripts/release_set.py](../scripts/release_set.py)
+enforces its cross-field, signature, subject, evidence and channel policy.
+Internal staged/candidate JSON is not this public completion format.
+
+The signed payload binds repository name and numeric ID; source commit and Git
+tree; channel and optional semantic version; producer and completion workflow
+paths, main refs, commit SHAs, Git blob SHAs, explicit trigger, run IDs/attempts;
+qualified exact-source CI run/attempt; UTC timestamp; six component repositories
+and final index digests; both runtime, attestation, SPDX and SLSA statement
+digests/subjects; signature policy/result; and compact evidence records.
+Version completion also binds the immutable parent edge release-set digest.
+
+The six components are server, signer, DKG setup, admin setup, admin disable-user
+and Patroni. A component is identified by its fully qualified repository and
+`sha256:` digest, never a mutable tag. OCI Git tree/blob identities use Git SHA-1
+object IDs; registry content uses SHA-256. No SLSA level is claimed.
+
+## Dedicated OCI artifact and signing order
+
+The dedicated namespace is `ghcr.io/dodial582/broauth-release-set`. It represents
+all six components and is not attached to an arbitrarily selected image.
+The artifact is an OCI image manifest with vendor artifact/layer media type
+`application/vnd.broauth.release-set.v1+json`, an empty JSON configuration, and
+one canonical JSON layer. Compact evidence is embedded and independently hashed.
+The returned OCI manifest digest is part of release identity.
+
+Completion sequence:
+
+1. Qualify every required component class before image-alias writes.
+2. Promote only verified immutable indexes; repeat source/tag/CI admission.
+3. Construct final canonical release-set JSON.
+4. Upload JSON/config blobs and the OCI manifest by content digest.
+5. Keylessly sign the immutable OCI artifact digest with pinned Cosign v2.5.2.
+6. Verify its registry signature, pull by digest, hash/parse the exact layer,
+   and reverify metadata, all component signatures/content and evidence policy.
+7. Create a source/channel/version discovery locator only after this readback.
+   Existing locators are refused; they are never overwritten.
+8. Report the immutable OCI reference. Upload an Actions convenience copy.
+
+The JSON contains no self-signature or its own OCI envelope digest, avoiding
+signature circularity. Registry upload, signing, verification or readback errors
+prevent successful completion. Discovery locators are `edge-<source-sha>` and
+`version-<semver>`; consumers resolve them to a digest and verify that digest.
+Locators/aliases are discovery, never a trust anchor. The workflow refuses
+conflicting destinations, but the registry offers no compare-and-swap guarantee
+against independent external writers.
+
+OCI format references: [manifest artifact guidance](https://github.com/opencontainers/image-spec/blob/main/manifest.md)
+and [Distribution upload protocol](https://github.com/opencontainers/distribution-spec/blob/v1.1.1/spec.md).
+
+## What signatures prove and what is independently correlated
+
+Cosign verifies the exact certificate SAN identity
+`https://github.com/dodial582/broauth/.github/workflows/release.yml@refs/heads/main`,
+GitHub OIDC issuer, repository, main ref, `workflow_dispatch` trigger and producer
+workflow SHA. These are supported v2.5.2 certificate flags, not invented claims.
+A first identity-constrained verification precedes payload parsing; a second
+verification adds the parsed-and-validated completion workflow SHA.
+Image signatures constrain the original source/build workflow SHA separately.
+
+Numeric repository ID, source Git tree, workflow Git blob, run ID/attempt,
+exact-source successful CI/job set and version tag target are independent GitHub
+API correlations of signed metadata. They are not described as additional
+certificate predicates. Producer overall workflow status is not completion truth:
+a later convenience-upload failure or cancellation cannot erase a valid signed
+set with all native evidence. The separate qualified CI run must still succeed.
+Unavailable API correlation is refused, not converted to
+PASS. Run metadata/API availability remains a verification dependency; expiring
+Actions completion artifacts and huge retained Actions logs do not.
+
+BuildKit uses the immutable remote Git context and SLSA provenance v1. For each
+runtime, the verifier requires the provenance subject to equal its runtime
+manifest digest, with the expected Git repository and resolved exact source SHA.
+SPDX subject binding is also mandatory. Every index/manifest/config/statement is
+hashed against its descriptor. OCI source labels alone and signature-object
+existence alone cannot pass. The verified signed index binds its content-addressed
+runtime and attestation graph. GitHub private artifact-attestation entitlements
+are not required.
+
+Primary references: [Cosign verification](https://docs.sigstore.dev/cosign/verifying/verify/),
+[v2.5.2 certificate options](https://github.com/sigstore/cosign/blob/v2.5.2/cmd/cosign/cli/options/certificate.go),
+[BuildKit provenance fields](https://github.com/moby/buildkit/blob/master/docs/attestations/slsa-definitions.md).
+
+## Independent component evidence classes
+
+[release/evidence-policy.json](../release/evidence-policy.json) is the policy.
+Each component records ARTIFACT_INTEGRITY, STARTUP_SMOKE, BEHAVIORAL_SMOKE and
+HA_OR_FAILURE_QUALIFICATION independently. A requirement is REQUIRED or
+NOT_REQUIRED_WITH_REASON. Outcomes are PASS, FAIL, REQUIRED (pending), or
+NOT_REQUIRED_WITH_REASON. Pending, unknown, missing or failed required evidence
+cannot complete a set. An optional class cannot silently claim PASS.
+
+All six require signed/bound artifact integrity on both native architectures.
+All six require actual candidate startup or job execution on both architectures.
+
+| Component | Required behavior | HA/failure qualification |
 |---|---|---|
-| `source_sha` | Full lowercase 40-hex current main tip | Full lowercase 40-hex target of an existing version Git tag |
-| `channel` | `edge` | `version` |
-| `version_tag` | Empty | Existing `v<semver>` tag, including supported prerelease suffixes |
+| server | Real OPAQUE register/login, DPoP /me, OIDC code/PKCE, ID-token/JWKS verification | Outside lightweight component smoke; security CI is independently required |
+| signer | Threshold-signed issued token verified against live JWKS | Same separate security CI boundary |
+| DKG setup | Fresh ceremony consumed by signers/server | Same separate security CI boundary |
+| admin setup | Explicit admin profile; one complete owner-only credential file set per invocation; repeat creates a distinct operator without overwriting the first; credential accepted by real admin API | Not a lightweight failure drill |
+| admin disable-user | Execute candidate helper, require HTTP 202 despite its zero-exit-on-HTTP-error semantics; real DB disabled state, prior-session rejection, correct-password login rejected as account_disabled/403, unaffected control authenticates | Not a lightweight failure drill |
+| Patroni | Operational leader, two replicas and application SQL connection are startup evidence; separate behavioral class not required with reason | Edge: no HA claim. Every version: dedicated qualification required |
 
-The channel name `edge` means the deliberate development publication path. It
-creates immutable `sha-<commit>` tags; **it never moves the legacy `edge` aliases**.
-Version publication is also dispatched from main, so an old tagged workflow
-cannot acquire release privileges merely because someone pushes its tag. The
-workflow never creates or moves a Git tag or creates a GitHub Release.
+Correction to Task 017 documentation: default Compose did **not** execute admin
+setup because it is profile-gated. The new smoke explicitly runs its profile/job
+from the candidate digest twice. Existing product behavior is **not globally
+idempotent**: each invocation creates a new operator, rather than refusing an
+existing one. The smoke verifies exactly that source-defined behavior.
 
-`scripts/release_gate.py` reads GitHub's API and requires expected repository
-identity/default branch, an exact existing source commit, main ancestry, and an
-unchanged current workflow-main SHA. Edge requires source == workflow SHA ==
-current main. Version peels annotated tags to an exact commit and requires tag
-target == requested source, reachable from current main.
+The smoke uses the existing three-node Patroni/etcd deployment configuration and
+pinned dependency images, not a weakened single-node configuration. It verifies
+Docker's executed native configuration digest against the verified runtime
+manifest and checks candidate container identities. An admin helper is not
+credited with success merely because its process returns zero.
 
-Both paths must require a **main-push CI run for exactly that source**, from the
-expected repository and CI workflow. Every job must be completed/successful;
-each of the fourteen required CI job prefixes must occur exactly once. A PR run,
-docs-only skipped run, missing job, duplicate required job or older successful
-source cannot satisfy admission. Required-job names are deliberately coupled to
-CI's reviewed graph: a rename must update the policy and tests.
+## Dedicated version HA gate
 
-Admission is repeated before and after customer tag promotion. A concurrent main
-or Git-tag move refuses completion. API/network/authentication failures must refuse admission; an unavailable
-response cannot satisfy the policy.
+Every version requires both native architecture qualification reports for the
+exact previously verified component digests. Restricting this gate to Patroni
+byte changes would miss coordinator/database interaction changes and the
+repository's acknowledged-write/authentication promises. Edge admission makes no
+HA claim; HA-capable deployments still need deployment-specific qualification.
 
-## One component inventory
+The separate `qualify` job invokes the existing failover drill in guarded,
+digest-only mode, without rebuilding images. It asserts a working leader and two
+healthy replicas before failure; kills the primary under acknowledged write and
+real OPAQUE/DPoP traffic; requires a different available primary, writes before
+and after failure, zero missing acknowledged writes, post-failure login and
+old-primary replica rejoin. It records authentication success/failure counts
+through the observation window. Lightweight smoke does not substitute for this.
+These are finite observed test outcomes, not a universal HA or durability proof.
 
-`release/components.json` defines all six component image names, Dockerfiles and
-Compose smoke service mappings. Build and signing matrices derive from the gate's
-inventory outputs; verification, content policy, Compose override and promotion
-read the same inventory. No parallel four-component verification loop remains.
+## Compact durable evidence
 
-Both native architectures build each component. Both smoke jobs cryptographically
-verify **all six final index digests**, each runtime platform, and every bound
-SBOM/provenance statement. The single-node runtime flow executes the server,
-three signers, DKG and admin setup. `broauth-admin-disable-user` and
-`broauth-patroni` receive signature/content verification on both smoke runners;
-the quickstart does not exercise the disable-user operation or Patroni HA runtime.
-Those functional paths remain separate tests, not claimed as release smoke.
+Each embedded report identifies component, final index and native runtime digest,
+architecture, evidence class, exact tested invariant list, native exit, outcome,
+UTC timestamp, runner architecture and compact details. Its canonical bytes have
+a SHA-256 hash checked by consumers. HA details include the native drill verdict,
+leader identities, acknowledgement/loss and authentication counts and rejoin
+result. No tokens, passwords, credential files/private-key bytes or huge logs are
+included. Admin file hashes are compared only inside the smoke process and are
+not archived. Actions URLs may remain convenience evidence.
 
-## Authenticated immutable content
+## Consumer verification and version promotion
 
-Builds use the immutable remote Git context `https://github.com/dodial582/broauth.git#<source>`.
-BuildKit resolves the context commit itself. The verifier checks the SLSA v1
-`buildDefinition.externalParameters.configSource` repository URI and `sha1`
-digest against the requested source. Local-context VCS hints or an OCI source
-label alone cannot pass. See [BuildKit's field definitions](https://github.com/moby/buildkit/blob/master/docs/attestations/slsa-definitions.md).
+One fail-closed command verifies registry signatures, digest/layer bytes, schema,
+source/workflow/repository/CI expectations, all six signatures and SBOM/provenance
+subjects, native class reports and channel/version semantics:
 
-Buildx is selected as `v0.37.1`; BuildKit `v0.33.0` and the official
-`docker/buildkit-syft-scanner:stable-1` SBOM generator are selected by exact
-multi-platform registry digests resolved on 2026-09-27. These tool/image selections
-have official upstream release/registry metadata; independent image signature
-verification is not claimed. Buildx's version download remains a bootstrap
-dependency, not a new external Actions reference. Cosign `v2.5.2` matches the
-pinned v3 installer's hash-checked bootstrap.
-
-After both architecture builds, a run/attempt-scoped `candidate-<run>-<attempt>`
-index is created. Cosign keylessly signs its immutable index and descendants.
-Verification requires the exact certificate identity:
-
-```text
-https://github.com/dodial582/broauth/.github/workflows/release.yml@refs/heads/main
+```sh
+python3 scripts/release_set.py verify \
+  --reference ghcr.io/dodial582/broauth-release-set@sha256:<oci-digest> \
+  --source <exact-source-sha> --channel edge --output /tmp/verified-release.json
 ```
 
-It additionally constrains issuer `https://token.actions.githubusercontent.com`,
-repository `dodial582/broauth`, ref `refs/heads/main`, trigger `workflow_dispatch`,
-and producer workflow SHA. See [Sigstore verification policy](https://docs.sigstore.dev/cosign/verifying/verify/).
-Signature existence alone is insufficient. Verification failure prevents smoke
-and completion. The signed index transitively binds the content-addressed runtime
-and attestation descriptors; every fetched manifest/config/statement is hashed
-against its descriptor. SPDX and SLSA statement subjects must equal their runtime
-manifest digest. Both architectures and exactly one SBOM/provenance pair per
-runtime are mandatory. The verifier records all their immutable digests.
+Private reads need the documented GH_TOKEN/GITHUB_ACTOR registry/API context and
+pinned Cosign. Verification performs no publication. Verification can also emit `--compose-output /tmp/verified-compose.yml`; it
+writes only verified component digests and does not deploy. Add `--ha-deployment`
+only for a qualified version set; unqualified edge HA deployment is refused.
+Version verification adds `--channel version --version <semver>`. Version promotion resolves and verifies
+the durable edge locator, then uses only those immutable indexes. It requires
+current dedicated HA qualification, exact existing Git-tag target and all
+per-component evidence before any version alias write. Different existing image
+or release-set destinations fail; identical image aliases need no write.
+Promotion performs no image rebuild or image re-signing; only the new release-set
+OCI artifact is signed by the current completion workflow.
 
-No GitHub artifact-attestation service is required. Its former action and
-`attestations: write` privilege are removed. BuildKit attached statements are
-authenticated transitively by the verified signed index, not described as
-GitHub-issued build attestations or an independently certified SLSA level.
+Actions completion artifacts remain secondary debugging copies with requested
+90-day retention. Their expiration does not prevent durable discovery or version
+promotion. The verifier never requests/downloads an Actions completion artifact.
 
-## Completion and partial failure
+## Atomicity, retention and recovery
 
-GHCR does not provide a transaction across six image repositories. The workflow
-serializes its own publication runs, checks all destination tags before its first
-customer-tag write, never overwrites a different existing digest, and checks every
-resulting tag's digest. Existing identical tags need no write. There is still a
-check/write race against external registry writers; immutable tag policy here is
-workflow-enforced, not a claim of registry-side locks or compare-and-swap.
+GHCR has no transaction across six repositories. Build success, candidate
+publication, artifact integrity, startup, behavior and HA qualification are
+separate states. Only a **valid signed release-set verified by digest** declares
+the set complete. Everything before that is candidate/partial state, including
+already written image aliases. `release-attack.sh` requires the completed set
+and generates a verified digest override before startup. The published-image
+mode of `pg-ha-failover-drill.sh` additionally requires a completed version set
+with dedicated HA evidence; its old tag-only mode is refused. The standalone
+legacy `docker-compose.release.yml` alias template is not a completion verifier:
+use `release_set.py verify --compose-output` instead. Other consumer/deployment
+integrations must use this verifier before treating a set as released.
 
-Customer tag writes occur **after all six index signatures, SBOM/provenance
-verification, and both native runtime smokes**. No mutable `edge` alias is written.
-If one tag write fails, some already-verified source/version tags may exist, but
-they do not declare a completed set. The sole completion marker is a signed
-`release-set.json` plus Sigstore bundle, uploaded in the final unconditional step
-as `complete-edge-release-set` or `complete-version-release-set`, on a successful
-main dispatch. A consumer must use the authenticated completion set and its
-digests; merely finding six tags, one tag, or an old edge alias is insufficient.
+Registry retention must preserve completed OCI digests, layers and signatures.
+Actions expiration cannot erase this record, but registry deletion/account loss
+can. Future defense in depth: mirror the exact completed digest and compact
+bundle into versioned retention-locked object storage. No second provider or WORM
+mirror is introduced here; perpetual availability is not claimed.
 
-| Failure | Preserved possible state | Completion |
-|---|---|---|
-| One architecture/component build | Other untagged platform evidence | Refused |
-| Candidate join/publish/signature | Some run-scoped candidates or signatures | Refused |
-| Missing/bad SBOM/provenance | Candidate evidence | Refused |
-| Either smoke architecture | Verified candidate evidence | Refused |
-| Source/tag changed during publication | Possibly already verified immutable tags | Refused |
-| Promotion halfway or digest changed | Some verified tags; no successful completion proof | Refused |
-| Completion signing/verification/upload | Verified tags; absent or failed-run marker | Refused |
+## Local versus remote proof
 
-The verifier's version path discovers only a **successful exact-source main
-dispatch** with a nonexpired `complete-edge-release-set`. It verifies the blob's
-signature before parsing/trusting it, checks source/producer/run/smoke completeness,
-and reverifies all six immutable indexes and bound statements. Promotion uses
-only those digests, never a moving `sha-`/`edge` tag, never rebuilds, and never
-resigns images. The version completion blob is signed by the current main workflow
-SHA; image producer workflow SHA remains the original exact-source edge SHA.
+`check-release-evidence-tests.py` requires native, non-skipped executions of the
+release-control, release-set and component completeness harnesses. Fixtures
+falsify missing/tampered identities, digests, signatures, classes and HA claims.
+`test-release-local-oci.py` performs actual local Distribution push/readback and
+Cosign v2.5.2 digest signing/verification: unsigned/tampered artifacts return
+native nonzero. Its disposable key does not prove GitHub/Fulcio producer identity;
+component signatures/GitHub metadata are transport fixtures in that local test.
+Production has no local-key verification bypass.
 
-Actions artifacts have 90-day requested retention, subject to repository policy.
-Expiration blocks version promotion. Preserve authenticated completion bundles
-externally before expiry if long-term promotion/recovery is required; this patch
-does not implement an external archive or claim perpetual availability.
-
-## Token scope and trust limits
-
-| Job | Token permissions | Why |
-|---|---|---|
-| gate | contents read, actions read | Source, tag, lineage and exact CI reads |
-| images | contents read, packages write | Private Git context and push-by-digest platform export |
-| publish | contents read, packages write, id-token write | Run-scoped indexes and keyless image signatures |
-| smoke | contents read, packages read | Pull/verify immutable artifacts and isolated runtime smoke |
-| finalize | contents read, actions read, packages write, id-token write | Recheck admission, immutable source tags, signed completion |
-| promote | contents read, actions read, packages write, id-token write | Read authenticated completion, version tags, sign completion only |
-
-No release job has issue-write or attestation-write permission. CI retains its
-read-only contents default and receives no registry/OIDC write privilege. Release
-contains no `workflow_run`; data artifacts consumed by edge jobs originate only
-from that deliberate run. Version consumes authenticated nonexecutable completion
-data from a successful main dispatch, never PR code or workflow-run artifacts.
-
-This removes automatic publication and pins external action code. It does not
-prevent an authorized writer from changing an incompletely protected main
-workflow or a privileged repository administrator from bypassing policy. Required
-checks/reviews and effective branch protection remain separate live controls.
-
-## Local proof and remaining live proof
-
-`scripts/check-action-pins.py`, its regression harness, and the bounded workflow
-graph guard are wired into the existing read-only CI guard job; this new
-wiring has not yet run remotely. `scripts/test-release-control.py`
-uses offline API/OCI/command fixtures, with known-bad cases including each missing
-component, changed source/tag, missing/skipped/duplicate CI, wrong producer,
-signature failure, content hash mismatch, unbound subjects and partial promotion.
-It never signs or publishes actual BroAuth artifacts. `actionlint` separately
-validates the full YAML/Actions syntax; the bounded guard rejects unsupported
-security syntax rather than pretending to be a general YAML parser.
-
-New CI/action versions, native builds, real BuildKit SLSA v1 output, all-six live
-keyless signing, smoke, immutable tag copying, and bundle verification have not
-executed on this unpushed branch. Local fixture success is not a successful release.
-The failed historical publication remains untouched, billing is unresolved, and
-no production-readiness claim follows from this source patch.
+Actual GHCR artifact compatibility, live keyless identity verification, both
+architecture candidate runtime smokes and the new dedicated HA job require later
+explicit authorization. No Task-020 release, package mutation, Git tag, dispatch,
+deployment, settings change or production-readiness claim follows from local
+source/test success.

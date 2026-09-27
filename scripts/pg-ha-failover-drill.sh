@@ -5,10 +5,10 @@
 #   scripts/pg-ha-failover-drill.sh ha       # docker-compose.pg-ha.yml
 #   scripts/pg-ha-failover-drill.sh single   # docker-compose.yml alone
 #
-# With BROAUTH_VERSION set, it runs the PUBLISHED release images instead of
-# building: docker-compose.release.yml for the BroAuth services, the released
-# broauth-patroni image for the database nodes (BROAUTH_PATRONI_IMAGE, derived
-# from BROAUTH_REGISTRY and BROAUTH_VERSION unless given), and `up --no-build`.
+# A published-image drill requires BROAUTH_RELEASE_SET_REF, exact source,
+# channel/version and valid dedicated HA evidence. It verifies the signed OCI
+# record before startup and uses only its immutable digests with --no-build.
+# BROAUTH_RELEASE_OVERRIDE is restricted to the hosted dedicated qualification job.
 #
 # Brings the stack up under its own compose project (so no existing data is
 # touched), creates a user, then writes continuously - one OAuth client
@@ -44,14 +44,34 @@ case "$MODE" in
     *)      echo "usage: $0 ha|single" >&2; exit 2 ;;
 esac
 UP_ARGS=(--build)
-if [ -n "${BROAUTH_VERSION:-}" ]; then
-    FILES+=(-f docker-compose.release.yml)
-    export BROAUTH_PATRONI_IMAGE="${BROAUTH_PATRONI_IMAGE:-${BROAUTH_REGISTRY:-ghcr.io/dodial582}/broauth-patroni:$BROAUTH_VERSION}"
+WORK="$(mktemp -d)"
+if [ -n "${BROAUTH_RELEASE_OVERRIDE:-}" ]; then
+    # Release evidence mode: the verified complete set supplies exact digests,
+    # never an image alias; only a fresh hosted-runner project may be mutated.
+    [ "${GITHUB_ACTIONS:-}" = true ] && [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] \
+      && [ "${GITHUB_REF:-}" = refs/heads/main ] && [ "${GITHUB_REPOSITORY:-}" = dodial582/broauth ] \
+      && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || exit 2
+    [ "$MODE" = ha ] && [ -z "${BROAUTH_VERSION:-}" ] || exit 2
+    PROJECT="${BROAUTH_DRILL_PROJECT:?isolated release project required}"
+    [[ "$PROJECT" =~ ^broauth-release-ha-[0-9]+-[0-9]+-(amd64|arm64)$ ]] || exit 2
+    [ -z "$(docker ps -a --filter "label=com.docker.compose.project=$PROJECT" --quiet)" ] || exit 2
+    FILES+=(-f "$BROAUTH_RELEASE_OVERRIDE")
+    UP_ARGS=(--no-build)
+elif [ -n "${BROAUTH_RELEASE_SET_REF:-}" ]; then
+    [ "$MODE" = ha ] || { echo 'qualified release-set drill requires HA mode' >&2; exit 2; }
+    python3 scripts/release_set.py verify --reference "$BROAUTH_RELEASE_SET_REF" \
+      --source "${BROAUTH_RELEASE_SOURCE:?exact source SHA required}" \
+      --channel "${BROAUTH_RELEASE_CHANNEL:?version required for HA deployment}" \
+      --version "${BROAUTH_RELEASE_VERSION:?semantic version required}" \
+      --ha-deployment --compose-output "$WORK/verified-release.yml" --output "$WORK/release-set.json" || exit $?
+    FILES+=(-f "$WORK/verified-release.yml")
     UP_ARGS=(--no-build)
     PROJECT="$PROJECT-release"
+elif [ -n "${BROAUTH_VERSION:-}" ]; then
+    echo 'Tag-only release drilling is disabled; require a verified signed OCI release-set.' >&2
+    exit 2
 fi
 dc() { docker compose -p "$PROJECT" "${FILES[@]}" "$@"; }
-WORK="$(mktemp -d)"
 
 if curl -s -o /dev/null --max-time 2 "$ISSUER/health"; then
     echo "something already answers at $ISSUER - stop it first; this drill will not" >&2
@@ -59,7 +79,7 @@ if curl -s -o /dev/null --max-time 2 "$ISSUER/health"; then
 fi
 
 echo "==> [$MODE] starting project $PROJECT (${BROAUTH_VERSION:+published images $BROAUTH_VERSION}${BROAUTH_VERSION:-local build})"
-dc up -d --wait "${UP_ARGS[@]}" >"$WORK/up.log" 2>&1 || { tail -30 "$WORK/up.log" >&2; exit 1; }
+dc up -d --wait "${UP_ARGS[@]}" >"$WORK/up.log" 2>&1 || { cat "$WORK/up.log" >&2; exit 1; }
 for _ in $(seq 1 60); do curl -sf -o /dev/null "$ISSUER/health" && break; sleep 1; done
 curl -sf -o /dev/null "$ISSUER/health" || { echo "issuer never became healthy" >&2; exit 1; }
 
@@ -105,6 +125,38 @@ EMAIL="drill-$(head -c4 /dev/urandom | od -An -tx1 | tr -d ' \n')@example.com"
 PASSWORD="failover drill password"
 ISSUER="$ISSUER" node "$WORK/user.mjs" register "$EMAIL" "$PASSWORD" >/dev/null
 
+HEALTHY_REPLICAS=0
+if [ "$MODE" = ha ]; then
+    for n in pg1 pg2 pg3; do
+        if dc exec -T "$n" python3 -c \
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8008/replica', timeout=2)" >/dev/null 2>&1; then
+            HEALTHY_REPLICAS=$((HEALTHY_REPLICAS + 1))
+        fi
+    done
+    [ "$HEALTHY_REPLICAS" = 2 ] || { echo 'two healthy replicas required before failure' >&2; exit 1; }
+fi
+
+cat >"$WORK/auth-probe.mjs" <<'JS'
+import { appendFileSync } from 'node:fs';
+import { createBroauthClient } from 'SDK_PATH';
+const [email,password,out,seconds] = process.argv.slice(2);
+const end = Date.now() + Number(seconds)*1000;
+const auth=await createBroauthClient({issuer:process.env.ISSUER,
+  fetch:(url,options)=>fetch(url,{...options,signal:AbortSignal.timeout(5000)})});
+await auth.login(email,password);
+while (Date.now()<end) {
+  const t=Date.now()/1000;
+  try {
+    const me=await auth.fetch('/v1/me');
+    appendFileSync(out,`${t} ${me.ok?'ok':'fail'} ${me.status}\n`);
+  } catch (error) { appendFileSync(out,`${t} fail ${error.name}\n`); }
+  await new Promise(resolve=>setTimeout(resolve,1000));
+}
+JS
+sed -i "s#SDK_PATH#$ROOT/sdk/broauth-client/dist/index.js#" "$WORK/auth-probe.mjs"
+ISSUER="$ISSUER" node "$WORK/auth-probe.mjs" "$EMAIL" "$PASSWORD" "$WORK/auth.log" "$OBSERVE_S" &
+AUTH_PID=$!
+
 primary_node() { # prints the pg node whose Patroni REST API answers 200 on /primary
     for n in pg1 pg2 pg3; do
         if dc exec -T "$n" python3 -c \
@@ -126,6 +178,7 @@ echo "==> killing $VICTIM (SIGKILL) at $KILL_AT"
 dc kill -s KILL "$VICTIM" >/dev/null 2>&1
 
 wait "$PROBE_PID"
+wait "$AUTH_PID"
 
 # Count what the database holds of every write it acknowledged. In `single`
 # mode the only way to look is to restart the database by hand.
@@ -162,17 +215,21 @@ fi
 # A failing verdict must still reach the cleanup below, so its status is
 # captured rather than left to `set -e`.
 STATUS=0
-python3 - "$WORK/probe.log" "$KILL_AT" "$PRESENT" "$LOGIN_AFTER" "$REJOINED" "$MODE" "$VICTIM" <<'PY' || STATUS=$?
-import json, sys
-log, kill_at, present, login_after, rejoined, mode, victim = sys.argv[1:]
+python3 - "$WORK/probe.log" "$KILL_AT" "$PRESENT" "$LOGIN_AFTER" "$REJOINED" "$MODE" "$VICTIM" "$HEALTHY_REPLICAS" "$WORK/auth.log" "${BROAUTH_DRILL_RESULT:-}" "$SQL_NODE" <<'PY' || STATUS=$?
+import json, sys, pathlib
+log, kill_at, present, login_after, rejoined, mode, victim, replicas, auth_log, result_path, sql_node = sys.argv[1:]
 kill_at = float(kill_at)
 rows = [l.split() for l in open(log) if l.strip()]
 acks = [float(r[0]) for r in rows if r[1] == "ack"]
 after = [t for t in acks if t > kill_at]
 fails = [r for r in rows if r[1] == "fail"]
+auth_rows = [l.split() for l in open(auth_log) if l.strip()]
+auth_before = sum(r[1]=='ok' and float(r[0])<kill_at for r in auth_rows)
+auth_after = sum(r[1]=='ok' and float(r[0])>kill_at for r in auth_rows)
 result = {
     "mode": mode,
     "killed": victim,
+    "new_primary": sql_node,
     "acked": len(acks),
     "acked_before_kill": len(acks) - len(after),
     "acked_after_kill": len(after),
@@ -183,10 +240,20 @@ result = {
     "lost": (len(acks) - int(present)) if present.isdigit() else None,
     "login_after": login_after == "true",
     "rejoined_as_replica": None if rejoined == "null" else rejoined == "true",
+    "healthy_replicas_before": int(replicas),
+    "auth_success_before": auth_before,
+    "auth_success_after": auth_after,
+    "auth_failures_observed": sum(r[1]=='fail' for r in auth_rows),
+    "auth_failure_kinds": sorted({r[2] for r in auth_rows if r[1]=='fail'}),
 }
 print(json.dumps(result, indent=2))
 ok = (result["recovered_after_s"] is not None and result["lost"] == 0
-      and result["login_after"] and result["rejoined_as_replica"] is not False)
+      and result["acked_before_kill"] > 0 and result["acked_after_kill"] > 0
+      and auth_before > 0 and auth_after > 0
+      and result["login_after"] and result["rejoined_as_replica"] is not False
+      and (mode != 'ha' or result['healthy_replicas_before'] == 2 and result['new_primary'] != victim))
+result['native_exit'] = 0 if ok else 1
+if result_path: pathlib.Path(result_path).write_text(json.dumps(result,sort_keys=True)+'\n')
 sys.exit(0 if ok else 1)
 PY
 [ -f "$WORK/cluster.txt" ] && cat "$WORK/cluster.txt"

@@ -1,0 +1,474 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "broauth.release-set"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "channel": {
+      "enum": [
+        "edge",
+        "version"
+      ]
+    },
+    "version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "repository": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "const": "dodial582/broauth"
+        },
+        "id": {
+          "const": 1382462881
+        }
+      },
+      "required": [
+        "name",
+        "id"
+      ]
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sha": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "tree": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        }
+      },
+      "required": [
+        "sha",
+        "tree"
+      ]
+    },
+    "workflow": {
+      "$ref": "#/$defs/workflow"
+    },
+    "image_producer": {
+      "$ref": "#/$defs/workflow"
+    },
+    "ci": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "run_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "run_attempt": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "source_sha": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "event": {
+          "const": "push"
+        },
+        "workflow": {
+          "const": ".github/workflows/ci.yml"
+        }
+      },
+      "required": [
+        "run_id",
+        "run_attempt",
+        "source_sha",
+        "event",
+        "workflow"
+      ]
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "components": {
+      "type": "array",
+      "minItems": 6,
+      "maxItems": 6,
+      "items": {
+        "$ref": "#/$defs/component"
+      }
+    },
+    "parent_release_set_digest": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "schema_version",
+    "channel",
+    "version",
+    "repository",
+    "source",
+    "workflow",
+    "image_producer",
+    "ci",
+    "timestamp",
+    "components",
+    "parent_release_set_digest"
+  ],
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://broauth.invalid/schemas/release-set-v1",
+  "description": "Wire structure. scripts/release_set.py additionally enforces identity correlation, content hashes, exact component and evidence policy, crypto and channel semantics.",
+  "$defs": {
+    "reportEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "record": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "schema_version": {
+              "const": 1
+            },
+            "component": {
+              "type": "string"
+            },
+            "index_digest": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "runtime_digest": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "architecture": {
+              "enum": [
+                "amd64",
+                "arm64"
+              ]
+            },
+            "evidence_class": {
+              "enum": [
+                "ARTIFACT_INTEGRITY",
+                "STARTUP_SMOKE",
+                "BEHAVIORAL_SMOKE",
+                "HA_OR_FAILURE_QUALIFICATION"
+              ]
+            },
+            "outcome": {
+              "const": "PASS"
+            },
+            "native_exit": {
+              "const": 0
+            },
+            "invariants": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "uniqueItems": true
+            },
+            "timestamp": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "runner": {
+              "enum": [
+                "linux/amd64",
+                "linux/arm64"
+              ]
+            },
+            "details": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "schema_version",
+            "component",
+            "index_digest",
+            "runtime_digest",
+            "architecture",
+            "evidence_class",
+            "outcome",
+            "native_exit",
+            "invariants",
+            "timestamp",
+            "runner",
+            "details"
+          ]
+        }
+      },
+      "required": [
+        "sha256",
+        "record"
+      ]
+    },
+    "evidenceClass": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requirement": {
+          "enum": [
+            "REQUIRED",
+            "NOT_REQUIRED_WITH_REASON"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "outcome": {
+          "enum": [
+            "REQUIRED",
+            "NOT_REQUIRED_WITH_REASON",
+            "PASS",
+            "FAIL"
+          ]
+        },
+        "reports": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "amd64": {
+              "$ref": "#/$defs/reportEntry"
+            },
+            "arm64": {
+              "$ref": "#/$defs/reportEntry"
+            }
+          }
+        }
+      },
+      "required": [
+        "requirement",
+        "reason",
+        "outcome",
+        "reports"
+      ]
+    },
+    "platform": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "runtime_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "attestation_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "sbom_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "provenance_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "sbom_subject_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "provenance_subject_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "provenance_predicate_type": {
+          "const": "https://slsa.dev/provenance/v1"
+        }
+      },
+      "required": [
+        "runtime_digest",
+        "attestation_digest",
+        "sbom_digest",
+        "provenance_digest",
+        "sbom_subject_digest",
+        "provenance_subject_digest",
+        "provenance_predicate_type"
+      ]
+    },
+    "workflow": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "const": ".github/workflows/release.yml"
+        },
+        "sha": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "blob_sha": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "ref": {
+          "const": "refs/heads/main"
+        },
+        "trigger": {
+          "const": "workflow_dispatch"
+        },
+        "run_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "run_attempt": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "path",
+        "sha",
+        "blob_sha",
+        "ref",
+        "trigger",
+        "run_id",
+        "run_attempt"
+      ]
+    },
+    "component": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "image": {
+          "enum": [
+            "broauth-server",
+            "broauth-signer",
+            "broauth-dkg-setup",
+            "broauth-admin-setup",
+            "broauth-admin-disable-user",
+            "broauth-patroni"
+          ]
+        },
+        "repository": {
+          "type": "string",
+          "pattern": "^ghcr.io/dodial582/broauth-[a-z-]+$"
+        },
+        "index_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "platforms": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "amd64": {
+              "$ref": "#/$defs/platform"
+            },
+            "arm64": {
+              "$ref": "#/$defs/platform"
+            }
+          },
+          "required": [
+            "amd64",
+            "arm64"
+          ]
+        },
+        "signature": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "policy": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "identity": {
+                  "const": "https://github.com/dodial582/broauth/.github/workflows/release.yml@refs/heads/main"
+                },
+                "issuer": {
+                  "const": "https://token.actions.githubusercontent.com"
+                },
+                "repository": {
+                  "const": "dodial582/broauth"
+                },
+                "ref": {
+                  "const": "refs/heads/main"
+                },
+                "trigger": {
+                  "const": "workflow_dispatch"
+                },
+                "workflow_sha": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{40}$"
+                }
+              },
+              "required": [
+                "identity",
+                "issuer",
+                "repository",
+                "ref",
+                "trigger",
+                "workflow_sha"
+              ]
+            },
+            "result": {
+              "const": "PASS"
+            },
+            "subject": {
+              "type": "string"
+            },
+            "evidence_class": {
+              "const": "ARTIFACT_INTEGRITY"
+            }
+          },
+          "required": [
+            "policy",
+            "result",
+            "subject",
+            "evidence_class"
+          ]
+        },
+        "evidence": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "ARTIFACT_INTEGRITY": {
+              "$ref": "#/$defs/evidenceClass"
+            },
+            "STARTUP_SMOKE": {
+              "$ref": "#/$defs/evidenceClass"
+            },
+            "BEHAVIORAL_SMOKE": {
+              "$ref": "#/$defs/evidenceClass"
+            },
+            "HA_OR_FAILURE_QUALIFICATION": {
+              "$ref": "#/$defs/evidenceClass"
+            }
+          },
+          "required": [
+            "ARTIFACT_INTEGRITY",
+            "STARTUP_SMOKE",
+            "BEHAVIORAL_SMOKE",
+            "HA_OR_FAILURE_QUALIFICATION"
+          ]
+        }
+      },
+      "required": [
+        "image",
+        "repository",
+        "index_digest",
+        "platforms",
+        "signature",
+        "evidence"
+      ]
+    }
+  }
+}

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Attack the PUBLISHED release images - never a local build.
 #
-#   BROAUTH_VERSION=sha-<40-hex commit> scripts/release-attack.sh
+#   BROAUTH_RELEASE_SET_REF=<dedicated OCI reference> BROAUTH_RELEASE_SOURCE=<SHA> \
+#     BROAUTH_RELEASE_CHANNEL=edge scripts/release-attack.sh
 #
 # Every check runs against images pulled from the registry that
 # .github/workflows/release.yml published, and the script proves they are the
@@ -26,52 +27,32 @@
 # summary is the result.
 set -uo pipefail
 
-: "${BROAUTH_VERSION:?set BROAUTH_VERSION to a published tag, e.g. sha-<commit>}"
+: "${BROAUTH_RELEASE_SET_REF:?a signed completed OCI release-set is required}"
+: "${BROAUTH_RELEASE_SOURCE:?exact source SHA required}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-REGISTRY="${BROAUTH_REGISTRY:-ghcr.io/dodial582}"
-# A keyless Sigstore signature binds to the workflow that made it, so the
-# identity to verify against is a property of the IMAGE, not of this checkout:
-# images published under ghcr.io/reasonable582-collab were signed by
-# release.yml in reasonable582-collab/broauth and verify only against that
-# identity, while everything published after the 2026-09-23 mirror is signed by
-# dodial582/broauth. Hard-coding one slug made the other owner's images fail
-# verification, which looks identical to a forged signature. Derive it from the
-# image reference's own owner instead; BROAUTH_REPO_SLUG still forces one slug
-# for every image, for the case where a fork publishes under its own name.
-repo_slug_for() {
-    local ref="$1" owner
-    if [ -n "${BROAUTH_REPO_SLUG:-}" ]; then printf '%s\n' "$BROAUTH_REPO_SLUG"; return; fi
-    owner="${ref#*/}"          # drop the registry host (ghcr.io/)
-    owner="${owner%%/*}"       # keep the owner path element
-    printf '%s/broauth\n' "$owner"
-}
-COSIGN_IMAGE="ghcr.io/sigstore/cosign/cosign:v2.4.1"
+REGISTRY=ghcr.io/dodial582
 PROJECT=broauth-release
 ISSUER="http://localhost:8080"
-export BROAUTH_VERSION BROAUTH_REGISTRY="$REGISTRY"
 WORK="$(mktemp -d)"
-IMAGES=(broauth-server broauth-signer broauth-dkg-setup broauth-admin-setup broauth-patroni)
-declare -A RESULT
-
-# cosign runs in a container, which cannot use the host's Docker credential
-# helper - the first run got "UNAUTHORIZED: authentication required" for every
-# image and so verified nothing. It gets its own config instead: a GHCR auth
-# entry made from `gh auth token`, in a mode-700 directory, deleted on exit.
-# The token never appears on a command line.
-COSIGN_CFG="$(mktemp -d)"; chmod 700 "$COSIGN_CFG"
-trap 'rm -rf "$COSIGN_CFG"' EXIT
-if gh auth token >/dev/null 2>&1; then
-    python3 - "$COSIGN_CFG/config.json" <<'PY'
-import base64, json, os, subprocess, sys
-token = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, check=True).stdout.strip()
-user = subprocess.run(["gh", "api", "user", "--jq", ".login"], capture_output=True, text=True, check=True).stdout.strip()
-auth = base64.b64encode(f"{user}:{token}".encode()).decode()
-fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-with os.fdopen(fd, "w") as f:
-    json.dump({"auths": {"ghcr.io": {"auth": auth}}}, f)
-PY
+BROAUTH_VERSION="$BROAUTH_RELEASE_SOURCE" # display only; never an image selector
+VERIFY_ARGS=(--reference "$BROAUTH_RELEASE_SET_REF" --source "$BROAUTH_RELEASE_SOURCE"
+  --channel "${BROAUTH_RELEASE_CHANNEL:-edge}" --output "$WORK/release-set.json" --compose-output "$WORK/release-digests.yml")
+if [ "${BROAUTH_RELEASE_CHANNEL:-edge}" = version ]; then
+    VERIFY_ARGS+=(--version "${BROAUTH_RELEASE_VERSION:?semantic version required}")
 fi
+python3 scripts/release_set.py verify "${VERIFY_ARGS[@]}" || exit $?
+ref_for() {
+    python3 - "$WORK/release-set.json" "$1" <<'PYREF'
+import json,sys
+value=json.load(open(sys.argv[1]))['release_set']
+matches=[c for c in value['components'] if c['image']==sys.argv[2]]
+assert len(matches)==1
+print(matches[0]['repository']+'@'+matches[0]['index_digest'])
+PYREF
+}
+IMAGES=(broauth-server broauth-signer broauth-dkg-setup broauth-admin-setup broauth-admin-disable-user broauth-patroni)
+declare -A RESULT
 
 record() { RESULT["$1"]="$2"; echo "    [$2] $1"; }
 
@@ -83,23 +64,10 @@ fi
 # --- 1. provenance -----------------------------------------------------------
 echo "==> 1. signatures and architectures of $REGISTRY/*:$BROAUTH_VERSION"
 for image in "${IMAGES[@]}"; do
-    ref="$REGISTRY/$image:$BROAUTH_VERSION"
-    slug="$(repo_slug_for "$ref")"
-    # As the invoking user, with a writable HOME. The cosign image runs as UID
-    # 65532, which cannot read the mode-600 auth file, so it silently fell back to
-    # anonymous access (UNAUTHORIZED). Run as this user instead and its HOME is
-    # `/`, where cosign cannot create its Rekor key cache (mkdir /.sigstore:
-    # permission denied).
-    if docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
-        -e DOCKER_CONFIG=/dockercfg -v "$COSIGN_CFG:/dockercfg:ro" "$COSIGN_IMAGE" \
-        verify "$ref" \
-        --certificate-identity-regexp "^https://github.com/$slug/.github/workflows/release.yml@" \
-        --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-        >"$WORK/cosign-$image.json" 2>"$WORK/cosign-$image.err"; then
-        record "signature $image (identity $slug)" PASS
-    else
-        record "signature $image (identity $slug)" FAIL; tail -3 "$WORK/cosign-$image.err" | sed 's/^/      /'
-    fi
+    ref="$(ref_for "$image")" || exit $?
+    # The fail-closed set verifier already checked all six actual signatures,
+    # exact identity/SHA, both runtime platforms and bound SBOM/provenance.
+    record "durable set signature/content $image" PASS
     raw="$(docker buildx imagetools inspect "$ref" --raw 2>/dev/null)"
     # Decided by set membership. The first run used a `case` pattern that needed a
     # separate space around each name, so "amd64 arm64" - both present - FAILed.
@@ -124,7 +92,7 @@ services:
     environment:
       SIGNER_MAX_CONNECTIONS: "8"
 YML
-dc() { docker compose -p "$PROJECT" -f docker-compose.yml -f docker-compose.release.yml -f "$WORK/attack.override.yml" "$@"; }
+dc() { docker compose -p "$PROJECT" -f docker-compose.yml -f "$WORK/release-digests.yml" -f "$WORK/attack.override.yml" "$@"; }
 if dc up -d --wait --no-build >"$WORK/up.log" 2>&1; then
     record "release stack healthy" PASS
 else
@@ -133,7 +101,7 @@ fi
 for pair in broauth-server:broauth-server signer1:broauth-signer signer2:broauth-signer signer3:broauth-signer; do
     svc="${pair%%:*}"; image="${pair#*:}"
     running="$(docker inspect -f '{{.Image}}' "$(dc ps -q "$svc")" 2>/dev/null)"
-    published="$(docker image inspect -f '{{.Id}}' "$REGISTRY/$image:$BROAUTH_VERSION" 2>/dev/null)"
+    published="$(docker image inspect -f '{{.Id}}' "$(ref_for "$image")" 2>/dev/null)"
     if [ -n "$running" ] && [ "$running" = "$published" ]; then
         record "$svc runs the published $image" PASS
     else
@@ -238,7 +206,7 @@ dc stop >/dev/null 2>&1
 
 # --- 6. HA failover -------------------------------------------------------------
 echo "==> 6. HA failover drill on the released images"
-if BROAUTH_VERSION="$BROAUTH_VERSION" bash scripts/pg-ha-failover-drill.sh ha >"$WORK/ha.log" 2>&1; then
+if env -u BROAUTH_VERSION BROAUTH_RELEASE_SET_REF="$BROAUTH_RELEASE_SET_REF" BROAUTH_RELEASE_SOURCE="$BROAUTH_RELEASE_SOURCE" BROAUTH_RELEASE_CHANNEL="${BROAUTH_RELEASE_CHANNEL:-edge}" BROAUTH_RELEASE_VERSION="${BROAUTH_RELEASE_VERSION:-}" bash scripts/pg-ha-failover-drill.sh ha >"$WORK/ha.log" 2>&1; then
     HA_SUMMARY="$(python3 - "$WORK/ha.log" <<'PY'
 import json, re, sys
 match = re.search(r"\{\n.*?\n\}", open(sys.argv[1]).read(), re.S)

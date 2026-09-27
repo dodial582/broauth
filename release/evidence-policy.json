@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "components": {
+    "broauth-server": {"STARTUP_SMOKE": ["healthy_process"], "BEHAVIORAL_SMOKE": ["opaque_register_login", "dpop_me", "oidc_code_pkce", "id_token_jwks"]},
+    "broauth-signer": {"STARTUP_SMOKE": ["three_signers_healthy"], "BEHAVIORAL_SMOKE": ["threshold_signed_token_verified"]},
+    "broauth-dkg-setup": {"STARTUP_SMOKE": ["job_exit_zero"], "BEHAVIORAL_SMOKE": ["fresh_dkg_consumed"]},
+    "broauth-admin-setup": {"STARTUP_SMOKE": ["profile_job_exit_zero"], "BEHAVIORAL_SMOKE": ["one_credential_per_invocation", "repeat_creates_distinct_operator", "original_files_preserved", "owner_only_files", "credential_accepted_by_admin_api"]},
+    "broauth-admin-disable-user": {"STARTUP_SMOKE": ["candidate_command_exit_zero"], "BEHAVIORAL_SMOKE": ["admin_http_202", "database_disabled", "prior_session_rejected", "fresh_login_rejected", "control_authenticates"]},
+    "broauth-patroni": {"STARTUP_SMOKE": ["leader_ready", "two_replicas_healthy", "application_sql_connection"], "BEHAVIORAL_SMOKE": []}
+  },
+  "ha_version_invariants": ["leader_operating", "two_replicas_healthy", "failover_new_leader", "acknowledged_writes_preserved", "old_primary_rejoined", "authentication_during_failure", "authentication_after_failure"]
+}

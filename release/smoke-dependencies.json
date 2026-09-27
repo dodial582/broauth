@@ -1,0 +1,4 @@
+{
+  "etcd": "quay.io/coreos/etcd:v3.5.17@sha256:a055da833a7c013b836ed0822e8ec1f99b059658be255ad8d0fcd31b635ae3d6",
+  "router": "docker.io/library/haproxy:3.0-alpine@sha256:ed51796ef581b00aac83d547c7f76366bfe6660b7bec85c5059ca68123444d66"
+}

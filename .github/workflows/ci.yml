@@ -466,4 +466,11 @@ jobs:
       - name: explicit release trust boundary and falsification
         run: |
           python3 scripts/check-release-workflow.py
-          python3 scripts/test-release-control.py
+          python3 scripts/check-release-evidence-tests.py
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
+        with:
+          cosign-release: v2.5.2
+      - name: local OCI push, digest readback and actual signature falsification
+        # Test-only loopback registry and disposable local key; no OIDC, GHCR,
+        # persistent developer state, or repository/package write token.
+        run: python3 scripts/test-release-local-oci.py

@@ -312,6 +312,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@be39649afda95dbf70f87cce95f68b8d5797b296 # nightly action code; compiler remains nightly
+        with:
+          toolchain: nightly
       - name: install cargo-fuzz
         run: cargo +nightly install cargo-fuzz --locked
       - name: broauth-token fuzz targets

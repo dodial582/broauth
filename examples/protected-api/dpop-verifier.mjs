@@ -116,25 +116,12 @@ export function createVerifier({
   //
   //   cache: { feedToken: "...", pollIntervalMs: 5000, maxAgeMs: 30000 }
   //
-  // TWO different lags, and you need both numbers:
-  //
-  //   * For revocations the FEED CARRIES (logout, account disable, credential
-  //     revocation, admin actions): lag <= pollIntervalMs.
-  //
-  //   * For every other way a session stops being valid: lag <= maxAgeMs,
-  //     because that is the only thing that expires the entry. This is not
-  //     hypothetical. BroAuth's refresh grant calls `revoke_and_create` - it
-  //     revokes the old session and mints a new one - and writes NO
-  //     revocation_events row. Measured: with no maxAgeMs, a caching resource
-  //     server kept returning 200 for a token the issuer reported
-  //     `active: false`, indefinitely, while the uncached path returned 401
-  //     immediately. maxAgeMs is what bounds that.
-  //
-  // maxAgeMs is therefore a hard cap on staleness and it costs issuer load:
-  // every cached token is re-introspected once per maxAgeMs, so a deployment
-  // holding T live tokens generates T/maxAgeMs introspections per second on
-  // top of the feed polling. See the sizing section of this directory's
-  // README - at 100,000 live tokens that term dominates everything else.
+  // With a healthy feed, committed invalidations are observed on a later
+  // poll; P is the scheduling interval, not a hard wall-clock SLA. Transport,
+  // event draining, scheduling and clock error must also be bounded by the
+  // deployment. maxAgeMs and token expiry independently bound cache reuse.
+  // During outages maxFeedStalenessMs and staleIfErrorMs govern acceptance;
+  // a universal "revokes within P" promise would be false.
   cache = null,
 } = {}) {
   if (!issuer) throw new Error("createVerifier requires an issuer");
@@ -198,7 +185,16 @@ export function createVerifier({
   // the AVERAGE was comfortably under the ceiling. Coalescing concurrent
   // misses for the same token is not an optimisation here; it is what makes
   // the sizing arithmetic in the README true.
-  const inflight = new Map(); // accessToken -> Promise<introspection result>
+  const inflight = new Map(); // accessToken -> { promise, generation }
+  // A completed feed invalidation fences issuer responses begun earlier.
+  // Otherwise an in-flight active response can reinsert a just-revoked token.
+  let invalidationGeneration = 0;
+  function clearEntries() {
+    invalidationGeneration++;
+    entries.clear();
+  }
+  let initialPoll = Promise.resolve();
+  let pollInFlight = null;
   // Counters, so an operator can size this rather than guess. The cache hit
   // ratio is the whole economics of the cached mode: it is what turns N
   // protected requests per second into far fewer introspections per second
@@ -264,7 +260,7 @@ export function createVerifier({
     for (const [token, e] of entries) if (e.sub === sub) entries.delete(token);
   }
 
-  async function pollFeed() {
+  async function pollFeedPage() {
     if (Date.now() < nextPollNotBefore) return; // backing off, with jitter
     stats.feedPolls++;
     try {
@@ -276,10 +272,13 @@ export function createVerifier({
         if (probe.ok) {
           const head = await probe.json();
           // null when the feed is empty; 0 is then the correct cursor.
+          clearEntries();
           revokedSince = head.newest_available ?? 0;
           seekedToHead = true;
           lastPollError = null;
-        lastGoodPollAt = Date.now();
+          lastGoodPollAt = Date.now();
+          consecutiveFeedFailures = 0;
+          nextPollNotBefore = 0;
           return;
         }
         // Fall through to the normal path, which handles 404/409/errors.
@@ -291,7 +290,7 @@ export function createVerifier({
       if (res.status === 409) {
         // The feed moved backwards: restored from a backup older than our
         // cursor. Everything we hold may be stale in the unsafe direction.
-        entries.clear();
+        clearEntries();
         revokedSince = 0;
         // Deliberately NOT re-seeking to head: the cache was just dropped, so
         // from here on every event matters and must be read in order.
@@ -308,12 +307,10 @@ export function createVerifier({
       }
       if (!res.ok) throw new Error(`feed poll failed: HTTP ${res.status}`);
       const body = await res.json();
-      // We fell behind whatever the issuer still retains.
-      if (body.oldest_available != null && body.oldest_available > revokedSince + 1) {
-        entries.clear();
-        revokedSince = 0;
-        return;
-      }
+      // BIGSERIAL gaps also arise from rollbacks. The issuer's 409 is
+      // the rebuild signal; a successful since=0 page must advance even if
+      // its first retained sequence is greater than one.
+      if (body.events.length) invalidationGeneration++;
       stats.feedEvents += body.events.length;
       for (const e of body.events) dropSubject(e.subject_id);
       revokedSince = body.next_since;
@@ -323,7 +320,7 @@ export function createVerifier({
       nextPollNotBefore = 0;
       // A full page means there is more waiting; drain it now rather than
       // sitting on stale entries until the next tick.
-      if (body.has_more) await pollFeed();
+      if (body.has_more) await pollFeedPage();
     } catch (e) {
       // Record and keep the cache: a feed outage must not take the resource
       // server down with it. But see `verify` - entries are refused once the
@@ -343,23 +340,24 @@ export function createVerifier({
     }
   }
 
+  function pollFeed() {
+    // One poll chain per verifier, including paginated drains. Overlapping
+    // responses must not move the cursor backwards or race a rebuild.
+    if (!pollInFlight) {
+      pollInFlight = pollFeedPage().finally(() => { pollInFlight = null; });
+    }
+    return pollInFlight;
+  }
+
   if (cache) {
     if (!cache.feedToken) {
       throw new Error("cache requires feedToken (the issuer's BROAUTH_REVOCATION_FEED_TOKEN)");
     }
     cache.pollIntervalMs ??= 5000;
     cache.maxEntries ??= 10_000;
-    // Aligned with BroAuth's access-token lifetime (3600s). Since migration
-    // 0023 every path that revokes a session emits a feed event - logout,
-    // account disable, credential revocation, recovery, account deletion, and
-    // refresh supersession - so this is no longer what bounds revocation. It
-    // is a backstop against a future path that revokes without emitting, and
-    // it is largely subsumed by the `exp` check below, which already stops an
-    // entry outliving its token. Lowering it buys a tighter backstop and
-    // costs T/maxAgeMs introspections per second: at 100,000 live tokens,
-    // 3600s costs 27.8/s and 60s costs 1,667/s, which is what not caching
-    // costs. `Infinity` is accepted and means "rely on the feed and `exp`
-    // alone".
+    // The shipped access-token lifetime is 3600s. This is an independent
+    // upper bound on entry reuse, including future missing publications.
+    // Infinity still requires token expiry and healthy-feed/outage checks.
     cache.maxAgeMs ??= 3_600_000;
     // How long the cache may outlive its last SUCCESSFUL feed poll. This is
     // the resource server's availability envelope: with the issuer down, it
@@ -395,7 +393,7 @@ export function createVerifier({
     cache.staleIfErrorMs ??= 60_000;
     pollTimer = setInterval(() => void pollFeed(), cache.pollIntervalMs);
     pollTimer.unref?.();
-    void pollFeed();
+    initialPoll = pollFeed();
   }
 
   /** Stops the feed poller. Call it when shutting the server down. */
@@ -518,9 +516,20 @@ export function createVerifier({
 
     // --- 9. introspect, and confirm the token is bound to THIS key ----------
     const jktNow = await jwkThumbprint(jwk);
+    // Do not populate a cache while its initial head seek can skip the
+    // corresponding invalidation. Failed startup polls retain the normal
+    // outage behavior; a subsequent successful seek clears and fences it.
+    if (cache) await initialPoll;
 
     // Serving a cached entry, wherever the decision below lands.
     const serveHit = (hit, stale) => {
+      // A network attempt can outlive the earlier expiry check or a feed
+      // invalidation. A captured fallback reference is not authority.
+      if (hit.exp <= Math.floor(Date.now() / 1000) ||
+          Date.now() - hit.cachedAt > cache.maxAgeMs ||
+          entries.get(accessToken) !== hit) {
+        throw new DpopError("cached access token is expired or invalidated");
+      }
       if (hit.jkt !== jktNow) {
         throw new DpopError("token is bound to a different key than signed this proof");
       }
@@ -567,7 +576,8 @@ export function createVerifier({
     let pending = inflight.get(accessToken);
     if (!pending) {
       stats.introspections++;
-      pending = (async () => {
+      const generation = invalidationGeneration;
+      const promise = (async () => {
         let res;
         try {
           res = await fetchImpl(`${issuer}/v1/oidc/introspect`, {
@@ -603,14 +613,18 @@ export function createVerifier({
         if (!res.ok) throw new DpopError(`introspection failed: HTTP ${res.status}`, 503);
         return res.json();
       })().finally(() => inflight.delete(accessToken));
+      pending = { promise, generation };
       inflight.set(accessToken, pending);
     } else {
       stats.introspectionsCoalesced++;
     }
     let info;
     try {
-      info = await pending;
+      info = await pending.promise;
     } catch (e) {
+      if (cache && pending.generation !== invalidationGeneration) {
+        throw new DpopError("revocation feed changed during introspection; retry", 503);
+      }
       // RFC 5861 stale-if-error: the issuer errored, so a bounded-stale
       // cached entry satisfies the request rather than failing it.
       if (cache && hit && e instanceof DpopError && e.status === 503) {
@@ -619,7 +633,13 @@ export function createVerifier({
       }
       throw e;
     }
+    if (cache && pending.generation !== invalidationGeneration) {
+      throw new DpopError("revocation feed changed during introspection; retry", 503);
+    }
     if (!info.active) throw new DpopError("access token is not active");
+    if (!Number.isFinite(info.exp) || info.exp <= Math.floor(Date.now() / 1000)) {
+      throw new DpopError("access token is expired");
+    }
     if (info.aud !== audience) {
       throw new DpopError("access token was issued for a different audience");
     }
@@ -647,6 +667,7 @@ export function createVerifier({
   };
 
   /** Live counters. `cacheHitRatio` is what determines issuer load. */
+  verifyFn.stop = () => pollTimer && clearInterval(pollTimer);
   verifyFn.stats = () => ({
     ...stats,
     cacheSize: entries.size,

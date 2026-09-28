@@ -36,6 +36,7 @@ table with a TTL in production.
 import base64
 import hashlib
 import json
+import math
 import threading
 import time
 import urllib.error
@@ -73,6 +74,7 @@ _FEED_STATE = {
     "last_good_at": time.time(),
 }
 _CACHE_LOCK = threading.Lock()
+_POLL_LOCK = threading.RLock()
 # Single-flight. Without it every concurrent request holding a token whose
 # entry just expired introspects independently: measured at 30x amplification
 # in the Node verifier, which blew through the issuer's service-protection
@@ -120,10 +122,8 @@ def enable_cache(
         "feed_token": feed_token,
         "poll_interval": poll_interval,
         "max_entries": max_entries,
-        # Backstop only, since BroAuth migration 0023: every path that
-        # revokes a session now emits a feed event, including refresh
-        # supersession. Aligned with the access-token lifetime. Costs issuer
-        # load: T live tokens re-introspect at T/max_age per second.
+        # Independent bound on cache reuse, in addition to token expiry
+        # and feed invalidation. It does not prove publication completeness.
         "max_age": max_age,
         # How long the cache may outlive its last SUCCESSFUL poll - the
         # resource server's availability envelope. Two intervals: one missed
@@ -159,7 +159,15 @@ def enable_cache(
     return t
 
 
-def _serve_hit(hit, jkt, audience, stale):
+def _serve_hit(hit, jkt, audience, stale, token):
+    with _CACHE_LOCK:
+        if (_CACHE.get(token) is not hit or hit.get("exp", 0) <= time.time()
+                or time.time() - hit.get("cached_at", 0) > _CACHE_CFG["max_age"]):
+            raise DpopError("cached access token is expired or invalidated")
+        return _hit_claims(hit, jkt, audience, stale)
+
+
+def _hit_claims(hit, jkt, audience, stale):
     if hit["jkt"] != jkt:
         raise DpopError("token is bound to a different key than signed this proof")
     # The cache is process-wide: a token cached by a verifier call for one
@@ -181,6 +189,17 @@ def _drop_subject(sub):
 
 
 def _poll_feed():
+    # Serializes cursor updates, including callers outside the daemon loop.
+    with _POLL_LOCK:
+        _poll_feed_page()
+
+
+def _advance_generation():
+    # Call while holding _CACHE_LOCK. Fences both insertion and fallback.
+    _FEED_STATE["generation"] = _FEED_STATE.get("generation", 0) + 1
+
+
+def _poll_feed_page():
     cfg = _CACHE_CFG
     if not cfg:
         return
@@ -196,10 +215,13 @@ def _poll_feed():
             )
             with urllib.request.urlopen(req, timeout=10) as r:
                 head = json.loads(r.read())
-            _FEED_STATE["since"] = head.get("newest_available") or 0
-            _FEED_STATE["seeked_to_head"] = True
-            _FEED_STATE["last_error_at"] = None
-            _FEED_STATE["last_good_at"] = time.time()
+            with _CACHE_LOCK:
+                _advance_generation()
+                _CACHE.clear()
+                _FEED_STATE["since"] = head.get("newest_available") or 0
+                _FEED_STATE["seeked_to_head"] = True
+                _FEED_STATE["last_error_at"] = None
+                _FEED_STATE["last_good_at"] = time.time()
             return
         except Exception:  # noqa: BLE001 - fall through to the normal path
             pass
@@ -215,6 +237,7 @@ def _poll_feed():
             # Feed moved backwards - restored from a backup older than our
             # cursor. Everything cached may be stale in the unsafe direction.
             with _CACHE_LOCK:
+                _advance_generation()
                 _CACHE.clear()
                 _FEED_STATE["since"] = 0
                 # Not re-seeking: the cache was dropped, so every event from
@@ -233,14 +256,10 @@ def _poll_feed():
         return
 
     with _CACHE_LOCK:
-        oldest = body.get("oldest_available")
-        if oldest is not None and oldest > _FEED_STATE["since"] + 1:
-            # We fell behind what the issuer still retains.
-            _CACHE.clear()
-            _FEED_STATE["since"] = 0
-            _FEED_STATE["last_error_at"] = None
-            _FEED_STATE["last_good_at"] = time.time()
-            return
+        # A successful since=0 page can start after rolled-back sequence
+        # allocations. Use the issuer's 409, not integer gaps, to rebuild.
+        if body.get("events"):
+            _advance_generation()
         for e in body.get("events", []):
             _drop_subject(e["subject_id"])
         _FEED_STATE["since"] = body.get("next_since", _FEED_STATE["since"])
@@ -435,7 +454,7 @@ def verify(*, method, url, authorization, dpop, issuer, audience,
 
     if _CACHE_CFG is not None:
         # Refuse to serve from a cache we can no longer invalidate: a feed
-        # down longer than one interval may be hiding revocations.
+        # down beyond the configured staleness window may hide revocations.
         feed_stale = (
             time.time() - _FEED_STATE["last_good_at"]
             > _CACHE_CFG["max_feed_staleness"]
@@ -452,7 +471,7 @@ def verify(*, method, url, authorization, dpop, issuer, audience,
         # Normal path: the feed is current, so the cache is invalidatable and
         # an entry is as good as a fresh check.
         if hit and not feed_stale:
-            return _serve_hit(hit, jkt, audience, False)
+            return _serve_hit(hit, jkt, audience, False, token)
         # Feed stale: prefer a real introspection - authoritative, and during
         # a feed-only outage still available - but only within budget. Without
         # the budget this is the branch that floods the issuer with one call
@@ -460,7 +479,7 @@ def verify(*, method, url, authorization, dpop, issuer, audience,
         if hit and not _spend_introspection_token():
             stale_for = time.time() - hit.get("verified_at", 0)
             if stale_for <= _CACHE_CFG["stale_if_error"]:
-                return _serve_hit(hit, jkt, audience, True)
+                return _serve_hit(hit, jkt, audience, True, token)
             raise DpopError(
                 f"introspection budget exhausted and cached entry is "
                 f"{int(stale_for)}s stale",
@@ -485,14 +504,19 @@ def verify(*, method, url, authorization, dpop, issuer, audience,
             with _CACHE_LOCK:
                 hit = _CACHE.get(token)
             if hit and hit["jkt"] == jkt and hit.get("aud") == audience:
-                return {"sub": hit["sub"], "jkt": jkt, "exp": hit.get("exp"), "cached": True}
+                return _serve_hit(hit, jkt, audience, False, token)
+        with _CACHE_LOCK:
+            generation = _FEED_STATE.get("generation", 0)
         try:
             info = _introspect(issuer, token, audience, introspection_secret, timeout=5.0)
         except DpopError:
+            with _CACHE_LOCK:
+                if generation != _FEED_STATE.get("generation", 0):
+                    raise DpopError("revocation feed changed during introspection; retry", 503)
             # RFC 5861 stale-if-error: the issuer errored, so a
             # bounded-stale entry satisfies the request rather than failing.
             if hit and time.time() - hit.get("verified_at", 0) <= _CACHE_CFG["stale_if_error"]:
-                return _serve_hit(hit, jkt, audience, True)
+                return _serve_hit(hit, jkt, audience, True, token)
             raise
         finally:
             if leader:
@@ -503,6 +527,9 @@ def verify(*, method, url, authorization, dpop, issuer, audience,
         info = _introspect(issuer, token, audience, introspection_secret, timeout=5.0)
     if not info.get("active"):
         raise DpopError("access token is not active")
+    exp = info.get("exp")
+    if not isinstance(exp, (int, float)) or not math.isfinite(exp) or exp <= time.time():
+        raise DpopError("access token is expired")
     if (info.get("cnf") or {}).get("jkt") != jkt:
         raise DpopError("token is bound to a different key than signed this proof")
     if info.get("aud") != audience:
@@ -510,6 +537,8 @@ def verify(*, method, url, authorization, dpop, issuer, audience,
 
     if _CACHE_CFG is not None:
         with _CACHE_LOCK:
+            if generation != _FEED_STATE.get("generation", 0):
+                raise DpopError("revocation feed changed during introspection; retry", 503)
             if len(_CACHE) >= _CACHE_CFG["max_entries"]:
                 _CACHE.clear()
             _CACHE[token] = {

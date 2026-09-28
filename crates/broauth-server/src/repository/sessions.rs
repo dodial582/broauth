@@ -50,14 +50,17 @@ impl<'a> SessionRepository<'a> {
     /// accompanying DPoP proof - a prior design (`find_active_by_jkt`,
     /// removed) let any fresh proof from an active key succeed regardless
     /// of what (if anything) was presented as the access token. Only ever
-    /// returns a row that is both unrevoked and unexpired - an
+    /// returns a row that is unrevoked, unexpired, and belongs to a user who
+    /// is not disabled - an
     /// expired-but-not-yet-garbage-collected row must never be treated as
     /// authenticating.
     pub async fn find_active_by_id(&self, id: Uuid) -> Result<Option<SessionRow>, sqlx::Error> {
         sqlx::query_as!(
             SessionRow,
             r#"SELECT id, user_id, dpop_jkt, expires_at, revoked_at, audience FROM sessions
-               WHERE id = $1 AND revoked_at IS NULL AND expires_at > now()"#,
+               WHERE id = $1 AND revoked_at IS NULL AND expires_at > now()
+                 AND EXISTS (SELECT 1 FROM users
+                             WHERE users.id = sessions.user_id AND users.account_status <> 'disabled')"#,
             id,
         )
         .fetch_optional(self.pool)
@@ -156,10 +159,10 @@ impl<'a> SessionRepository<'a> {
         .execute(&mut *tx)
         .await?;
 
-        let superseded: Vec<Uuid> = sqlx::query_scalar!(
+        let superseded = sqlx::query!(
             r#"UPDATE sessions SET revoked_at = now()
                WHERE dpop_jkt = $1 AND revoked_at IS NULL
-               RETURNING id"#,
+               RETURNING id, user_id"#,
             dpop_jkt,
         )
         .fetch_all(&mut *tx)
@@ -181,14 +184,14 @@ impl<'a> SessionRepository<'a> {
         // Only when something was actually superseded. A first login for this
         // key revokes nothing, and emitting an event for it would be a false
         // positive that costs every consumer a cache flush for that subject.
-        if !superseded.is_empty() {
+        for old in &superseded {
             sqlx::query!(
                 r#"INSERT INTO revocation_events (event_type, subject_id, set_payload)
                    VALUES ('session_superseded', $1, $2)"#,
-                user_id,
+                old.user_id,
                 serde_json::json!({
                     "superseded_session_ids":
-                        superseded.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+                        vec![old.id.to_string()],
                     "reason": "refresh",
                 }),
             )
@@ -210,8 +213,8 @@ impl<'a> SessionRepository<'a> {
         Ok(row.id)
     }
 
-    /// Live count of active (unrevoked, unexpired) sessions - the same
-    /// predicate `find_active_by_id` uses, minus the `id` filter.
+    /// Live count of unrevoked, unexpired session rows. Unlike the
+    /// authentication lookup, this gauge does not filter disabled accounts.
     /// Used only by `GET /metrics`' `active_sessions_total` gauge
     /// (`metrics::ACTIVE_SESSIONS_TOTAL`), queried fresh at every scrape
     /// rather than tracked as an in-process counter - see that gauge's own

@@ -27,10 +27,10 @@ const ISSUER = process.env.BROAUTH_ISSUER ?? "http://localhost:8080";
 const AUDIENCE = process.env.API_AUDIENCE ?? BASE;
 
 // Caching is OFF unless BROAUTH_REVOCATION_FEED_TOKEN is set. The default
-// path introspects every request and revokes immediately; turning caching on
-// trades that for a revocation lag of one poll interval in exchange for not
-// calling the issuer per request. See dpop-verifier.mjs and
-// docs/ACCESS_TOKEN_FORMAT.md.
+// path introspects every request. Caching reduces those calls but observes
+// committed invalidations after feed polling, transport and scheduling.
+// The interval alone is not a wall-clock guarantee. See
+// docs/REVOCATION_COMPLETENESS.md for evidence, outage policy and limits.
 const FEED_TOKEN = process.env.BROAUTH_REVOCATION_FEED_TOKEN;
 const POLL_MS = Number(process.env.BROAUTH_FEED_POLL_MS ?? 5000);
 // Hard cap on cache staleness, including for revocations the feed does not
@@ -63,12 +63,12 @@ const verify = createVerifier({
 if (FEED_TOKEN) {
   console.log(
     `[protected-api] introspection cache ON: feed polled every ${POLL_MS}ms, entries ` +
-      `capped at ${MAX_AGE_MS}ms - revocation lag is up to ~${POLL_MS}ms. Issuer calls ` +
+      `capped at ${MAX_AGE_MS}ms; poll interval is not a revocation SLA. Issuer calls ` +
       `capped at ${MAX_INTROSPECT_PER_S}/s; when that binds it serves entries up to ` +
       `${STALE_IF_ERROR_MS}ms stale rather than flooding the issuer`,
   );
 } else {
-  console.log("[protected-api] introspection cache OFF - revocation is immediate");
+  console.log("[protected-api] introspection cache OFF - issuer checked on every request");
 }
 
 // Per-user data, so the response proves the token was resolved to a subject

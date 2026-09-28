@@ -7,10 +7,7 @@ use uuid::Uuid;
 
 use crate::dpop::AuthenticatedSession;
 use crate::error::ServerError;
-use crate::repository::{
-    BrowserSessionRepository, RefreshTokenRepository, RevocationEventRepository, SessionRepository,
-    UserRepository,
-};
+use crate::repository::UserRepository;
 use crate::state::AppState;
 
 /// Revokes the *current* session - the one the presented DPoP proof is
@@ -29,21 +26,25 @@ pub async fn revoke_token(
         .authorize(&session, "/v1/token/revoke", "POST")
         .await?;
 
-    let sessions = SessionRepository::new(&state.pool);
-    sessions.revoke(session.session_id).await?;
-    tracing::info!(
-        event = "session_revoked",
-        user_id = %session.user_id,
-        "session revoked by its owner"
-    );
-
-    RevocationEventRepository::new(&state.pool)
-        .record(
-            "logout",
-            session.user_id,
-            &json!({ "session_id": session.session_id }),
-        )
-        .await?;
+    let mut tx = state.pool.begin().await?;
+    sqlx::query!(
+        r#"UPDATE sessions SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL"#,
+        session.session_id,
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query!(
+        r#"INSERT INTO revocation_events (event_type, subject_id, set_payload)
+               VALUES ($1, $2, $3) RETURNING sequence_number"#,
+        "logout",
+        session.user_id,
+        json!({ "session_id": session.session_id }),
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    tracing::info!(event = "session_revoked", user_id = %session.user_id,
+        "session revoked by its owner");
 
     Ok(StatusCode::NO_CONTENT)
 }
@@ -92,33 +93,68 @@ pub async fn delete_me(
 ) -> Result<StatusCode, ServerError> {
     state.policy.authorize(&session, "/v1/me", "DELETE").await?;
 
-    let users = UserRepository::new(&state.pool);
-    users
-        .set_account_status(session.user_id, "disabled")
-        .await?;
-
-    let sessions = SessionRepository::new(&state.pool);
-    sessions.revoke_all_for_user(session.user_id).await?;
-    tracing::warn!(
-        event = "account_disabled",
-        user_id = %session.user_id,
-        actor = "self",
-        "account disabled and all sessions revoked"
-    );
-    BrowserSessionRepository::new(&state.pool)
-        .revoke_all_for_user(session.user_id)
-        .await?;
-    RefreshTokenRepository::new(&state.pool)
-        .revoke_all_for_user(session.user_id)
-        .await?;
-
-    RevocationEventRepository::new(&state.pool)
-        .record(
-            "account_disabled",
-            session.user_id,
-            &json!({ "reason": "user_requested_deletion" }),
-        )
-        .await?;
+    disable_account(&state, session.user_id, "user_requested_deletion", None).await?;
+    tracing::warn!(event = "account_disabled", user_id = %session.user_id, actor = "self",
+        "account disabled and all sessions revoked");
 
     Ok(StatusCode::ACCEPTED)
+}
+
+/// The account state, all its runtime grants, and the consumer invalidation
+/// become visible together. An event or audit failure rolls back the disable.
+pub(super) async fn disable_account(
+    state: &AppState,
+    user_id: Uuid,
+    reason: &str,
+    actor_id: Option<Uuid>,
+) -> Result<(), ServerError> {
+    let mut tx = state.pool.begin().await?;
+    sqlx::query!(
+        r#"UPDATE users SET account_status = $2, updated_at = now() WHERE id = $1"#,
+        user_id,
+        "disabled",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query!(
+        r#"UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL"#,
+        user_id,
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query!(
+        r#"DELETE FROM browser_sessions WHERE user_id = $1"#,
+        user_id
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query!(
+        r#"UPDATE refresh_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL"#,
+        user_id,
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query!(
+        r#"INSERT INTO revocation_events (event_type, subject_id, set_payload)
+               VALUES ($1, $2, $3) RETURNING sequence_number"#,
+        "account_disabled",
+        user_id,
+        json!({ "reason": reason, "revoked_by": actor_id }),
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if let Some(actor_id) = actor_id {
+        sqlx::query!(
+            r#"INSERT INTO audit_log (event_type, subject_id, actor_id, details)
+               VALUES ($1, $2, $3, $4) RETURNING id"#,
+            "admin_disabled_account",
+            Some(user_id),
+            Some(actor_id),
+            json!({}),
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
 }

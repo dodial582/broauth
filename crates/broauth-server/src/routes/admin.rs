@@ -7,10 +7,7 @@ use uuid::Uuid;
 
 use crate::admin::AdminSession;
 use crate::error::ServerError;
-use crate::repository::{
-    AdminCredentialRevocationRepository, AuditLogRepository, BrowserSessionRepository,
-    RefreshTokenRepository, RevocationEventRepository, SessionRepository, UserRepository,
-};
+use crate::repository::{AuditLogRepository, UserRepository};
 use crate::state::AppState;
 
 const LIST_LIMIT: i64 = 100;
@@ -54,9 +51,9 @@ pub async fn list_users(
 /// second, subtly different disablement mechanism) - the only real
 /// difference is *who* triggered it, which is exactly what the new
 /// `audit_log` entry records (`actor_id` = the admin's own `admin_id`,
-/// distinct from `revocation_events`' existing `account_disabled` entry,
-/// which already fires for the self-service path and does not carry an
-/// actor).
+/// distinct from the `account_disabled` consumer event). Both paths now
+/// publish that event in the same transaction; the admin payload also
+/// records `revoked_by`.
 pub async fn disable_user(
     State(state): State<AppState>,
     admin: AdminSession,
@@ -68,45 +65,16 @@ pub async fn disable_user(
         .await?
         .ok_or(ServerError::NotFound)?;
 
-    users.set_account_status(user_id, "disabled").await?;
-    // Admin mutations are always logged: who did what to whom. `admin_id` is
-    // an identifier, never the FROST-signed credential itself.
-    tracing::warn!(
-        event = "admin_action",
-        action = "disable_user",
-        admin_id = %admin.admin_id,
-        target_user_id = %user_id,
-        "administrator disabled an account"
-    );
-
-    SessionRepository::new(&state.pool)
-        .revoke_all_for_user(user_id)
-        .await?;
-    // Real, live-discovered gap (docs/DESIGN_DELTA.md): the DPoP-bound
-    // `sessions` revoke above never touched `browser_sessions` - a
-    // disabled user's already-issued `broauth_session` cookie kept
-    // authorizing brand new authorization codes (and, downstream, brand
-    // new access/id tokens) for up to its own 10-minute lifetime, entirely
-    // bypassing this disable.
-    BrowserSessionRepository::new(&state.pool)
-        .revoke_all_for_user(user_id)
-        .await?;
-    // Item 7 (refresh tokens): the same gap as the `browser_sessions` fix
-    // above, one level further down the chain - a disabled user's still-
-    // live refresh token must not go on silently minting fresh access
-    // tokens after this call returns.
-    RefreshTokenRepository::new(&state.pool)
-        .revoke_all_for_user(user_id)
-        .await?;
-
-    AuditLogRepository::new(&state.pool)
-        .record(
-            "admin_disabled_account",
-            Some(user_id),
-            Some(admin.admin_id),
-            &json!({}),
-        )
-        .await?;
+    super::session::disable_account(
+        &state,
+        user_id,
+        "administrator_disabled_account",
+        Some(admin.admin_id),
+    )
+    .await?;
+    tracing::warn!(event = "admin_action", action = "disable_user",
+        admin_id = %admin.admin_id, target_user_id = %user_id,
+        "administrator disabled an account");
 
     Ok(StatusCode::ACCEPTED)
 }
@@ -117,8 +85,9 @@ pub async fn disable_user(
 /// no new authentication path and no new privilege surface. It deliberately
 /// does NOT resurrect anything `disable_user` revoked: sessions, browser
 /// sessions and refresh tokens stay revoked, so a re-enabled user must log in
-/// again rather than silently regaining credentials that were cancelled while
-/// the account was disabled.
+/// again to replace those revoked grants. This does not serialize a token
+/// issuance already in flight with disabling/re-enabling the account; see
+/// docs/REVOCATION_COMPLETENESS.md for that remaining lifecycle limitation.
 pub async fn enable_user(
     State(state): State<AppState>,
     admin: AdminSession,
@@ -230,24 +199,27 @@ pub async fn revoke_credential(
     admin: AdminSession,
     Path(revoked_admin_id): Path<Uuid>,
 ) -> Result<StatusCode, ServerError> {
-    AdminCredentialRevocationRepository::new(&state.pool)
-        .revoke(revoked_admin_id)
-        .await?;
-    tracing::warn!(
-        event = "admin_action",
-        action = "revoke_credential",
-        admin_id = %admin.admin_id,
-        target_admin_id = %revoked_admin_id,
-        "administrator revoked an admin credential"
-    );
-
-    RevocationEventRepository::new(&state.pool)
-        .record(
-            "credential_revoked",
-            revoked_admin_id,
-            &json!({ "revoked_by": admin.admin_id }),
-        )
-        .await?;
+    let mut tx = state.pool.begin().await?;
+    sqlx::query!(
+        r#"INSERT INTO admin_credential_revocations (admin_id) VALUES ($1)
+               ON CONFLICT (admin_id) DO NOTHING"#,
+        revoked_admin_id,
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query!(
+        r#"INSERT INTO revocation_events (event_type, subject_id, set_payload)
+               VALUES ($1, $2, $3) RETURNING sequence_number"#,
+        "credential_revoked",
+        revoked_admin_id,
+        json!({ "revoked_by": admin.admin_id }),
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    tracing::warn!(event = "admin_action", action = "revoke_credential",
+        admin_id = %admin.admin_id, target_admin_id = %revoked_admin_id,
+        "administrator revoked an admin credential");
 
     Ok(StatusCode::ACCEPTED)
 }

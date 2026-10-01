@@ -131,6 +131,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok()
         .filter(|v| !v.trim().is_empty());
     if revocation_feed_token.is_some() {
+        // New required operator configuration when caching is enabled. This
+        // public generation UUID must not be restored from the DB backup.
+        let path = env::var("BROAUTH_REVOCATION_GENERATION_FILE").map_err(|_| {
+            ServerError::Internal(
+                "feed enabled but BROAUTH_REVOCATION_GENERATION_FILE is unset".into(),
+            )
+        })?;
+        let generation = std::fs::read_to_string(path)
+            .map_err(|_| ServerError::Internal("feed generation file is unreadable".into()))?;
+        let generation = uuid::Uuid::parse_str(generation.trim()).map_err(|_| {
+            ServerError::Internal("feed generation file must contain a UUID".into())
+        })?;
+        broauth_server::repository::grants::ensure_feed_generation(&pool, generation).await?;
         tracing::info!("revocation feed enabled at GET /v1/oidc/revocations");
     }
 

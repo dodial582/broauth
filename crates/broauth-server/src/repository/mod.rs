@@ -6,6 +6,7 @@ pub mod credentials;
 pub mod device_keys;
 pub mod expired_tokens;
 pub mod flow_correlation;
+pub mod grants;
 pub mod jti_replay;
 pub mod oauth_clients;
 pub mod rate_limit_counters;

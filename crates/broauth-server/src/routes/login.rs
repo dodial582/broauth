@@ -8,9 +8,7 @@ use uuid::Uuid;
 
 use crate::dpop::verify_fresh_dpop_proof;
 use crate::error::ServerError;
-use crate::repository::{
-    FlowCorrelationRepository, SessionRepository, TotpSecretRepository, UserRepository,
-};
+use crate::repository::{FlowCorrelationRepository, TotpSecretRepository, UserRepository};
 use crate::state::AppState;
 use crate::util::base64_decode;
 
@@ -94,7 +92,11 @@ pub async fn login_start(
     )?;
 
     let login_id = FlowCorrelationRepository::new(&state.pool)
-        .insert_login(user.map(|u| u.id), &server_login_state)
+        .insert_login_at_epoch(
+            user.as_ref().map(|u| u.id),
+            user.as_ref().map(|u| u.auth_epoch),
+            &server_login_state,
+        )
         .await?;
 
     Ok(Json(LoginStartResponse {
@@ -187,10 +189,11 @@ async fn login_finish_attempt(
     )
     .await?;
 
-    let (correlated_user_id, server_login_state) = FlowCorrelationRepository::new(&state.pool)
-        .take_login(req.login_id)
-        .await?
-        .ok_or(ServerError::AuthenticationFailed)?;
+    let (correlated_user_id, correlated_epoch, server_login_state) =
+        FlowCorrelationRepository::new(&state.pool)
+            .take_login(req.login_id)
+            .await?
+            .ok_or(ServerError::AuthenticationFailed)?;
 
     let finalization_bytes = base64_decode(&req.opaque_message3)?;
     let finish_result =
@@ -200,11 +203,28 @@ async fn login_finish_attempt(
     let user_id = match (correlated_user_id, finish_result) {
         (Some(uid), Ok(_session_key)) => uid,
         (Some(uid), Err(_)) => {
-            let attempts = users.increment_failed_login_attempts(uid).await?;
+            let mut tx = state.pool.begin().await?;
+            let _account = crate::repository::grants::lock_account(&mut tx, uid).await?;
+            let attempts:i32=sqlx::query_scalar("UPDATE users SET failed_login_attempts=failed_login_attempts+1,updated_at=now() WHERE id=$1 RETURNING failed_login_attempts")
+                .bind(uid).fetch_one(&mut *tx).await?;
             if attempts >= MAX_FAILED_LOGIN_ATTEMPTS {
                 let locked_until = Utc::now() + chrono::Duration::seconds(LOCKOUT_DURATION_SECONDS);
-                users.set_locked_until(uid, locked_until).await?;
+                sqlx::query("UPDATE users SET locked_until=$2 WHERE id=$1")
+                    .bind(uid)
+                    .bind(locked_until)
+                    .execute(&mut *tx)
+                    .await?;
+                if attempts == MAX_FAILED_LOGIN_ATTEMPTS {
+                    crate::repository::grants::invalidate(
+                        &mut tx,
+                        uid,
+                        "account_locked",
+                        serde_json::json!({"reason":"failed_login_threshold"}),
+                    )
+                    .await?;
+                }
             }
+            tx.commit().await?;
             return Err(ServerError::AuthenticationFailed);
         }
         (None, _) => return Err(ServerError::AuthenticationFailed),
@@ -290,19 +310,34 @@ async fn login_finish_attempt(
         }
     }
 
-    users.reset_failed_login_attempts(user_id).await?;
-
-    let sessions = SessionRepository::new(&state.pool);
+    let mut tx = state.pool.begin().await?;
+    let (epoch, status) = crate::repository::grants::lock_account(&mut tx, user_id).await?;
+    if status == "disabled" {
+        return Err(ServerError::AccountDisabled);
+    }
+    if correlated_epoch != Some(epoch) {
+        return Err(ServerError::AuthenticationFailed);
+    }
+    // Fresh, correct password + enrolled TOTP retain proof priority. A proof
+    // begun before an invalidation cannot clear its lock or cross its epoch.
+    sqlx::query(
+        "UPDATE users SET failed_login_attempts=0,locked_until=NULL,updated_at=now() WHERE id=$1",
+    )
+    .bind(user_id)
+    .execute(&mut *tx)
+    .await?;
     let expires_at = Utc::now() + chrono::Duration::seconds(SESSION_LIFETIME_SECONDS);
-    let session_id = sessions
-        .create(user_id, &verified_dpop.jkt, expires_at, None)
-        .await?;
+    let session_id = crate::repository::grants::create_access(
+        &mut tx,
+        user_id,
+        epoch,
+        &verified_dpop.jkt,
+        expires_at,
+        None,
+        None,
+    )
+    .await?;
+    tx.commit().await?;
 
-    tracing::info!(
-        event = "login_success",
-        %user_id,
-        // session_id is deliberately absent: it is the access token.
-        "login succeeded"
-    );
     Ok(Json(LoginFinishResponse { session_id }))
 }

@@ -85,9 +85,8 @@ pub async fn disable_user(
 /// no new authentication path and no new privilege surface. It deliberately
 /// does NOT resurrect anything `disable_user` revoked: sessions, browser
 /// sessions and refresh tokens stay revoked, so a re-enabled user must log in
-/// again to replace those revoked grants. This does not serialize a token
-/// issuance already in flight with disabling/re-enabling the account; see
-/// docs/REVOCATION_COMPLETENESS.md for that remaining lifecycle limitation.
+/// again to replace those revoked grants. Issuance and disable use the user
+/// row lock; a grant from an older auth_epoch cannot become valid again.
 pub async fn enable_user(
     State(state): State<AppState>,
     admin: AdminSession,

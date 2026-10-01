@@ -1561,6 +1561,35 @@ async fn discovery_advertises_how_protected_resources_authenticate_to_introspect
 const FEED_SECRET: &str = "a-long-random-revocation-feed-secret-value";
 
 async fn feed_get(app: &Router, query: &str, auth: Option<&str>) -> (StatusCode, Value) {
+    // A positive cursor is usable only with its generation. Bootstrap using
+    // the same authenticated endpoint instead of inventing a fixture epoch.
+    let mut query = query.to_owned();
+    if !query.contains("generation=")
+        && query.split('&').any(|part| {
+            part.trim_start_matches('?')
+                .strip_prefix("since=")
+                .is_some_and(|n| n != "0")
+        })
+    {
+        let mut bootstrap = Request::builder().uri("/v1/oidc/revocations?since=0");
+        if let Some(a) = auth {
+            bootstrap = bootstrap.header("Authorization", a);
+        }
+        let response = app
+            .clone()
+            .oneshot(bootstrap.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        if response.status() == StatusCode::OK {
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            query.push_str(&format!(
+                "&generation={}",
+                body["generation"].as_str().unwrap()
+            ));
+        }
+    }
+
     let mut builder = Request::builder()
         .method("GET")
         .uri(format!("/v1/oidc/revocations{query}"));
@@ -2252,4 +2281,128 @@ async fn authorize_rejects_a_resource_that_is_not_an_absolute_uri_without_a_frag
         );
         assert_eq!(body["error"], json!("invalid_target"), "{body:?}");
     }
+}
+
+// RFC 7009 §2.2: invalid tokens still receive 200, after client authentication.
+#[sqlx::test]
+async fn revocation_closure_rfc7009_unknown_and_dead(pool: PgPool) {
+    let (state, _guard) = test_state(pool).await;
+    let app = router(state.clone());
+    seed_client(&state, "revoker", "https://rp.test/revoker").await;
+    for hint in ["access_token", "refresh_token", "unknown_hint"] {
+        let (status, _) = send_form(
+            &app,
+            "/v1/oidc/revoke",
+            &[
+                ("client_id", "revoker"),
+                ("token", "unknown-token"),
+                ("token_type_hint", hint),
+            ],
+            &[],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let (status, _) = send_form(
+        &app,
+        "/v1/oidc/revoke",
+        &[("client_id", "not-registered"), ("token", "unknown-token")],
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test]
+async fn revocation_closure_rfc7009_refresh_cascades_and_is_atomic(pool: PgPool) {
+    let (state, _guard) = test_state(pool).await;
+    let app = router(state.clone());
+    let (status, tokens, _) = tokens_for(
+        &app,
+        &state,
+        "rfc-refresh@example.test",
+        Some(API_A),
+        Some(API_A),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let token = tokens["refresh_token"].as_str().unwrap();
+    let access = tokens["access_token"].as_str().unwrap();
+    let (status, _) = send_form(
+        &app,
+        "/v1/oidc/revoke",
+        &[
+            ("client_id", "test-client"),
+            ("token", token),
+            ("token_type_hint", "access_token"),
+        ],
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        introspect_as(&app, API_A, access, &[]).await.1["active"],
+        json!(false)
+    );
+    let events: i64 = sqlx::query_scalar("SELECT count(*) FROM revocation_events")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(events, 1);
+    let (status, _) = send_form(
+        &app,
+        "/v1/oidc/revoke",
+        &[("client_id", "test-client"), ("token", token)],
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM revocation_events")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap(),
+        1
+    );
+}
+
+#[sqlx::test]
+async fn revocation_closure_rfc7009_access_ownership(pool: PgPool) {
+    let (state, _guard) = test_state(pool).await;
+    let app = router(state.clone());
+    let (status, tokens, _) = tokens_for(
+        &app,
+        &state,
+        "rfc-access@example.test",
+        Some(API_A),
+        Some(API_A),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    seed_client(&state, "other-client", "https://rp.test/other").await;
+    let access = tokens["access_token"].as_str().unwrap();
+    let (status, _) = send_form(
+        &app,
+        "/v1/oidc/revoke",
+        &[("client_id", "other-client"), ("token", access)],
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        introspect_as(&app, API_A, access, &[]).await.1["active"],
+        json!(true)
+    );
+    let (status, _) = send_form(
+        &app,
+        "/v1/oidc/revoke",
+        &[("client_id", "test-client"), ("token", access)],
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        introspect_as(&app, API_A, access, &[]).await.1["active"],
+        json!(false)
+    );
 }

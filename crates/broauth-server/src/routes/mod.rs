@@ -140,6 +140,8 @@ fn session_routes() -> Router<AppState> {
 fn api_routes() -> Router<AppState> {
     Router::new()
         .route("/v1/token/revoke", post(session::revoke_token))
+        .route("/v1/logout-all", post(session::logout_all))
+        .route("/v1/oidc/revoke", post(oidc::revoke))
         .route("/v1/me", get(session::get_me))
         .route("/v1/me", delete(session::delete_me))
         .route("/.well-known/openid-configuration", get(oidc::discovery))

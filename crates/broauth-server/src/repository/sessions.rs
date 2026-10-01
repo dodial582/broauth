@@ -2,7 +2,10 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+#[derive(sqlx::FromRow)]
 pub struct SessionRow {
+    pub auth_epoch: i64,
+    pub refresh_token_id: Option<Uuid>,
     pub id: Uuid,
     pub user_id: Uuid,
     pub dpop_jkt: String,
@@ -31,7 +34,7 @@ impl<'a> SessionRepository<'a> {
         audience: Option<&str>,
     ) -> Result<Uuid, sqlx::Error> {
         let row = sqlx::query!(
-            r#"INSERT INTO sessions (user_id, dpop_jkt, expires_at, audience) VALUES ($1, $2, $3, $4) RETURNING id"#,
+            r#"INSERT INTO sessions (user_id, dpop_jkt, expires_at, audience,auth_epoch) SELECT $1,$2,$3,$4,auth_epoch FROM users WHERE id=$1 RETURNING id"#,
             user_id,
             dpop_jkt,
             expires_at,
@@ -55,14 +58,7 @@ impl<'a> SessionRepository<'a> {
     /// expired-but-not-yet-garbage-collected row must never be treated as
     /// authenticating.
     pub async fn find_active_by_id(&self, id: Uuid) -> Result<Option<SessionRow>, sqlx::Error> {
-        sqlx::query_as!(
-            SessionRow,
-            r#"SELECT id, user_id, dpop_jkt, expires_at, revoked_at, audience FROM sessions
-               WHERE id = $1 AND revoked_at IS NULL AND expires_at > now()
-                 AND EXISTS (SELECT 1 FROM users
-                             WHERE users.id = sessions.user_id AND users.account_status <> 'disabled')"#,
-            id,
-        )
+        sqlx::query_as::<_, SessionRow>("SELECT s.id,s.user_id,s.dpop_jkt,s.expires_at,s.revoked_at,s.audience,s.auth_epoch,s.refresh_token_id FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=$1 AND s.revoked_at IS NULL AND s.expires_at>now() AND u.account_status='active' AND s.auth_epoch=u.auth_epoch AND (u.locked_until IS NULL OR u.locked_until<=now())").bind(id)
         .fetch_optional(self.pool)
         .await
     }
@@ -200,7 +196,7 @@ impl<'a> SessionRepository<'a> {
         }
 
         let row = sqlx::query!(
-            r#"INSERT INTO sessions (user_id, dpop_jkt, expires_at, audience) VALUES ($1, $2, $3, $4) RETURNING id"#,
+            r#"INSERT INTO sessions (user_id, dpop_jkt, expires_at, audience,auth_epoch) SELECT $1,$2,$3,$4,auth_epoch FROM users WHERE id=$1 RETURNING id"#,
             user_id,
             dpop_jkt,
             expires_at,

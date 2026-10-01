@@ -2,7 +2,9 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+#[derive(sqlx::FromRow)]
 pub struct UserRow {
+    pub auth_epoch: i64,
     pub id: Uuid,
     pub email: String,
     pub opaque_envelope: Vec<u8>,
@@ -35,23 +37,17 @@ impl<'a> UserRepository<'a> {
     }
 
     pub async fn find_by_email(&self, email: &str) -> Result<Option<UserRow>, sqlx::Error> {
-        sqlx::query_as!(
-            UserRow,
-            r#"SELECT id, email, opaque_envelope, account_status, failed_login_attempts, locked_until
-               FROM users WHERE email = $1"#,
-            email,
-        )
+        sqlx::query_as::<_, UserRow>(
+            "SELECT id,email,opaque_envelope,account_status,failed_login_attempts,locked_until,auth_epoch FROM users WHERE email = $1",
+        ).bind(email)
         .fetch_optional(self.pool)
         .await
     }
 
     pub async fn find_by_id(&self, id: Uuid) -> Result<Option<UserRow>, sqlx::Error> {
-        sqlx::query_as!(
-            UserRow,
-            r#"SELECT id, email, opaque_envelope, account_status, failed_login_attempts, locked_until
-               FROM users WHERE id = $1"#,
-            id,
-        )
+        sqlx::query_as::<_, UserRow>(
+            "SELECT id,email,opaque_envelope,account_status,failed_login_attempts,locked_until,auth_epoch FROM users WHERE id = $1",
+        ).bind(id)
         .fetch_optional(self.pool)
         .await
     }
@@ -97,12 +93,9 @@ impl<'a> UserRepository<'a> {
     /// hardcodes a small, fixed cap for the same reason
     /// `AuditLogRepository::list_recent` does.
     pub async fn list_all(&self, limit: i64) -> Result<Vec<UserRow>, sqlx::Error> {
-        sqlx::query_as!(
-            UserRow,
-            r#"SELECT id, email, opaque_envelope, account_status, failed_login_attempts, locked_until
-               FROM users ORDER BY created_at DESC LIMIT $1"#,
-            limit,
-        )
+        sqlx::query_as::<_, UserRow>(
+            "SELECT id,email,opaque_envelope,account_status,failed_login_attempts,locked_until,auth_epoch FROM users ORDER BY created_at DESC LIMIT $1",
+        ).bind(limit)
         .fetch_all(self.pool)
         .await
     }

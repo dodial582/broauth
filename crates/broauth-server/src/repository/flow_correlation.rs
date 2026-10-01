@@ -69,16 +69,26 @@ impl<'a> FlowCorrelationRepository<'a> {
         user_id: Option<Uuid>,
         state: &ServerLoginState,
     ) -> Result<Uuid, sqlx::Error> {
-        let serialized = state.serialize();
-        let row = sqlx::query!(
-            r#"INSERT INTO login_flow_correlation (user_id, server_login_state)
-               VALUES ($1, $2) RETURNING id"#,
-            user_id,
-            serialized,
-        )
-        .fetch_one(self.pool)
-        .await?;
-        Ok(row.id)
+        let epoch: Option<i64> = match user_id {
+            Some(id) => {
+                sqlx::query_scalar("SELECT auth_epoch FROM users WHERE id=$1")
+                    .bind(id)
+                    .fetch_optional(self.pool)
+                    .await?
+            }
+            None => None,
+        };
+        self.insert_login_at_epoch(user_id, epoch, state).await
+    }
+
+    pub async fn insert_login_at_epoch(
+        &self,
+        user_id: Option<Uuid>,
+        epoch: Option<i64>,
+        state: &ServerLoginState,
+    ) -> Result<Uuid, sqlx::Error> {
+        sqlx::query_scalar("INSERT INTO login_flow_correlation(user_id,auth_epoch,server_login_state) VALUES ($1,$2,$3) RETURNING id")
+            .bind(user_id).bind(epoch).bind(state.serialize()).fetch_one(self.pool).await
     }
 
     /// `ServerLoginState::deserialize` failing on a row this same
@@ -89,25 +99,18 @@ impl<'a> FlowCorrelationRepository<'a> {
     pub async fn take_login(
         &self,
         id: Uuid,
-    ) -> Result<Option<(Option<Uuid>, ServerLoginState)>, ServerError> {
-        let row = sqlx::query!(
-            r#"DELETE FROM login_flow_correlation
-               WHERE id = $1 AND created_at >= now() - (interval '1 second' * $2::float8)
-               RETURNING user_id, server_login_state"#,
-            id,
-            FLOW_CORRELATION_TTL_SECONDS as f64,
-        )
-        .fetch_optional(self.pool)
-        .await?;
-        let Some(row) = row else {
+    ) -> Result<Option<(Option<Uuid>, Option<i64>, ServerLoginState)>, ServerError> {
+        let row:Option<(Option<Uuid>,Option<i64>,Vec<u8>)>=sqlx::query_as("DELETE FROM login_flow_correlation WHERE id=$1 AND created_at>=now()-(interval '1 second' * $2::float8) RETURNING user_id,auth_epoch,server_login_state")
+            .bind(id).bind(FLOW_CORRELATION_TTL_SECONDS as f64).fetch_optional(self.pool).await?;
+        let Some((user_id, epoch, bytes)) = row else {
             return Ok(None);
         };
-        let state = ServerLoginState::deserialize(&row.server_login_state).map_err(|e| {
+        let state = ServerLoginState::deserialize(&bytes).map_err(|e| {
             ServerError::Internal(format!(
                 "corrupted login_flow_correlation.server_login_state for {id}: {e}"
             ))
         })?;
-        Ok(Some((row.user_id, state)))
+        Ok(Some((user_id, epoch, state)))
     }
 
     /// Deletes correlation rows older than `ttl_seconds` from both tables and

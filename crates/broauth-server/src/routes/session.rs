@@ -109,39 +109,17 @@ pub(super) async fn disable_account(
     actor_id: Option<Uuid>,
 ) -> Result<(), ServerError> {
     let mut tx = state.pool.begin().await?;
-    sqlx::query!(
-        r#"UPDATE users SET account_status = $2, updated_at = now() WHERE id = $1"#,
+    crate::repository::grants::lock_account(&mut tx, user_id).await?;
+    sqlx::query("UPDATE users SET account_status='disabled',updated_at=now() WHERE id=$1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    crate::repository::grants::invalidate(
+        &mut tx,
         user_id,
-        "disabled",
-    )
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query!(
-        r#"UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL"#,
-        user_id,
-    )
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query!(
-        r#"DELETE FROM browser_sessions WHERE user_id = $1"#,
-        user_id
-    )
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query!(
-        r#"UPDATE refresh_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL"#,
-        user_id,
-    )
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query!(
-        r#"INSERT INTO revocation_events (event_type, subject_id, set_payload)
-               VALUES ($1, $2, $3) RETURNING sequence_number"#,
         "account_disabled",
-        user_id,
-        json!({ "reason": reason, "revoked_by": actor_id }),
+        json!({"reason":reason,"revoked_by":actor_id}),
     )
-    .fetch_one(&mut *tx)
     .await?;
     if let Some(actor_id) = actor_id {
         sqlx::query!(
@@ -157,4 +135,31 @@ pub(super) async fn disable_account(
     }
     tx.commit().await?;
     Ok(())
+}
+
+/// Explicit user-wide logout, distinct from revoking one first-party session.
+pub async fn logout_all(
+    State(state): State<AppState>,
+    session: AuthenticatedSession,
+) -> Result<StatusCode, ServerError> {
+    state
+        .policy
+        .authorize(&session, "/v1/logout-all", "POST")
+        .await?;
+    let mut tx = state.pool.begin().await?;
+    crate::repository::grants::lock_account(&mut tx, session.user_id).await?;
+    let active:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=$1 AND s.revoked_at IS NULL AND s.expires_at>now() AND s.auth_epoch=u.auth_epoch AND u.account_status='active')")
+        .bind(session.session_id).fetch_one(&mut *tx).await?;
+    if !active {
+        return Err(ServerError::DpopInvalid);
+    }
+    crate::repository::grants::invalidate(
+        &mut tx,
+        session.user_id,
+        "logout",
+        json!({"reason":"logout_all"}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }

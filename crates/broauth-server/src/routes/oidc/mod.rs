@@ -1,3 +1,6 @@
+mod client_auth;
+mod revoke;
+pub use revoke::revoke;
 mod authorize;
 mod discovery;
 mod error;

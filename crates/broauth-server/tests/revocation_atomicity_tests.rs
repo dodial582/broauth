@@ -464,3 +464,198 @@ async fn disabled_user_cannot_authenticate_a_late_created_session(pool: PgPool) 
         "introspection would accept a token created after the disabled account's feed event"
     );
 }
+
+#[sqlx::test]
+async fn revocation_closure_logout_all_one_event(pool: PgPool) {
+    let (s, _guard) = state(pool.clone()).await;
+    let a = account(&pool).await;
+    assert_eq!(
+        self_call(&s, &a, "POST", "/v1/logout-all").await,
+        StatusCode::NO_CONTENT
+    );
+    for query in [
+        "SELECT count(*) FROM sessions WHERE revoked_at IS NULL",
+        "SELECT count(*) FROM refresh_tokens WHERE revoked_at IS NULL",
+        "SELECT count(*) FROM browser_sessions",
+    ] {
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(query)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+    }
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM revocation_events WHERE event_type='logout'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        1
+    );
+}
+
+#[sqlx::test]
+async fn revocation_closure_logout_all_event_failure_rolls_back(pool: PgPool) {
+    let (s, _guard) = state(pool.clone()).await;
+    let a = account(&pool).await;
+    fail_insert(&pool, "revocation_events").await;
+    assert_eq!(
+        self_call(&s, &a, "POST", "/v1/logout-all").await,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_live(&pool, &a).await;
+}
+
+#[sqlx::test]
+async fn revocation_closure_empty_feed_rejects_positive_cursor(pool: PgPool) {
+    let (s, _guard) = state(pool).await;
+    let r = broauth_server::routes::router_without_rate_limits(s)
+        .oneshot(
+            Request::builder()
+                .uri("/v1/oidc/revocations?since=1")
+                .header("Authorization", "Bearer isolated-test-feed-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+}
+
+/// Real HTTP requests run in parallel. The INSERT barrier forces an issuance
+/// to overlap disable/re-enable instead of relying on sleeps to manufacture it.
+#[sqlx::test]
+async fn revocation_closure_parallel_issuance_cannot_survive_disable_enable(pool: PgPool) {
+    use sha2::{Digest, Sha256};
+    let (s, _guard) = state(pool.clone()).await;
+    let a = account(&pool).await;
+    let (_admin_id, admin_key, admin_header) = admin(&s).await;
+    let client_id: String = sqlx::query_scalar("SELECT client_id FROM oauth_clients LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let redirect = format!("https://rp.test/{client_id}");
+    let verifier = "test-only-pkce-verifier-for-forced-parallel-issuance";
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    broauth_server::repository::AuthorizationCodeRepository::new(&pool)
+        .create(
+            "parallel-code",
+            &client_id,
+            a.id,
+            &redirect,
+            &challenge,
+            "S256",
+            "openid",
+            None,
+            None,
+            Utc::now() + Duration::minutes(1),
+        )
+        .await
+        .unwrap();
+    let mut blocker = pool.begin().await.unwrap();
+    // Test-owned advisory namespace, independent of the publisher lock.
+    sqlx::query("SELECT pg_advisory_xact_lock(196811, 817)")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    sqlx::raw_sql("CREATE FUNCTION fixture_pause_issuance() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(196811,817); RETURN NEW; END $$; CREATE TRIGGER fixture_pause_issuance BEFORE INSERT ON sessions FOR EACH ROW EXECUTE FUNCTION fixture_pause_issuance();")
+        .execute(&pool).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let app = broauth_server::routes::router_without_rate_limits(s.clone());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    struct StopServer(tokio::task::JoinHandle<()>);
+    impl Drop for StopServer {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let _server = StopServer(server);
+    let token_endpoint = format!("{endpoint}/v1/oidc/token");
+    let proof = create_dpop_proof(&key(), "POST", "https://broauth.test/v1/oidc/token");
+    let issuance = tokio::spawn(async move {
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs([
+                ("grant_type", "authorization_code"),
+                ("client_id", client_id.as_str()),
+                ("code", "parallel-code"),
+                ("code_verifier", verifier),
+                ("redirect_uri", redirect.as_str()),
+            ])
+            .finish();
+        reqwest::Client::new()
+            .post(token_endpoint)
+            .header("DPoP", proof)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(form)
+            .send()
+            .await
+            .unwrap()
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event='advisory' AND query LIKE 'INSERT INTO sessions%')")
+                .fetch_one(&pool).await.unwrap();
+            if waiting { break; }
+            assert!(!issuance.is_finished(),"issuance ended before the forced INSERT barrier");
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    }).await.unwrap();
+    let disabled_path = format!("/v1/admin/users/{}/disable", a.id);
+    let enabled_path = format!("/v1/admin/users/{}/enable", a.id);
+    let mutation = tokio::spawn(async move {
+        let http = reqwest::Client::new();
+        let mut statuses = Vec::new();
+        for path in [&disabled_path, &enabled_path] {
+            let proof =
+                create_dpop_proof(&admin_key, "POST", &format!("https://broauth.test{path}"));
+            statuses.push(
+                http.post(format!("{endpoint}{path}"))
+                    .header("DPoP", proof)
+                    .header("X-Admin-Credential", &admin_header)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+            );
+        }
+        statuses
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            // On fixed code the user-row lock serializes the mutation; on
+            // baseline it commits early while the late INSERT is parked.
+            let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT auth_epoch,account_status FROM users%')")
+                .fetch_one(&pool).await.unwrap();
+            if mutation.is_finished() || waiting { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    }).await.unwrap();
+    blocker.commit().await.unwrap();
+    let response = issuance.await.unwrap();
+    let token_status = response.status();
+    let body: serde_json::Value = response.json().await.unwrap();
+    let mutations = mutation.await.unwrap();
+    println!("parallel HTTP issuance={token_status}; disable/re-enable={mutations:?}");
+    assert_eq!(mutations, vec![StatusCode::ACCEPTED, StatusCode::ACCEPTED]);
+    assert!(matches!(
+        token_status,
+        StatusCode::OK | StatusCode::BAD_REQUEST
+    ));
+    if token_status == StatusCode::OK {
+        let token: Uuid = body["access_token"].as_str().unwrap().parse().unwrap();
+        assert!(
+            SessionRepository::new(&pool)
+                .find_active_by_id(token)
+                .await
+                .unwrap()
+                .is_none(),
+            "an old authorization crossed disable/re-enable and remained active"
+        );
+    }
+}

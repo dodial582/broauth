@@ -8,12 +8,11 @@
 //! latency add, a hard availability dependency, and 1:1 traffic coupling
 //! (docs/ACCESS_TOKEN_FORMAT.md).
 //!
-//! This endpoint is what lets a resource server cache introspection results
-//! without giving up bounded revocation. It polls this feed every N seconds,
-//! keeps a local set of revoked subjects, and invalidates cache entries the
-//! moment a subject appears. Revocation lag becomes the poll interval instead
-//! of the cache TTL, and the per-request call becomes one poll per N seconds
-//! shared across every request.
+//! This endpoint lets a resource server invalidate cached introspection
+//! results when a revoked subject appears. Consumers must also bound the age
+//! of each cached decision and re-introspect when that lease expires. Polling
+//! alone is not a wall-clock revocation guarantee: scheduling, transport,
+//! event publication and request completion also contribute to observed lag.
 //!
 //! `revocation_events` has existed since migration 0005 and has been written
 //! on every logout, account disable, credential revocation and recovery since
@@ -21,14 +20,11 @@
 //!
 //! # Authorization: this endpoint is NOT public, and is off by default
 //!
-//! Introspection can be unauthenticated because you must already hold a token
-//! to ask about it and every negative answer is identical. **This feed is a
-//! different kind of object.** It is a bulk disclosure: read it and you learn
+//! Introspection requires a registered resource server credential. The feed
+//! uses a separate bearer secret because it is a bulk disclosure: read it and you learn
 //! which subjects were revoked, in what order, when, and why - `account_disabled`
 //! in particular reveals moderation activity, and the timing alone is an
-//! intelligence signal about a deployment's operations. There is no
-//! "you must already hold it" argument available here, because the feed is
-//! exactly the thing that tells you what you did not already know.
+//! intelligence signal about a deployment's operations.
 //!
 //! So it requires a bearer secret, supplied out of band:
 //!
@@ -45,9 +41,8 @@
 //!
 //! Why a shared secret rather than something more sophisticated:
 //!
-//! * **Not an OAuth client credential.** Every client this server registers
-//!   is public (`token_endpoint_auth_method: none`); there is no secret to
-//!   check.
+//! * **Not an OAuth client credential.** A client credential authorizes that
+//!   client, not a resource server to read all subjects' revocation history.
 //! * **Not an admin credential.** Reading the feed is routine infrastructure
 //!   work done continuously by every resource server. Requiring a
 //!   FROST-signed admin credential would put an operator's highest-privilege
@@ -115,8 +110,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 
-use crate::repository::RevocationEventRepository;
 use crate::state::AppState;
+use uuid::Uuid;
 
 // Was 100, which is BELOW what the documented 100k-session target generates
 // between polls. At ~27.8 session_superseded events/s a consumer polling every
@@ -134,6 +129,7 @@ pub struct RevocationsQuery {
     #[serde(default)]
     since: i64,
     limit: Option<i64>,
+    generation: Option<Uuid>,
 }
 
 #[derive(Serialize)]
@@ -146,6 +142,7 @@ pub struct RevocationEventOut {
 
 #[derive(Serialize)]
 pub struct RevocationsResponse {
+    generation: Uuid,
     events: Vec<RevocationEventOut>,
     next_since: i64,
     has_more: bool,
@@ -205,19 +202,33 @@ pub async fn revocations(
     }
     let limit = q.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
 
-    let repo = RevocationEventRepository::new(&state.pool);
-    let bounds = match repo.bounds().await {
-        Ok(b) => b,
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    // Epoch, bounds and page must come from ONE snapshot. Otherwise a
+    // concurrent restore/rebuild or publication can mix two generations.
+    let snapshot=async {
+        let mut tx=state.pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY").execute(&mut *tx).await?;
+        let generation:Uuid=sqlx::query_scalar("SELECT generation FROM revocation_feed_state WHERE singleton").fetch_one(&mut *tx).await?;
+        let bounds:(Option<i64>,Option<i64>)=sqlx::query_as("SELECT min(sequence_number),max(sequence_number) FROM revocation_events").fetch_one(&mut *tx).await?;
+        let rows:Vec<(i64,String,Uuid,chrono::DateTime<chrono::Utc>)>=sqlx::query_as("SELECT sequence_number,event_type,subject_id,occurred_at FROM revocation_events WHERE sequence_number>$1 ORDER BY sequence_number LIMIT $2")
+            .bind(q.since).bind(limit).fetch_all(&mut *tx).await?;
+        tx.commit().await?;
+        Ok::<_,sqlx::Error>((generation,bounds,rows))
+    }.await;
+    let (generation, (oldest, newest), rows) = match snapshot {
+        Ok(v) => v,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
-
+    if q.generation.is_some_and(|value| value != generation)
+        || (q.since > 0 && q.generation.is_none())
+    {
+        return (StatusCode::CONFLICT,[("cache-control","no-store")],Json(serde_json::json!({"error":"feed_generation_mismatch","generation":generation,"rebuild":"discard cached decisions and cursor; bootstrap since=0 without generation; re-introspect before accepting"}))).into_response();
+    }
+    let bounds = oldest.zip(newest);
     // A cursor past the end of the feed means the feed moved backwards under
     // the consumer - a restore from an older backup, or a rebuild. Say so
     // explicitly rather than returning an empty page, which the consumer
     // would read as "nothing new" and keep serving stale cached decisions.
-    if let Some((_, newest)) = bounds
-        && q.since > newest
-    {
+    if q.since > newest.unwrap_or(0) {
         return (
             StatusCode::CONFLICT,
             Json(serde_json::json!({
@@ -240,7 +251,7 @@ pub async fn revocations(
     // rebuilding" cursor and always returns whatever is retained.
     if let Some((oldest, _)) = bounds
         && q.since > 0
-        && q.since + 1 < oldest
+        && q.since.saturating_add(1) < oldest
     {
         return (
             StatusCode::CONFLICT,
@@ -255,25 +266,24 @@ pub async fn revocations(
             .into_response();
     }
 
-    let rows = match repo.since(q.since, limit).await {
-        Ok(r) => r,
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    };
     let has_more = rows.len() as i64 == limit;
-    let next_since = rows.last().map(|r| r.sequence_number).unwrap_or(q.since);
+    let next_since = rows.last().map(|r| r.0).unwrap_or(q.since);
 
     (
         StatusCode::OK,
         [("cache-control", "no-store")],
         Json(RevocationsResponse {
+            generation,
             events: rows
                 .into_iter()
-                .map(|r| RevocationEventOut {
-                    sequence_number: r.sequence_number,
-                    event_type: r.event_type,
-                    subject_id: r.subject_id.to_string(),
-                    occurred_at: r.occurred_at.to_rfc3339(),
-                })
+                .map(
+                    |(sequence_number, event_type, subject_id, occurred_at)| RevocationEventOut {
+                        sequence_number,
+                        event_type,
+                        subject_id: subject_id.to_string(),
+                        occurred_at: occurred_at.to_rfc3339(),
+                    },
+                )
                 .collect(),
             next_since,
             has_more,

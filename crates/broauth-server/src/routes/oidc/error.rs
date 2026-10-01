@@ -15,6 +15,10 @@ use thiserror::Error;
 /// code.
 #[derive(Debug, Error)]
 pub enum OidcError {
+    #[error("invalid_client")]
+    InvalidClientBasic,
+    #[error("temporarily_unavailable")]
+    Unavailable,
     #[error("invalid_request")]
     InvalidRequest,
 
@@ -88,13 +92,14 @@ struct OidcErrorBody {
 impl OidcError {
     fn parts(&self) -> (StatusCode, &'static str, String) {
         match self {
+            OidcError::Unavailable => (StatusCode::SERVICE_UNAVAILABLE,"temporarily_unavailable","revocation persistence unavailable; assume the token remains valid and retry".into()),
             OidcError::InvalidRequest => (
                 StatusCode::BAD_REQUEST,
                 "invalid_request",
                 "the request is missing a required parameter or is otherwise malformed"
                     .to_string(),
             ),
-            OidcError::InvalidClient => (
+            OidcError::InvalidClient | OidcError::InvalidClientBasic => (
                 StatusCode::UNAUTHORIZED,
                 "invalid_client",
                 "client authentication failed".to_string(),
@@ -145,6 +150,7 @@ impl OidcError {
 
 impl IntoResponse for OidcError {
     fn into_response(self) -> Response {
+        let basic = matches!(self, Self::InvalidClientBasic);
         let (status, error, error_description) = self.parts();
         let mut response = (
             status,
@@ -159,6 +165,12 @@ impl IntoResponse for OidcError {
         response
             .headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        if basic {
+            response.headers_mut().insert(
+                header::WWW_AUTHENTICATE,
+                HeaderValue::from_static("Basic realm=\"broauth-clients\""),
+            );
+        }
         response
     }
 }

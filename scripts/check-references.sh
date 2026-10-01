@@ -94,6 +94,27 @@ if missing_tips:
 reachable = set(subprocess.run(["git", "rev-list", *sorted(set(approved_tips.values()))],
                                capture_output=True, text=True, check=True).stdout.split())
 
+# A citation may name a TREE as well as a commit. "source commit <c>, tree <t>"
+# is the sharpest identity a local audit can give - the tree is what was
+# actually read, and it is immune to a commit being amended underneath it.
+# This guard used to resolve every token with `^{commit}` only, so a genuine
+# tree hash failed exactly like a fabricated one (docs/REVOCATION_COMPLETENESS.md).
+# Accept a tree ONLY when it is the tree of a commit reachable from an approved
+# remote ref: an invented 40-hex string still resolves to nothing, and a tree
+# from someone's unpushed work is still refused.
+reachable_trees = set()
+if reachable:
+    _trees = subprocess.run(["git", "rev-list", "--format=%T", "--no-commit-header",
+                             *sorted(set(approved_tips.values()))],
+                            capture_output=True, text=True, check=True).stdout.split()
+    reachable_trees = set(_trees)
+
+def approved_tree(tok):
+    """Full SHA of tok if it is the tree of an approved-reachable commit."""
+    full = subprocess.run(["git", "rev-parse", "-q", "--verify", tok + "^{tree}"],
+                          capture_output=True, text=True).stdout.strip()
+    return full if full in reachable_trees else None
+
 def approved(tok):
     """Full SHA of tok if it is reachable from an approved remote ref, else None."""
     full = subprocess.run(["git", "rev-parse", "-q", "--verify", tok + "^{commit}"],
@@ -107,6 +128,7 @@ runs = {r[0]: r for r in rows(RUNS)}
 files = subprocess.run(["git", "ls-files", "*.md"], capture_output=True,
                        text=True, check=True).stdout.split()
 fail = []
+trees_checked = 0
 hexes, runids = {}, {}
 for f in files:
     with open(f, encoding="utf-8") as fh:
@@ -181,6 +203,10 @@ for t, where in sorted(hexes.items()):
         continue
     commits_checked += 1
     if not resolves(t):
+        # Not a commit - it may still be a legitimately cited TREE.
+        if approved_tree(t):
+            trees_checked += 1
+            continue
         fail.append(f"commit {t} does not exist in this repository - cited at {', '.join(where[:3])}")
     elif not approved(t):
         fail.append(f"commit {t} exists locally but is not reachable from an approved remote ref "
@@ -279,6 +305,7 @@ for repo, n in sorted(by_repo.items()):
     how = ("re-verified live" if mode == "--live" or repo == verified_live_repo
            else "checked against the committed snapshot only (not live)")
     print(f"==> cited run IDs on {repo}: {n} - {how}")
+print(f"==> {trees_checked} cited tree object(s), each the tree of an approved-reachable commit")
 print(f"==> OK: {commits_checked} commit citations resolve; {len(allow)} allowlisted non-commits; "
       f"{len(runids)} run IDs in the snapshot ({zero} with 0 steps, each cited as such) "
       f"across {len(files)} Markdown files")

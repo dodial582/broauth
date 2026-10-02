@@ -74,6 +74,10 @@ class Session:
         self.n = 0
         self.pending = {}
         self.signals = {"console_errors": [], "console_other": [], "csp": [], "failed_requests": []}
+        # requestId -> url, so a failed request can say WHICH request failed.
+        # Without it the report said only `net::ERR_ABORTED`, which is not
+        # something anyone can act on.
+        self.urls = {}
 
     async def pump(self):
         async for raw in self.ws:
@@ -94,16 +98,27 @@ class Session:
                 )
             elif method == "Log.entryAdded":
                 e = params.get("entry", {})
+                # The URL matters as much as the text: "401 (Unauthorized)"
+                # on its own cannot be told apart from a real regression.
                 text = f"{e.get('source')}: {e.get('text')}"
+                if e.get("url"):
+                    text += f" [{e['url']}]"
                 if e.get("source") == "security" or "Content Security Policy" in (e.get("text") or ""):
                     self.signals["csp"].append(text)
                 elif e.get("level") in ("error",):
                     self.signals["console_errors"].append(text)
                 else:
                     self.signals["console_other"].append(text)
+            elif method == "Network.requestWillBeSent":
+                self.urls[params.get("requestId")] = (params.get("request") or {}).get("url")
             elif method == "Network.loadingFailed":
                 self.signals["failed_requests"].append(
-                    {"error": params.get("errorText"), "type": params.get("type"), "canceled": params.get("canceled")}
+                    {
+                        "error": params.get("errorText"),
+                        "type": params.get("type"),
+                        "canceled": params.get("canceled"),
+                        "url": self.urls.get(params.get("requestId")),
+                    }
                 )
 
     async def call(self, method, params=None, timeout=60):
@@ -222,10 +237,43 @@ GRANT_JS = """
   const b64 = (b) => btoa(String.fromCharCode(...new Uint8Array(b)))
       .replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');
   const rnd = (n) => { const a = new Uint8Array(n); crypto.getRandomValues(a); return b64(a); };
-  const redirectUri = location.origin + '/cb-' + rnd(6);
-  const reg = await (await fetch('/v1/oidc/register', {method:'POST',
+  // Same-origin AND a path the issuer actually serves: a browser fetch with
+  // redirect:'manual' yields an OPAQUE response (status 0, empty url, no
+  // headers), so the authorization code cannot be read from a Location
+  // header the way a non-browser client reads it. Letting the browser follow
+  // the redirect to a same-origin path works instead - the final response's
+  // .url carries ?code=..., even though that path itself 404s.
+  // A path the issuer really serves, made unique by a query parameter.
+  //
+  // Three constraints meet here. (1) A browser cannot read an opaque
+  // redirect, so the callback has to be same-origin and the redirect has to
+  // be followed. (2) Any same-origin path the issuer does NOT serve ends the
+  // chain in a 404, which is exactly the cosmetic console noise the favicon
+  // fix was about. (3) The issuer refuses a redirect_uri already registered
+  // to another client, and that check is against the database, so a FIXED
+  // uri can only ever be registered once per deployment - the second drill
+  // run against the same database fails. A unique query on a served path
+  // satisfies all three: authorize.rs builds the redirect with
+  // `Url::parse` + `query_pairs_mut`, which appends `code` correctly to a
+  // redirect_uri that already has a query.
+  const redirectUri = location.origin + '/v1/oidc/login/?rp=' + rnd(6);
+  // One relying party PER GRANT, each with its own redirect_uri - which the
+  // unique `?rp=` above makes possible. Sharing one client across grants was
+  // tried and does not work: the second authorization answered 401 at
+  // `GET /v1/oidc/authorize` even though `authorize/complete` had just
+  // returned 303 (confirmed in the coordinator's own request log), so each
+  // grant gets its own client exactly as a separate relying party would.
+  const regR = await fetch('/v1/oidc/register', {method:'POST',
     headers:{'content-type':'application/json'},
-    body: JSON.stringify({client_name:'browser-drill', redirect_uris:[redirectUri]})})).json();
+    body: JSON.stringify({client_name:'browser-drill', redirect_uris:[redirectUri]})});
+  const reg = await regR.json().catch(() => ({}));
+  // Without this, a refused registration surfaced as a bare 404 from
+  // authorize/complete (client_id=undefined is simply an unknown client) and
+  // looked like a routing bug in the issuer.
+  if (!reg.client_id) {
+    return {error: 'client registration refused', register_status: regR.status,
+            body: JSON.stringify(reg).slice(0, 300)};
+  }
   const verifier = rnd(48);
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
   const challenge = b64(digest);
@@ -234,16 +282,28 @@ GRANT_JS = """
     '&redirect_uri=' + encodeURIComponent(redirectUri) + '&scope=openid&state=' + state +
     '&nonce=' + rnd(12) + '&code_challenge=' + challenge + '&code_challenge_method=S256';
   const {key, token} = window.__drill;
-  await fetch('/v1/oidc/authorize/complete?' + q, {method:'POST', redirect:'manual',
+  const comp = await fetch('/v1/oidc/authorize/complete?' + q, {method:'POST',
     headers:{Authorization:'DPoP ' + token,
       DPoP: key.create_proof_with_ath('POST', location.origin + '/v1/oidc/authorize/complete', token)}});
-  const red = await fetch('/v1/oidc/authorize?' + q, {redirect:'manual'});
-  // The browser follows the redirect itself; read the code from the final URL
-  // when it is same-origin, otherwise from the Location header.
+  // `comp.status` is NOT the issuer's status. The issuer answers 303; the
+  // browser follows it to /v1/oidc/authorize, which 303s again to
+  // redirectUri - a path nothing serves - so the final response is a 404 and
+  // that is what `comp.status` reports. The cookie was still set and
+  // `comp.url` already carries ?code=. Judging this by `comp.ok` reported a
+  // false failure and silently skipped the entire RFC 7009 section; the
+  // server log showed 303 for the same request. Verified against it.
   let code = null;
-  try { code = new URL(red.url).searchParams.get('code'); } catch (e) {}
-  if (!code) { const loc = red.headers.get('location'); if (loc) code = new URL(loc, location.origin).searchParams.get('code'); }
-  if (!code) return {error: 'no authorization code', status: red.status};
+  try { code = new URL(comp.url).searchParams.get('code'); } catch (e) {}
+  let red = null;
+  if (!code) {
+    red = await fetch('/v1/oidc/authorize?' + q);
+    try { code = new URL(red.url).searchParams.get('code'); } catch (e) {}
+  }
+  if (!code) {
+    return {error: 'no authorization code',
+            complete_status: comp.status, complete_url: comp.url,
+            authorize_status: red && red.status, authorize_url: red && red.url};
+  }
   const tokenKey = new mod.DpopKey();
   const tr = await fetch('/v1/oidc/token', {method:'POST',
     headers:{'content-type':'application/x-www-form-urlencoded',
@@ -301,7 +361,7 @@ LOCKOUT_JS = """
       body: JSON.stringify({login_id: s1.login_id, opaque_message3: donorMsg3})});
     statuses.push(fin.status);
   }
-  return {attempt_statuses: statuses};
+  return {attempt_statuses: statuses, target: window.__drill.email, donor};
 })()
 """
 
@@ -320,6 +380,77 @@ RECOVERY_JS = """
       claims:{role:'user'}})});
   return {register_status: reg.status, redeem_status: red.status,
           body: (await red.text()).slice(0,120)};
+})()
+"""
+
+
+ADMIN_CREDENTIAL = os.environ.get("BROAUTH_ADMIN_CREDENTIAL", "")
+ADMIN_SEED = os.environ.get("BROAUTH_ADMIN_SEED", "")
+
+# Run on the ADMIN CONSOLE page, not the login page: that page is the reason
+# the console exists, it is served from a different path than the static
+# directory it loads its wasm from, and it carries the same CSP. Loading it
+# for real is the only way to see a violation it would cause.
+#
+# These calls are made with `fetch` from the page rather than by clicking the
+# console's own form, because a DOM-driven test asserts the markup, not the
+# protocol - and the markup is the part most likely to be restyled. What is
+# genuinely exercised here either way: the page loads under CSP, the wasm
+# compiles in that document, and `DpopKey.from_seed` reproduces the key the
+# credential is bound to.
+ADMIN_INIT_JS = """
+(async () => {
+  const mod = await import('/v1/oidc/login/pkg/broauth_web.js');
+  await mod.default('/v1/oidc/login/pkg/broauth_web_bg.wasm');
+  // `fromSeed`, not `from_seed`: broauth-web renames it with
+  // #[wasm_bindgen(js_name = fromSeed)], and the Rust name does not exist in
+  // the generated bindings at all.
+  const key = mod.DpopKey.fromSeed(__SEED__);
+  window.__admin = {mod, key, cred: __CRED__};
+  const r = await fetch('/v1/admin/users', {headers: {
+    'X-Admin-Credential': window.__admin.cred,
+    DPoP: key.create_proof('GET', location.origin + '/v1/admin/users')}});
+  if (!r.ok) return {error: 'list_users', status: r.status, body: (await r.text()).slice(0, 300)};
+  const users = await r.json();
+  const hit = users.find(u => u.email === __EMAIL__);
+  return {status: r.status, user: hit || null, count: users.length};
+})()
+"""
+
+ADMIN_CALL_JS = """
+(async () => {
+  const {key, cred} = window.__admin;
+  const path = '__PATH__';
+  const r = await fetch(path, {method: 'POST', headers: {
+    'X-Admin-Credential': cred,
+    DPoP: key.create_proof('POST', location.origin + path)}});
+  return {status: r.status, body: (await r.text()).slice(0, 300)};
+})()
+"""
+
+# Logging the SAME account in again, which is what proves a re-enable
+# actually restored service. A fresh registration would prove nothing: the
+# question is whether the disabled-then-enabled account can authenticate,
+# not whether some new account can.
+RELOGIN_JS = """
+(async () => {
+  const mod = window.__mod;
+  const email = window.__drill.email;
+  const password = 'a perfectly good drill password';
+  const ls = mod.login_start(password);
+  const s1 = await (await fetch('/v1/auth/login/start', {method:'POST',
+    headers:{'content-type':'application/json'},
+    body: JSON.stringify({email, opaque_message1: ls.message1})})).json();
+  if (!s1.login_id) return {error: 'login/start refused', body: JSON.stringify(s1).slice(0,200)};
+  const lf = ls.finish(password, s1.opaque_message2);
+  const key = new mod.DpopKey();
+  const r = await fetch('/v1/auth/login/finish', {method:'POST',
+    headers:{'content-type':'application/json',
+             'DPoP': key.create_proof('POST', location.origin + '/v1/auth/login/finish')},
+    body: JSON.stringify({login_id: s1.login_id, opaque_message3: lf.message3})});
+  const s2 = await r.json();
+  if (s2.session_id) window.__drill = {key, token: s2.session_id, email};
+  return {status: r.status, logged_in: Boolean(s2.session_id)};
 })()
 """
 
@@ -382,6 +513,15 @@ async def main():
             after = await page_eval(CALL_JS % ("/v1/me", "GET", "GET", "/v1/me"))
             out.append({"step": "logout-all", "logout": lo, "call_after": after, **b.take()})
 
+            # logout-all just revoked the session every later step needs. The
+            # first run of this extended drill silently skipped the whole RFC
+            # 7009 section because of exactly this: `authorize/complete`
+            # answered 401, no grant was minted, and the `if access` guard
+            # below quietly did nothing. A dead session is not a reason to
+            # report nothing.
+            out.append({"step": "re-login-after-logout-all",
+                        "result": await page_eval(RELOGIN_JS), **b.take()})
+
             # --- the remaining paths -------------------------------------
             user_row = "SELECT id FROM users WHERE email=(SELECT email FROM users ORDER BY created_at DESC LIMIT 1)"
 
@@ -420,6 +560,63 @@ async def main():
                     }
                     out.append({"step": "rfc7009-revoke-refresh", "http": r2,
                                 "before": before, "after": after, **b.take()})
+                else:
+                    out.append({"step": "rfc7009-revoke-refresh", "not_reached":
+                                "the second OIDC grant was not minted", "grant": g2})
+            else:
+                # Loudly, not by falling through an `if`.
+                out.append({"step": "rfc7009-revoke-access", "not_reached":
+                            "no OIDC grant was minted, so there was no token to revoke",
+                            "grant": g})
+                out.append({"step": "rfc7009-revoke-refresh", "not_reached":
+                            "same as rfc7009-revoke-access"})
+
+            # --- admin disable / re-enable -------------------------------
+            if ADMIN_CREDENTIAL and ADMIN_SEED:
+                email = await page_eval("window.__drill && window.__drill.email")
+                init = await page_eval(
+                    ADMIN_INIT_JS.replace("__SEED__", json.dumps(ADMIN_SEED))
+                    .replace("__CRED__", json.dumps(ADMIN_CREDENTIAL))
+                    .replace("__EMAIL__", json.dumps(email))
+                )
+                out.append({"step": "admin-connect", "result": init, **b.take()})
+
+                uid = (init or {}).get("user", {}).get("user_id") if isinstance(init, dict) else None
+                if uid:
+                    status_q = f"SELECT account_status FROM users WHERE id='{uid}'"
+                    before = {"feed": feed(), "account_status": db(status_q),
+                              "authenticated_call": await page_eval(
+                                  CALL_JS % ("/v1/me", "GET", "GET", "/v1/me"))}
+                    r = await page_eval(
+                        ADMIN_CALL_JS.replace("__PATH__", f"/v1/admin/users/{uid}/disable"))
+                    after = {"feed": feed(), "account_status": db(status_q),
+                             "authenticated_call": await page_eval(
+                                 CALL_JS % ("/v1/me", "GET", "GET", "/v1/me"))}
+                    out.append({"step": "admin-disable", "http": r,
+                                "before": before, "after": after, **b.take()})
+
+                    # A disabled account must not be able to log in again -
+                    # otherwise "disabled" only means "logged out".
+                    blocked = await page_eval(RELOGIN_JS)
+                    out.append({"step": "login-while-disabled", "result": blocked,
+                                "expectation": "must NOT log in", **b.take()})
+
+                    before = {"feed": feed(), "account_status": db(status_q)}
+                    r = await page_eval(
+                        ADMIN_CALL_JS.replace("__PATH__", f"/v1/admin/users/{uid}/enable"))
+                    relogin = await page_eval(RELOGIN_JS)
+                    after = {"feed": feed(), "account_status": db(status_q),
+                             "relogin": relogin,
+                             "authenticated_call": await page_eval(
+                                 CALL_JS % ("/v1/me", "GET", "GET", "/v1/me"))}
+                    out.append({"step": "admin-re-enable", "http": r,
+                                "before": before, "after": after, **b.take()})
+            else:
+                out.append({"step": "admin-disable", "not_covered":
+                            "set BROAUTH_ADMIN_CREDENTIAL and BROAUTH_ADMIN_SEED "
+                            "(docker compose --profile admin run --rm admin-setup writes both "
+                            "into the coordinator secrets volume)"})
+                out.append({"step": "admin-re-enable", "not_covered": "same as admin-disable"})
 
             # Recovery, then lockout: recovery needs a live session, lockout
             # ends with the account locked, so it goes last.
@@ -430,22 +627,40 @@ async def main():
                      "browser_sessions": db("SELECT count(*) FROM browser_sessions")}
             out.append({"step": "recovery", "http": rec, "before": before, "after": after, **b.take()})
 
-            gap = int(os.environ.get("BROAUTH_LOCKOUT_GAP_MS", "13000"))
-            before = {"feed": feed(), "locked_until": db(
-                "SELECT locked_until IS NOT NULL FROM users ORDER BY created_at DESC LIMIT 1")}
-            lk = await page_eval(LOCKOUT_JS % (gap, ), timeout=300)
-            after = {"feed": feed(), "locked_until": db(
-                "SELECT locked_until IS NOT NULL FROM users ORDER BY created_at DESC LIMIT 1")}
-            out.append({"step": "lockout", "http": lk, "before": before, "after": after, **b.take()})
+            # Two separate pacing problems, both measured rather than guessed.
+            # (1) The per-IP login bucket is 5/minute and every step above
+            #     that logs in has been spending it, so the attempt loop
+            #     starts by waiting one full window - otherwise the first
+            #     attempts come back 429 and the drill measures the rate
+            #     limiter instead of the lockout. (2) Each attempt is TWO
+            #     login-tier requests (start and finish), so the gap has to
+            #     be ~2x the naive 60/5 s to stay under the bucket.
+            email = await page_eval("window.__drill && window.__drill.email")
+            lock_q = ("SELECT locked_until IS NOT NULL FROM users WHERE email="
+                      f"'{email}'")
+            await asyncio.sleep(float(os.environ.get("BROAUTH_LOCKOUT_SETTLE_S", "65")))
+            gap = int(os.environ.get("BROAUTH_LOCKOUT_GAP_MS", "26000"))
+            before = {"feed": feed(), "locked_until": db(lock_q)}
+            lk = await page_eval(LOCKOUT_JS % (gap, ), timeout=600)
+            after = {"feed": feed(), "locked_until": db(lock_q)}
+            out.append({"step": "lockout", "http": lk, "target_email": email,
+                        "before": before, "after": after, **b.take()})
 
-            # admin disable / re-enable need an admin credential; restore is
-            # performed by scripts/revocation-restore-drill.sh, not here.
-            for skipped, why in (
-                ("admin-disable", "needs an admin credential (docker compose --profile admin run admin-setup); not minted by this drill"),
-                ("admin-re-enable", "same as admin-disable"),
-                ("restore", "performed by scripts/revocation-restore-drill.sh, which owns the pg_dump/restore and the 409 cases"),
-            ):
-                out.append({"step": skipped, "not_covered": why})
+            # The admin console itself, loaded for real. Last, because this
+            # navigation destroys the login page's JS context (window.__mod,
+            # window.__drill) and every step above needs it.
+            await send("Page.navigate", {"url": f"{BASE}/v1/admin/console"})
+            await asyncio.sleep(2.5)
+            out.append({"step": "load-admin-console",
+                        "title": await page_eval("document.title"),
+                        "form_present": await page_eval(
+                            "Boolean(document.getElementById('credential') && "
+                            "document.getElementById('seed'))"),
+                        **b.take()})
+
+            out.append({"step": "restore", "not_covered":
+                        "performed by scripts/revocation-restore-drill.sh, which owns the "
+                        "pg_dump/restore and the 409 cases - a browser cannot take a backup"})
 
             out.append({
                 "step": "summary",

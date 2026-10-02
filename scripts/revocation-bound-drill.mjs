@@ -27,7 +27,10 @@ const FEED_TOKEN = process.env.BROAUTH_FEED_TOKEN ?? "";
 const POLL_MS = Number(process.argv[2] ?? 5000);
 const MAX_AGE_MS = Number(process.argv[3] ?? 3600000);
 const REPEATS = Number(process.argv[4] ?? 3);
-const API_PORT = Number(process.env.API_PORT ?? 4555);
+// A fresh port per run. Reusing one meant a previous run's API - still
+// shutting down after SIGTERM - answered the readiness probe, and then died
+// mid-measurement with ECONNREFUSED.
+const API_PORT = Number(process.env.API_PORT ?? 4500 + Math.floor(Math.random() * 400));
 const API = `http://localhost:${API_PORT}`;
 const RS_ID = process.env.BROAUTH_RS_ID ?? API;
 
@@ -174,6 +177,11 @@ async function oidcGrant(sess) {
 }
 
 async function callApi({ key, token }) {
+    if (apiExited) {
+        throw new Error(
+            `the protected API exited (${JSON.stringify(apiExited)}): ${apiErr.join("").slice(-500)}`,
+        );
+    }
     const r = await fetch(`${API}/notes`, {
         headers: {
             Authorization: `DPoP ${token}`,
@@ -329,7 +337,11 @@ const child = spawn(process.execPath, ["examples/protected-api/server.mjs"], {
     stdio: ["ignore", "pipe", "pipe"],
 });
 const apiErr = [];
+let apiExited = null;
 child.stderr.on("data", (d) => apiErr.push(String(d)));
+child.on("exit", (code, signal) => {
+    apiExited = { code, signal };
+});
 
 try {
     let up = false;

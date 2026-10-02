@@ -4,6 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>BroAuth admin console</title>
+<!-- Absolute, because admin.html is served from /v1/admin/console while the
+     static directory itself is mounted at /v1/oidc/login. Without this the
+     browser requests /favicon.ico, which no route answers, and every page
+     load logs a 404 console error that hides real ones. -->
+<link rel="icon" href="/v1/oidc/login/favicon.svg" type="image/svg+xml">
 <!--
   Minimal, framework-free admin console — the same pattern as the login page.
 

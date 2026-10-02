@@ -1,6 +1,13 @@
 //! RFC 7009 §2.1: authenticated client can revoke only its own grant.
 //! §2.2: unknown and already-dead tokens receive 200; hints are ignored.
 //! Policy (§2.1): either token revokes the entire associated OAuth grant.
+//!
+//! The database change here is grant-scoped - only this grant's refresh token
+//! and the sessions pointing at it. The `token_revoked` event it emits is
+//! USER-scoped, because every event on this feed is: see
+//! `routes::oidc::revocations`' "What an event tells you, and what it does
+//! not" for why that is over-broad rather than unsafe, and what it measurably
+//! costs a caching consumer.
 use super::{client_auth, error::OidcError};
 use crate::{repository::grants, state::AppState};
 use axum::extract::{State, rejection::FormRejection};

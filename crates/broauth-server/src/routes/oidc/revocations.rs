@@ -61,6 +61,47 @@
 //! per-consumer identity, revocation, or partial views wants mTLS or a real
 //! service-credential system, and this is not that.
 //!
+//! # What an event tells you, and what it does not
+//!
+//! Every event carries `subject_id` = the **user**, never a token or a grant.
+//! `token_revoked` is the narrowest case and even it is user-scoped: its
+//! `set_payload` names the `client_id` that revoked, but no grant identifier
+//! exists in the event at all. `logout`, `account_disabled`,
+//! `credential_revoked` and `session_superseded` are user-scoped by nature.
+//!
+//! So the only sound reading of any event is: **at least one of this
+//! subject's credentials died at this sequence; which one is not stated.**
+//! The correct response is to drop every cached decision for that subject and
+//! re-introspect, because introspection is the authority and the event is
+//! only a hint about when to ask again. Both shipped verifiers do exactly
+//! that - `dropSubject` in `examples/protected-api/dpop-verifier.mjs` and
+//! `_drop_subject` in `verify_dpop.py` - matching on the `sub` that
+//! `introspect` returns, which is the same user UUID string this feed emits
+//! (`routes::oidc::introspect` sets `sub` from `session.user_id`). If those
+//! two identifiers ever diverge, every consumer silently stops invalidating
+//! anything; they are the same value on purpose.
+//!
+//! **This is deliberately over-broad, and the cost is real but bounded.**
+//! One client revoking its own grant evicts that user's cache entries held
+//! for OTHER clients too. Measured (`scripts/revocation-fanout-drill.mjs`,
+//! one user holding N grants from N different clients, all cached and valid,
+//! one client revoking its own): with N=3 and N=6, every surviving grant cost
+//! exactly **1.000** extra introspection and was then correctly accepted
+//! again (`200`), with zero cache hits during that pass and zero extra
+//! introspections on the next one. The cost is therefore one re-introspection
+//! per other cached entry of that user, paid **once** per revocation - not
+//! per request - and it is paid in the safe direction: a consumer is made to
+//! re-ask, never to accept something dead.
+//!
+//! **Why the event is not narrowed to a grant.** A consumer that evicted only
+//! a named grant would under-evict for every other event type, because one
+//! `logout` or `account_disabled` event stands for an unbounded set of
+//! tokens. A grant identifier could only ever be strictly additive and
+//! consulted for `token_revoked` alone; narrowing the general rule would turn
+//! a correctness-preserving cost into a correctness bug. Any consumer already
+//! reading this feed drops by subject, so adding a field is safe and changing
+//! the meaning of `subject_id` is not.
+//!
 //! # Cursor semantics a consumer must implement
 //!
 //! `sequence_number` is a `BIGSERIAL`: **monotonic, not contiguous.** A

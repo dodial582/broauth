@@ -1,3 +1,32 @@
+-- ============================================================================
+-- BREAKING OPERATIONAL CHANGE: THIS MIGRATION LOGS EVERY USER OUT.
+--
+-- The last statements below revoke every live session and refresh token and
+-- delete every browser session, authorization code and in-flight login. On a
+-- deployment with real users that is a FORCED GLOBAL LOGOUT at the moment the
+-- migration runs: every signed-in user is signed out, every mobile or API
+-- client holding a refresh token must re-authenticate, and any login in
+-- progress fails and must be restarted.
+--
+-- Why it is deliberate and not avoidable: before this migration an access
+-- token had no recorded owner - `sessions` had no `refresh_token_id`, so
+-- there is no trustworthy way to decide which OAuth grant an existing token
+-- belongs to. Revocation that cannot name the grant it is revoking is not
+-- revocation. The honest upgrade is to force reauthentication once rather
+-- than to guess ownership for tokens minted before ownership was recorded.
+--
+-- IT CANNOT BE ROLLED BACK BY RE-RUNNING ANYTHING. `revoked_at` timestamps
+-- and the deleted rows are gone; re-running this file, or reverting the
+-- application to the previous version, does not bring a single session back.
+-- The only way back is restoring the database from a backup taken BEFORE the
+-- migration - which also loses every revocation recorded since.
+--
+-- What operators must tell users, before running it: "you will be signed out
+-- and must sign in again; anything half-finished in a login or consent screen
+-- must be started over." Schedule it accordingly. See docs/OPERATIONS.md and
+-- docs/RUNBOOK.md.
+-- ============================================================================
+
 -- Account invalidation is a monotone version boundary. Re-enable never moves it
 -- backwards. Every pending proof and operational grant captures this version.
 ALTER TABLE users ADD COLUMN auth_epoch BIGINT NOT NULL DEFAULT 0 CHECK (auth_epoch >= 0);

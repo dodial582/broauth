@@ -262,6 +262,81 @@ async fn dpop_proof_with_future_iat_is_rejected(pool: PgPool) -> sqlx::Result<()
 }
 
 #[sqlx::test]
+async fn dpop_proof_with_unrepresentable_iat_is_rejected_without_panicking(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state);
+    let (session_id, key) = real_session(&app, "oversized-iat@example.com").await;
+    let ath = broauth_token::access_token_hash(&session_id);
+    let proof = build_proof(
+        &key,
+        "GET",
+        "https://broauth.test/v1/me",
+        i64::MAX as u64 + 1,
+        &random_jti(),
+        &ath,
+    );
+    let (status, _) =
+        send_bearer(&app, "GET", "/v1/me", Some(&proof), Some(&session_id), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+
+/// Invalid signed timestamps must be rejected before the real Postgres replay
+/// repository records their JTI. A newly signed, fresh proof may reuse it.
+#[sqlx::test]
+async fn invalid_iat_does_not_consume_replay_jti(pool: PgPool) -> sqlx::Result<()> {
+    let replay_pool = pool.clone();
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state);
+    let (session_id, key) = real_session(&app, "invalid-iat-replay@example.com").await;
+    let ath = broauth_token::access_token_hash(&session_id);
+    let jti = random_jti();
+
+    let invalid = build_proof(
+        &key,
+        "GET",
+        "https://broauth.test/v1/me",
+        i64::MAX as u64 + 1,
+        &jti,
+        &ath,
+    );
+    let (status, _) = send_bearer(
+        &app,
+        "GET",
+        "/v1/me",
+        Some(&invalid),
+        Some(&session_id),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let recorded: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM dpop_jti_replay WHERE jti = $1")
+        .bind(&jti)
+        .fetch_one(&replay_pool)
+        .await?;
+    assert_eq!(recorded, 0, "rejected invalid iat must not consume its jti");
+
+    let valid = build_proof(&key, "GET", "https://broauth.test/v1/me", now(), &jti, &ath);
+    let (status, _) =
+        send_bearer(&app, "GET", "/v1/me", Some(&valid), Some(&session_id), None).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "fresh proof using the jti must succeed"
+    );
+
+    let recorded: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM dpop_jti_replay WHERE jti = $1")
+        .bind(&jti)
+        .fetch_one(&replay_pool)
+        .await?;
+    assert_eq!(recorded, 1, "the valid proof must consume the jti once");
+    Ok(())
+}
+
+#[sqlx::test]
 async fn dpop_proof_on_wrong_curve_is_rejected(pool: PgPool) -> sqlx::Result<()> {
     let (state, _secrets) = test_state(pool).await;
     let app = router(state);

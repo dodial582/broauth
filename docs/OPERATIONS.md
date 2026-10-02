@@ -214,6 +214,16 @@ that over."*
 5. Expect a login spike immediately afterwards; the login rate limiter is
    5/minute per client IP, which matters for NAT'd corporate egress.
 
+**Never edit an applied migration, including its comments.** sqlx checksums
+the whole file. Editing `0029_revocation_closure.sql` after a deployment has
+applied it makes that deployment refuse to start with `migration 29 was
+previously applied but has been modified` — observed, not theorised: adding
+the warning header to that file is what broke a stack here which had applied
+the previous version. If you hit this, either recreate the database or
+reconcile the stored checksum in `_sqlx_migrations` by hand after confirming
+the SQL statements themselves are unchanged. Document clarifications in this
+file instead.
+
 ## 6. Restoring the database: what is caught, and what you must do
 
 A restore rolls the revocation feed BACKWARDS: revocations recorded after the
@@ -258,4 +268,8 @@ knowing it discards the only record that the feed rewound.
 **Limits, stated plainly.** The high-water mark is per coordinator replica and
 per volume: a replica starting on a fresh volume has nothing to compare
 against. The in-memory half only sees a restore that happens while that
-process is running. Neither replaces rotating the generation.
+process is running. The durable half is written to disk every 5 seconds (and
+at startup), so if the coordinator is killed outright, up to 5 seconds of
+served progress may be unrecorded — a restore to a point inside that window
+would not be caught at the next start. Neither replaces rotating the
+generation.

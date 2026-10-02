@@ -245,9 +245,15 @@ revokes every grant and forces every consumer to rebuild — the only outcome
 that is correct no matter how far back the backup reaches.
 
 **If the coordinator refuses to start** with "the revocation feed has moved
-BACKWARDS", that is this guard working. Rotate the generation and restart. If
-the truncation was deliberate (a genuine rebuild), delete
-`SECRETS_DIR/revocation-feed-watermark` first — deliberately, and only then.
+BACKWARDS", that is this guard working. Rotate the generation and restart:
+rotating resets the mark on the way through, because a rotation has just
+revoked every grant and is the sanctioned way to say "the feed starts again
+here". You do **not** need to touch the watermark file to recover from a
+restore.
+
+Delete `SECRETS_DIR/revocation-feed-watermark` only for a deliberate rebuild
+that you do **not** want to accompany with a rotation — deliberately, and
+knowing it discards the only record that the feed rewound.
 
 **Limits, stated plainly.** The high-water mark is per coordinator replica and
 per volume: a replica starting on a fresh volume has nothing to compare

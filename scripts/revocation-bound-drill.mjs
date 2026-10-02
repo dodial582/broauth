@@ -62,6 +62,22 @@ async function postJson(path, body, headers = {}, { retries = 12 } = {}) {
     }
 }
 
+// Log in again as an EXISTING account. logout-all destroys the session but
+// not the account, and registration costs two more rate-limited calls than a
+// login does, so an account-wide path reuses its account across samples.
+async function loginAgain(email, password) {
+    const ls = login_start(password);
+    const s1 = await postJson("/v1/auth/login/start", { email, opaque_message1: ls.message1 });
+    const lf = ls.finish(password, s1.opaque_message2);
+    const key = new DpopKey();
+    const s2 = await postJson(
+        "/v1/auth/login/finish",
+        { login_id: s1.login_id, opaque_message3: lf.message3 },
+        { DPoP: key.create_proof("POST", `${ISSUER}/v1/auth/login/finish`) },
+    );
+    return { key, token: s2.session_id, email, password };
+}
+
 async function newSession() {
     const email = `bound-${randomBytes(5).toString("hex")}@example.com`;
     const password = "a perfectly good drill password";
@@ -269,6 +285,35 @@ const PATHS = {
     lockout,
 };
 
+// Optional background traffic against the SAME issuer, so the bound can be
+// measured under load rather than only on an idle host. It deliberately hits
+// a cheap unauthenticated endpoint: the point is to occupy the issuer's
+// connection handling and database pool, not to measure that endpoint.
+function startLoad(rps) {
+    if (!rps) return { stop: () => {}, stats: () => ({ sent: 0, errors: 0 }) };
+    let sent = 0;
+    let errors = 0;
+    let running = true;
+    const workers = Math.min(16, Math.max(1, Math.round(rps / 10)));
+    const perWorkerDelay = Math.max(1, Math.round(1000 / (rps / workers)));
+    for (let w = 0; w < workers; w += 1) {
+        (async () => {
+            while (running) {
+                try {
+                    await fetch(`${ISSUER}/health`);
+                    sent += 1;
+                } catch {
+                    errors += 1;
+                }
+                await pause(perWorkerDelay);
+            }
+        })();
+    }
+    return { stop: () => { running = false; }, stats: () => ({ sent, errors, workers, rps_target: rps }) };
+}
+
+const load = startLoad(Number(process.env.BROAUTH_BOUND_LOAD_RPS ?? 0));
+
 const child = spawn(process.execPath, ["examples/protected-api/server.mjs"], {
     cwd: ROOT,
     env: {
@@ -302,11 +347,30 @@ try {
         process.exit(1);
     }
 
-    const only = process.env.BROAUTH_BOUND_ONLY;
+    // Comma-separated, so the slow lockout path can be measured on its own
+    // run without holding up the fast ones.
+    const only = (process.env.BROAUTH_BOUND_ONLY ?? "").split(",").filter(Boolean);
     for (const [name, act] of Object.entries(PATHS)) {
-        if (only && name !== only) continue;
+        if (only.length && !only.includes(name)) continue;
+        // One login session serves every sample of a token-scoped path: each
+        // sample still mints its OWN grant, and revoking a grant does not
+        // touch the session. Registration and login are rate-limited to
+        // 5/minute per client IP (a product constant, deliberately not
+        // tunable), so creating a fresh account per sample would make this
+        // harness measure the limiter's pacing rather than the bound.
+        // Account-wide paths (logout-all, lockout) destroy the session, so
+        // they still need a new one each time and run at the limiter's pace.
+        const accountWide = name === "logout-all" || name === "lockout";
+        // lockout ends with the account locked, so it cannot reuse one.
+        const reusableAccount = name === "logout-all";
+        let shared = accountWide ? null : await newSession();
+        let account = reusableAccount ? await newSession() : null;
         for (let i = 0; i < REPEATS; i += 1) {
-            const sess = await newSession();
+            const sess = reusableAccount
+                ? (i === 0 ? account : await loginAgain(account.email, account.password))
+                : accountWide
+                  ? await newSession()
+                  : shared;
             const grant = await oidcGrant(sess);
             // Every path acts on the same user; the API is always called with
             // the audience-bound OIDC access token, which is the thing a
@@ -370,5 +434,8 @@ try {
         }
     }
 } finally {
+    const stats = load.stats();
+    if (stats.sent || stats.errors) out({ step: "background-load", ...stats });
+    load.stop();
     child.kill("SIGTERM");
 }

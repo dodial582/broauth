@@ -96,6 +96,7 @@ pub async fn create_access(
 pub async fn ensure_feed_not_rewound(
     pool: &sqlx::PgPool,
     path: &std::path::Path,
+    generation_rotated: bool,
 ) -> Result<(), String> {
     let live: i64 = sqlx::query_scalar("SELECT coalesce(max(sequence_number),0) FROM revocation_events")
         .fetch_one(pool)
@@ -108,6 +109,15 @@ pub async fn ensure_feed_not_rewound(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
     };
+    // A rotation IS the operator saying the feed starts again here, and it
+    // has just revoked every grant, so the old mark no longer describes
+    // anything. Reset it rather than refusing to start - otherwise doing the
+    // documented thing after a restore would wedge the deployment shut.
+    if generation_rotated {
+        std::fs::write(path, format!("{live}\n"))
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        return Ok(());
+    }
     if live < recorded {
         return Err(format!(
             "the revocation feed has moved BACKWARDS: this deployment has served              sequence {recorded}, the database now holds only {live}. A restore or              rebuild happened. Put a FRESH UUID in the generation file (which revokes              every live grant and forces every consumer to rebuild) and restart. If              this truncation was deliberate, delete {} first.",
@@ -125,17 +135,24 @@ pub async fn ensure_feed_not_rewound(
 /// Called before accepting traffic. The supplied UUID lives outside database
 /// backups; operators MUST replace it for every restore. Database-only markers
 /// roll back with a backup and cannot detect arbitrary administrative restores.
+/// Returns `true` if the generation CHANGED - i.e. the operator declared a
+/// new feed identity and every grant was just revoked as a result. The caller
+/// uses that to reset the rewind mark: rotation is the sanctioned way to say
+/// "this feed starts again here", and without the reset a deployment that
+/// correctly rotated after a restore could never start (the mark would still
+/// exceed the restored maximum, forever).
 pub async fn ensure_feed_generation(
     pool: &sqlx::PgPool,
     generation: Uuid,
-) -> Result<(), sqlx::Error> {
+) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let current: Uuid = sqlx::query_scalar(
         "SELECT generation FROM revocation_feed_state WHERE singleton FOR UPDATE",
     )
     .fetch_one(&mut *tx)
     .await?;
-    if current != generation {
+    let rotated = current != generation;
+    if rotated {
         let users: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM users ORDER BY id FOR UPDATE")
             .fetch_all(&mut *tx)
             .await?;
@@ -153,5 +170,6 @@ pub async fn ensure_feed_generation(
             .execute(&mut *tx)
             .await?;
     }
-    tx.commit().await
+    tx.commit().await?;
+    Ok(rotated)
 }

@@ -271,10 +271,11 @@ data-loss event.
 
 **If the coordinator refuses to start** with *"the revocation feed has moved
 BACKWARDS: this deployment has served sequence N, the database now holds only
-M"* — that is the startup guard, and it is correct. Do step 1 and restart. Do
-**not** delete the watermark file to make the message go away unless the
-truncation was deliberate; deleting it discards the only record that the feed
-rewound.
+M"* — that is the startup guard, and it is correct. Do step 1 and restart;
+rotating the generation resets the mark on the way through, so you do not
+need to touch the watermark file. Do **not** delete it to make the message go
+away: that discards the only record that the feed rewound, and skips the
+rotation that actually revokes the resurrected grants.
 
 **If a consumer reports `409 feed_moved_backwards`** — same cause, same fix.
 The consumer is already doing the right thing by refusing to trust its cache.

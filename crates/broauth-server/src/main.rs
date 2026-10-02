@@ -143,14 +143,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let generation = uuid::Uuid::parse_str(generation.trim()).map_err(|_| {
             ServerError::Internal("feed generation file must contain a UUID".into())
         })?;
-        broauth_server::repository::grants::ensure_feed_generation(&pool, generation).await?;
+        let rotated =
+            broauth_server::repository::grants::ensure_feed_generation(&pool, generation).await?;
         // A restore that happened while this process was down is invisible to
         // the generation check whenever the operator did not rotate the file,
         // so compare the feed's maximum against the highest this deployment
         // has ever served. The mark lives on SECRETS_DIR, which no database
         // backup carries.
         let watermark = std::path::Path::new(&secrets_dir).join("revocation-feed-watermark");
-        broauth_server::repository::grants::ensure_feed_not_rewound(&pool, &watermark)
+        broauth_server::repository::grants::ensure_feed_not_rewound(&pool, &watermark, rotated)
             .await
             .map_err(ServerError::Internal)?;
         tracing::info!("revocation feed enabled at GET /v1/oidc/revocations");

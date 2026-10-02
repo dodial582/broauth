@@ -16,6 +16,6 @@ pub use discovery::discovery;
 pub use introspect::{IntrospectRequest, introspect};
 pub use jwks::jwks;
 pub use register::{RegisterClientRequest, register_client};
-pub use revocations::revocations;
+pub use revocations::{revocations, spawn_watermark_persist_task};
 pub use token::{TokenRequest, token};
 pub use userinfo::userinfo;

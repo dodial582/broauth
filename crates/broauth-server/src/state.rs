@@ -5,6 +5,27 @@ use sqlx::PgPool;
 
 use crate::config::IssuerConfig;
 
+/// The revocation feed's rewind detector: how far the feed has got, and
+/// whether it has ever gone backwards.
+///
+/// Two fields rather than one because they answer different questions and
+/// only one of them can heal. `highest` keeps rising in normal operation and
+/// is flushed to disk for the next startup check. `rewound` is a one-way
+/// latch: once the feed has been seen to move backwards, every subsequent
+/// request must keep failing even after new events push the sequence back
+/// above the old mark, because the events the restore destroyed are still
+/// destroyed - a feed that healed itself would serve a window with a hole in
+/// it and the consumer would never know. It clears only on restart, and a
+/// restart runs `repository::grants::ensure_feed_not_rewound`, which refuses
+/// unless the operator rotated the generation.
+#[derive(Default, Debug)]
+pub struct FeedMark {
+    /// Highest `sequence_number` this process has ever served.
+    pub highest: std::sync::atomic::AtomicI64,
+    /// Set once the feed has been observed below `highest`. Never cleared.
+    pub rewound: std::sync::atomic::AtomicBool,
+}
+
 /// Shared application state. `Clone` is cheap - every field is either
 /// `Arc`-wrapped, a plain small `String`, or (for `PgPool`) already
 /// internally reference-counted.
@@ -46,7 +67,7 @@ pub struct AppState {
     /// memory costs nothing per request (the feed query already reads
     /// `max(sequence_number)`) and catches a restore that happens while the
     /// coordinator is running, which no startup check can see.
-    pub feed_watermark: Arc<std::sync::atomic::AtomicI64>,
+    pub feed_watermark: Arc<FeedMark>,
     /// Protected resources allowed to call `POST /v1/oidc/introspect`
     /// (RFC 7662 §4) - see `resource_servers`. Empty by default, and empty
     /// refuses every introspection call.

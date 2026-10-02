@@ -130,6 +130,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let revocation_feed_token = std::env::var("BROAUTH_REVOCATION_FEED_TOKEN")
         .ok()
         .filter(|v| !v.trim().is_empty());
+    // Set when the feed is on: (where the durable high-water mark lives, what
+    // it holds now). Both are needed after `AppState` exists - to seed the
+    // in-memory mark and to start the task that keeps the file current.
+    let mut feed_watermark_state: Option<(std::path::PathBuf, i64)> = None;
     if revocation_feed_token.is_some() {
         // New required operator configuration when caching is enabled. This
         // public generation UUID must not be restored from the DB backup.
@@ -151,9 +155,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // has ever served. The mark lives on SECRETS_DIR, which no database
         // backup carries.
         let watermark = std::path::Path::new(&secrets_dir).join("revocation-feed-watermark");
-        broauth_server::repository::grants::ensure_feed_not_rewound(&pool, &watermark, rotated)
-            .await
-            .map_err(ServerError::Internal)?;
+        let served =
+            broauth_server::repository::grants::ensure_feed_not_rewound(&pool, &watermark, rotated)
+                .await
+                .map_err(ServerError::Internal)?;
+        feed_watermark_state = Some((watermark, served));
         tracing::info!("revocation feed enabled at GET /v1/oidc/revocations");
     }
 
@@ -188,7 +194,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         issuer: Arc::new(issuer),
         issuer_url,
         revocation_feed_token,
-        feed_watermark: Default::default(),
+        // Seeded with the feed's maximum as of startup so the mark is honest
+        // before the first request, not only after one.
+        feed_watermark: Arc::new(broauth_server::state::FeedMark {
+            highest: std::sync::atomic::AtomicI64::new(
+                feed_watermark_state.as_ref().map(|(_, s)| *s).unwrap_or(0),
+            ),
+            ..Default::default()
+        }),
         resource_servers: Arc::new(resource_servers),
         http_client,
         at_rest_identity: Arc::new(at_rest_identity),
@@ -198,6 +211,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         cors_allowed_origins: Arc::new(cors_allowed_origins),
         rate_limits: broauth_server::rate_limit::RateLimitConfig::from_env(),
     };
+
+    // Without this the durable mark would only ever describe the feed as of
+    // the last boot, and an ordinary restore - a backup taken while the
+    // coordinator was running - would sail past the startup check.
+    if let Some((path, start)) = feed_watermark_state {
+        broauth_server::routes::oidc::spawn_watermark_persist_task(state.clone(), path, start);
+    }
 
     broauth_server::prune::spawn_dpop_jti_prune_task(
         state.pool.clone(),

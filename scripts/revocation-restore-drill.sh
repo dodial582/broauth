@@ -45,6 +45,8 @@ YML
 
 dc() { docker compose -p "$PROJECT" -f docker-compose.yml -f "$OVERRIDE" "$@"; }
 psql_q() { dc exec -T postgres psql -U broauth -d broauth -tAc "$1"; }
+# The durable high-water mark, inside the coordinator's own secrets volume.
+mark() { dc exec -T broauth-server cat /secrets/revocation-feed-watermark 2>/dev/null || echo "(absent)"; }
 feed() { node scripts/revocation-flows.mjs feed "$@"; }
 step=0
 say() { step=$((step + 1)); echo; echo "=== $step. $*"; }
@@ -84,6 +86,14 @@ latest="$(BROAUTH_ISSUER=$ISSUER BROAUTH_FEED_TOKEN=$FEED_TOKEN feed 0)"
 CURSOR_AHEAD="$(jq -r '.body.next_since' <<<"$latest")"
 echo "cursor now: $CURSOR_AHEAD (consumer holds $CURSOR_AHEAD, backup only knows $CURSOR)"
 
+say "let the coordinator flush its high-water mark"
+# WATERMARK_FLUSH_SECONDS is 5 (routes::oidc::revocations). The mark is what
+# makes the NEXT startup able to tell that the feed moved backwards, so the
+# drill must not race it - a real operator's restore is minutes after the
+# traffic it loses, not milliseconds.
+sleep 7
+echo "durable mark now: $(mark)   db max: $(psql_q 'SELECT coalesce(max(sequence_number),0) FROM revocation_events')"
+
 say "restore the database from that backup"
 dc exec -T postgres psql -U broauth -d broauth -q <"$EVIDENCE/backup.sql" >"$EVIDENCE/restore.log" 2>&1
 echo "restore exit=$?  rows now: $(psql_q 'SELECT count(*) FROM revocation_events')"
@@ -105,6 +115,8 @@ echo "c) and a cold consumer bootstrapping from scratch:"
 BROAUTH_ISSUER=$ISSUER BROAUTH_FEED_TOKEN=$FEED_TOKEN feed 0
 
 say "CASE A2 - restart WITHOUT rotating the generation: must refuse to start"
+echo "durable mark: $(mark)   db max after restore: $(psql_q 'SELECT coalesce(max(sequence_number),0) FROM revocation_events')"
+echo "(the mark is higher, so the coordinator must refuse rather than serve a rewound feed)"
 dc rm -sf broauth-server >/dev/null 2>&1
 dc up -d --wait --wait-timeout 90 broauth-server >"$EVIDENCE/rewound-start.log" 2>&1
 echo "compose up exit=$? (non-zero == refused, which is the point)"

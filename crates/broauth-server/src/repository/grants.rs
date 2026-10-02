@@ -86,25 +86,35 @@ pub async fn create_access(
 /// remove this file, which is the same discipline problem the generation
 /// file has - but the default is now fail-closed instead of silently
 /// serving a rewound feed. (3) Pruning old events is safe: it lowers the
-/// minimum sequence number, never the maximum. (4) The file records the
-/// maximum **as of the last startup**, not the live maximum: a restore to a
-/// point above that recorded value, followed by a restart, is not caught
-/// here. While the process is running, the in-memory mark in
-/// `AppState::feed_watermark` covers exactly that window, so the two layers
-/// overlap - but neither replaces rotating the generation file, which is
-/// correct unconditionally.
+/// minimum sequence number, never the maximum. (4) The file records what
+/// this deployment has **served**, not merely what existed at its last
+/// start: `routes::oidc::revocations::spawn_watermark_persist_task` flushes
+/// the in-memory mark every `WATERMARK_FLUSH_SECONDS`. A startup-only mark
+/// would miss the ordinary case entirely - a backup taken while the
+/// coordinator runs is restored above the value recorded at its last boot,
+/// so `live > recorded` and it would start. The residual window is one
+/// flush interval: if the process is killed within it, up to that much
+/// served progress is unrecorded, and a restore to a point inside that
+/// window is not caught at the next start. None of this replaces rotating
+/// the generation file, which is correct unconditionally.
+///
+/// Returns the live maximum, which seeds `AppState::feed_watermark`.
 pub async fn ensure_feed_not_rewound(
     pool: &sqlx::PgPool,
     path: &std::path::Path,
     generation_rotated: bool,
-) -> Result<(), String> {
-    let live: i64 = sqlx::query_scalar("SELECT coalesce(max(sequence_number),0) FROM revocation_events")
-        .fetch_one(pool)
-        .await
-        .map_err(|e| format!("cannot read the revocation feed's high-water mark: {e}"))?;
+) -> Result<i64, String> {
+    let live: i64 =
+        sqlx::query_scalar("SELECT coalesce(max(sequence_number),0) FROM revocation_events")
+            .fetch_one(pool)
+            .await
+            .map_err(|e| format!("cannot read the revocation feed's high-water mark: {e}"))?;
     let recorded: i64 = match std::fs::read_to_string(path) {
         Ok(text) => text.trim().parse().map_err(|_| {
-            format!("{} does not contain a number; refusing to guess", path.display())
+            format!(
+                "{} does not contain a number; refusing to guess",
+                path.display()
+            )
         })?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
@@ -116,20 +126,24 @@ pub async fn ensure_feed_not_rewound(
     if generation_rotated {
         std::fs::write(path, format!("{live}\n"))
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-        return Ok(());
+        return Ok(live);
     }
     if live < recorded {
         return Err(format!(
-            "the revocation feed has moved BACKWARDS: this deployment has served              sequence {recorded}, the database now holds only {live}. A restore or              rebuild happened. Put a FRESH UUID in the generation file (which revokes              every live grant and forces every consumer to rebuild) and restart. If              this truncation was deliberate, delete {} first.",
+            "the revocation feed has moved BACKWARDS: this deployment has \
+             served sequence {recorded}, the database now holds only \
+             {live}. A restore or rebuild happened. Put a FRESH UUID in \
+             the generation file (which revokes every live grant and \
+             forces every consumer to rebuild) and restart. If this \
+             truncation was deliberate, delete {} first.",
             path.display()
         ));
     }
     if live > recorded {
-        std::fs::write(path, format!("{live}
-"))
+        std::fs::write(path, format!("{live}\n"))
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     }
-    Ok(())
+    Ok(live)
 }
 
 /// Called before accepting traffic. The supplied UUID lives outside database

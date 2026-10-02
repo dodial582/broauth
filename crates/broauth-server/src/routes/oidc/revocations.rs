@@ -121,6 +121,52 @@ use uuid::Uuid;
 // scale this project documents is a trap, so the default is now the cap.
 // Draining `has_more` is still required - see the module docs - because no
 // fixed page size can cover an arbitrary backlog.
+/// How often the in-memory high-water mark is written to disk.
+///
+/// This is the only thing that makes the durable mark describe what the
+/// deployment has SERVED rather than what existed when it last booted, which
+/// is the difference between catching an ordinary restore and missing it -
+/// see `repository::grants::ensure_feed_not_rewound`. Five seconds bounds
+/// both the loss window after a kill -9 and the write rate: one write per
+/// interval, and only when the mark actually advanced.
+const WATERMARK_FLUSH_SECONDS: u64 = 5;
+
+/// Keeps the durable high-water mark current for the next startup check.
+///
+/// Only ever raises it. Called once from `main` when the feed is enabled;
+/// `start` is the value `ensure_feed_not_rewound` already wrote, so the first
+/// flush happens only after the feed has genuinely moved past it.
+///
+/// A failed write is logged and retried on the next tick rather than being
+/// fatal: the feed is still serving correctly, and the in-memory mark still
+/// protects every consumer of THIS process. What is lost is detection across
+/// a restart, so it is loud.
+pub fn spawn_watermark_persist_task(state: AppState, path: std::path::PathBuf, start: i64) {
+    tokio::spawn(async move {
+        let mut written = start;
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(WATERMARK_FLUSH_SECONDS)).await;
+            let served = state
+                .feed_watermark
+                .highest
+                .load(std::sync::atomic::Ordering::SeqCst);
+            if served <= written {
+                continue;
+            }
+            match std::fs::write(&path, format!("{served}\n")) {
+                Ok(()) => written = served,
+                Err(e) => tracing::error!(
+                    path = %path.display(),
+                    error = %e,
+                    "cannot persist the revocation feed high-water mark; a database \
+                     restore that happens while this coordinator is down will NOT be \
+                     caught at the next start"
+                ),
+            }
+        }
+    });
+}
+
 const DEFAULT_LIMIT: i64 = 1000;
 const MAX_LIMIT: i64 = 1000;
 
@@ -231,19 +277,27 @@ pub async fn revocations(
     // every request 409s until an operator intervenes, rather than resolving
     // itself as new events push the sequence back up past the mark - during
     // which the feed would be silently missing everything the restore lost.
+    use std::sync::atomic::Ordering::SeqCst;
     let served_max = newest.unwrap_or(0);
     let mark = state
         .feed_watermark
-        .fetch_max(served_max, std::sync::atomic::Ordering::SeqCst)
+        .highest
+        .fetch_max(served_max, SeqCst)
         .max(served_max);
     if served_max < mark {
+        state.feed_watermark.rewound.store(true, SeqCst);
+    }
+    if state.feed_watermark.rewound.load(SeqCst) {
         return (
             StatusCode::CONFLICT,
             [("cache-control", "no-store")],
             Json(serde_json::json!({
                 "error": "feed_moved_backwards",
                 "error_description":
-                    "this feed previously served a higher sequence number than it now holds;                      the database was restored or rebuilt. Discard cached decisions and                      cursor, bootstrap from since=0, and re-introspect before accepting.",
+                    "this feed previously served a higher sequence number than it now \
+                     holds; the database was restored or rebuilt. Discard cached \
+                     decisions and cursor, bootstrap from since=0, and re-introspect \
+                     before accepting.",
                 "newest_available": newest,
                 "highest_served": mark,
             })),

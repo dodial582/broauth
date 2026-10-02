@@ -227,6 +227,17 @@ Three mechanisms catch that; exactly one of them depends on you remembering.
 | You do NOT rotate, and a consumer's cursor is **at or below** the restored maximum | the feed's high-water mark | `409 feed_moved_backwards` |
 | You do NOT rotate, and the coordinator restarts after the restore | the startup guard against `SECRETS_DIR/revocation-feed-watermark` | the coordinator **refuses to start** |
 
+**Detection is not repair, and this is the part to be clear-eyed about.** A
+restore rolls back `revoked_at` too, so a token revoked after the backup is
+genuinely live again *in the restored data*. A consumer that receives any of
+these 409s does the right thing - the bundled verifier drops its entire cache
+and rebuilds from `since=0` - but re-introspecting a resurrected token gets
+`active: true`, because the issuer now believes it. The 409 stops a consumer
+trusting a stale cache; it cannot un-restore the database. The startup refusal
+is the stronger protection precisely because it takes the deployment DOWN
+rather than letting it serve resurrected grants. Only rotating the generation
+actually revokes them.
+
 **What you must do after any restore:** put a fresh UUID in the generation
 file (`.secrets/revocation/generation` in Compose, the `generation` key of the
 `broauth-revocation` Secret in Kubernetes) and restart the coordinator. That

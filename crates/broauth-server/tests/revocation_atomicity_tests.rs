@@ -40,6 +40,7 @@ async fn state(pool: PgPool) -> (AppState, common::SignerGuard) {
             issuer: Arc::new(issuer),
             issuer_url: "https://broauth.test".into(),
             revocation_feed_token: Some("isolated-test-feed-token".into()),
+            feed_watermark: Default::default(),
             resource_servers: Default::default(),
             http_client,
             at_rest_identity: Arc::new(age::x25519::Identity::generate()),

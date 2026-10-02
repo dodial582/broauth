@@ -36,6 +36,17 @@ pub struct AppState {
     /// `routes::oidc::revocations` for why a shared secret is the right
     /// credential here and what it does not give you.
     pub revocation_feed_token: Option<String>,
+    /// Highest `sequence_number` this process has ever served from the feed.
+    ///
+    /// The feed's sequence is monotone in normal operation: events are only
+    /// ever appended, and pruning removes the OLDEST, which lowers the
+    /// minimum and never the maximum. So a snapshot whose maximum is BELOW a
+    /// maximum already served can only mean the database moved backwards
+    /// underneath the process - a restore or a rebuild. Holding the mark in
+    /// memory costs nothing per request (the feed query already reads
+    /// `max(sequence_number)`) and catches a restore that happens while the
+    /// coordinator is running, which no startup check can see.
+    pub feed_watermark: Arc<std::sync::atomic::AtomicI64>,
     /// Protected resources allowed to call `POST /v1/oidc/introspect`
     /// (RFC 7662 §4) - see `resource_servers`. Empty by default, and empty
     /// refuses every introspection call.

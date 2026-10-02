@@ -90,8 +90,29 @@ echo "restore exit=$?  rows now: $(psql_q 'SELECT count(*) FROM revocation_event
 echo "db generation after restore (rolled back WITH the data): $(psql_q 'SELECT generation FROM revocation_feed_state')"
 
 say "CASE A - operator forgets to replace the generation file"
-echo "a cursor from AFTER the backup is still ahead of the restored feed:"
+echo "The generation in the database came back from the dump UNCHANGED, so it"
+echo "still matches what every consumer sends: the generation check cannot fire."
+echo "What protects a consumer here is the feed noticing it moved backwards."
+echo
+echo "a) a cursor from after the backup, i.e. ahead of the restored feed:"
 BROAUTH_ISSUER=$ISSUER BROAUTH_FEED_TOKEN=$FEED_TOKEN feed "$CURSOR_AHEAD" "$GEN_BEFORE"
+echo
+echo "b) THE CASE THAT USED TO BE SILENT - a consumer whose cursor is at or"
+echo "   below the restored maximum, polling with the matching generation:"
+BROAUTH_ISSUER=$ISSUER BROAUTH_FEED_TOKEN=$FEED_TOKEN feed 0 "$GEN_BEFORE"
+echo
+echo "c) and a cold consumer bootstrapping from scratch:"
+BROAUTH_ISSUER=$ISSUER BROAUTH_FEED_TOKEN=$FEED_TOKEN feed 0
+
+say "CASE A2 - restart WITHOUT rotating the generation: must refuse to start"
+dc rm -sf broauth-server >/dev/null 2>&1
+dc up -d --wait --wait-timeout 90 broauth-server >"$EVIDENCE/rewound-start.log" 2>&1
+echo "compose up exit=$? (non-zero == refused, which is the point)"
+echo "last log lines:"
+dc logs --tail 3 broauth-server 2>&1 | sed 's/^/    /'
+echo "is anything serving on $PORT?"
+code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$ISSUER/v1/oidc/revocations?since=0" || true)"
+echo "    GET /v1/oidc/revocations -> ${code:-no-response} (200 here would be the bug)"
 
 say "CASE B - operator does the documented thing: fresh generation, restart"
 python3 -c 'import uuid; print(uuid.uuid4())' >"$GEN_FILE"

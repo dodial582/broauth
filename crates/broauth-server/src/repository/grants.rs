@@ -67,6 +67,61 @@ pub async fn create_access(
         .fetch_one(&mut **tx).await
 }
 
+/// Refuse to start if the feed moved BACKWARDS while this coordinator was
+/// down - the case the in-memory mark in `AppState::feed_watermark` cannot
+/// see, and the case the generation check misses whenever an operator
+/// restores a backup without rotating the generation file (the stored
+/// generation then comes back from the dump unchanged and still matches
+/// every consumer's).
+///
+/// The mark has to live somewhere a database restore cannot roll back, so it
+/// is a file under `SECRETS_DIR` - storage both deployments already give the
+/// coordinator (a volume in Compose, the `coordinator-secrets` PVC in
+/// Kubernetes) and which no `pg_dump` touches.
+///
+/// **Trade-offs, stated rather than hidden.** (1) Each replica keeps its own
+/// file, so a replica started with a fresh volume has no mark and cannot
+/// detect anything - the check is per-replica, not global. (2) A DELIBERATE
+/// rebuild (truncating the feed on purpose) now requires the operator to
+/// remove this file, which is the same discipline problem the generation
+/// file has - but the default is now fail-closed instead of silently
+/// serving a rewound feed. (3) Pruning old events is safe: it lowers the
+/// minimum sequence number, never the maximum. (4) The file records the
+/// maximum **as of the last startup**, not the live maximum: a restore to a
+/// point above that recorded value, followed by a restart, is not caught
+/// here. While the process is running, the in-memory mark in
+/// `AppState::feed_watermark` covers exactly that window, so the two layers
+/// overlap - but neither replaces rotating the generation file, which is
+/// correct unconditionally.
+pub async fn ensure_feed_not_rewound(
+    pool: &sqlx::PgPool,
+    path: &std::path::Path,
+) -> Result<(), String> {
+    let live: i64 = sqlx::query_scalar("SELECT coalesce(max(sequence_number),0) FROM revocation_events")
+        .fetch_one(pool)
+        .await
+        .map_err(|e| format!("cannot read the revocation feed's high-water mark: {e}"))?;
+    let recorded: i64 = match std::fs::read_to_string(path) {
+        Ok(text) => text.trim().parse().map_err(|_| {
+            format!("{} does not contain a number; refusing to guess", path.display())
+        })?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
+    if live < recorded {
+        return Err(format!(
+            "the revocation feed has moved BACKWARDS: this deployment has served              sequence {recorded}, the database now holds only {live}. A restore or              rebuild happened. Put a FRESH UUID in the generation file (which revokes              every live grant and forces every consumer to rebuild) and restart. If              this truncation was deliberate, delete {} first.",
+            path.display()
+        ));
+    }
+    if live > recorded {
+        std::fs::write(path, format!("{live}
+"))
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
 /// Called before accepting traffic. The supplied UUID lives outside database
 /// backups; operators MUST replace it for every restore. Database-only markers
 /// roll back with a backup and cannot detect arbitrary administrative restores.

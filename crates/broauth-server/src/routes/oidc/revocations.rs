@@ -218,6 +218,38 @@ pub async fn revocations(
         Ok(v) => v,
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
+    // Did the feed move BACKWARDS under this process? The sequence only ever
+    // grows in normal operation - events are appended, and pruning removes
+    // the oldest, lowering the minimum and never the maximum - so a maximum
+    // below one already served means the database was restored or rebuilt
+    // underneath us. This catches the case the generation check cannot: a
+    // restore where the operator did NOT rotate the generation file, so the
+    // stored generation came back from the dump unchanged and still matches
+    // what every consumer is sending.
+    //
+    // It is deliberately sticky: once the mark is above the live maximum,
+    // every request 409s until an operator intervenes, rather than resolving
+    // itself as new events push the sequence back up past the mark - during
+    // which the feed would be silently missing everything the restore lost.
+    let served_max = newest.unwrap_or(0);
+    let mark = state
+        .feed_watermark
+        .fetch_max(served_max, std::sync::atomic::Ordering::SeqCst)
+        .max(served_max);
+    if served_max < mark {
+        return (
+            StatusCode::CONFLICT,
+            [("cache-control", "no-store")],
+            Json(serde_json::json!({
+                "error": "feed_moved_backwards",
+                "error_description":
+                    "this feed previously served a higher sequence number than it now holds;                      the database was restored or rebuilt. Discard cached decisions and                      cursor, bootstrap from since=0, and re-introspect before accepting.",
+                "newest_available": newest,
+                "highest_served": mark,
+            })),
+        )
+            .into_response();
+    }
     if q.generation.is_some_and(|value| value != generation)
         || (q.since > 0 && q.generation.is_none())
     {

@@ -200,6 +200,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             highest: std::sync::atomic::AtomicI64::new(
                 feed_watermark_state.as_ref().map(|(_, s)| *s).unwrap_or(0),
             ),
+            // With a path, every feed response makes its own maximum durable
+            // before serving it; without one (feed disabled) nothing is
+            // written at all.
+            durable: std::sync::Mutex::new(feed_watermark_state.as_ref().map(|(path, s)| {
+                broauth_server::state::DurableMark {
+                    path: path.clone(),
+                    written: *s,
+                }
+            })),
             ..Default::default()
         }),
         resource_servers: Arc::new(resource_servers),

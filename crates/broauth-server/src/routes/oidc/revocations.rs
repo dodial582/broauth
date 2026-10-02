@@ -183,26 +183,22 @@ const WATERMARK_FLUSH_SECONDS: u64 = 5;
 /// protects every consumer of THIS process. What is lost is detection across
 /// a restart, so it is loud.
 pub fn spawn_watermark_persist_task(state: AppState, path: std::path::PathBuf, start: i64) {
+    let _ = (path, start);
     tokio::spawn(async move {
-        let mut written = start;
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(WATERMARK_FLUSH_SECONDS)).await;
             let served = state
                 .feed_watermark
                 .highest
                 .load(std::sync::atomic::Ordering::SeqCst);
-            if served <= written {
-                continue;
-            }
-            match std::fs::write(&path, format!("{served}\n")) {
-                Ok(()) => written = served,
-                Err(e) => tracing::error!(
-                    path = %path.display(),
+            // Same path, same bookkeeping as the request-side write, so the
+            // two can never disagree about what is on disk. In normal
+            // operation this finds nothing to do.
+            if let Err(e) = state.feed_watermark.persist_through(served) {
+                tracing::error!(
                     error = %e,
-                    "cannot persist the revocation feed high-water mark; a database \
-                     restore that happens while this coordinator is down will NOT be \
-                     caught at the next start"
-                ),
+                    "retrying the revocation feed high-water mark write also failed"
+                );
             }
         }
     });
@@ -327,6 +323,18 @@ pub async fn revocations(
         .max(served_max);
     if served_max < mark {
         state.feed_watermark.rewound.store(true, SeqCst);
+    }
+    // Durable BEFORE the response. Everything below this point can disclose
+    // `served_max` to a consumer, and a consumer that has acted on a
+    // sequence number this deployment can no longer prove it served is
+    // exactly the case the startup check exists to catch.
+    if let Err(e) = state.feed_watermark.persist_through(served_max) {
+        tracing::error!(
+            error = %e,
+            "cannot persist the revocation feed high-water mark; a database restore \
+             that happens while this coordinator is down may NOT be caught at the \
+             next start"
+        );
     }
     if state.feed_watermark.rewound.load(SeqCst) {
         return (

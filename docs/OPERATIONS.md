@@ -268,8 +268,17 @@ knowing it discards the only record that the feed rewound.
 **Limits, stated plainly.** The high-water mark is per coordinator replica and
 per volume: a replica starting on a fresh volume has nothing to compare
 against. The in-memory half only sees a restore that happens while that
-process is running. The durable half is written to disk every 5 seconds (and
-at startup), so if the coordinator is killed outright, up to 5 seconds of
-served progress may be unrecorded — a restore to a point inside that window
-would not be caught at the next start. Neither replaces rotating the
-generation.
+process is running. The durable half is written — and `fsync`ed — *before*
+each feed response that advances it, so there is no window in which a
+consumer has acted on a sequence number this deployment cannot prove it
+served; an earlier design flushed every 5 seconds and did have one. The cost
+is one small synchronous write per advance. Measured two ways on the
+coordinator's own secrets volume: the write itself is ~300 µs with `fsync`
+and ~2 µs without (2000 8-byte writes via `dd`), and end to end it adds
+**+0.5 ms** to a feed response that advances the mark (200 samples per
+population, fixed page size: p50 2.1 → 2.6 ms, p95 2.9 → 3.3 ms;
+`scripts/revocation-writethrough-cost.sh`). The `fsync` is paid because
+without it the mark survives `kill -9` but not a host power loss — and a host
+power loss is a common reason to be restoring in the first place. A poll that
+advances nothing writes nothing, so idle feeds, and many consumers polling the
+same maximum, cost nothing. Neither half replaces rotating the generation.

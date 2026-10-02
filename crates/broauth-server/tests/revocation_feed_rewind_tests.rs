@@ -19,7 +19,7 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicI64;
 
-use broauth_server::state::FeedMark;
+use broauth_server::state::{DurableMark, FeedMark};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -179,6 +179,14 @@ async fn feed_request(app: &axum::Router, since: i64) -> (StatusCode, serde_json
 }
 
 async fn app_with_mark(pool: PgPool, mark: i64) -> (axum::Router, common::SignerGuard) {
+    app_with_durable_mark(pool, mark, None).await
+}
+
+async fn app_with_durable_mark(
+    pool: PgPool,
+    mark: i64,
+    durable: Option<&std::path::Path>,
+) -> (axum::Router, common::SignerGuard) {
     let (issuer, http_client, guard) = common::spawn_test_issuer().await;
     let state = AppState {
         policy: Default::default(),
@@ -188,6 +196,10 @@ async fn app_with_mark(pool: PgPool, mark: i64) -> (axum::Router, common::Signer
         revocation_feed_token: Some(FEED_TOKEN.to_string()),
         feed_watermark: Arc::new(FeedMark {
             highest: AtomicI64::new(mark),
+            durable: std::sync::Mutex::new(durable.map(|path| DurableMark {
+                path: path.to_path_buf(),
+                written: mark,
+            })),
             ..Default::default()
         }),
         resource_servers: Default::default(),
@@ -246,4 +258,50 @@ async fn an_intact_feed_still_serves(pool: PgPool) {
     let (status, body) = feed_request(&app, 0).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["events"].as_array().unwrap().len(), 3);
+}
+
+/// The window this closes: with a periodic flush, a coordinator killed
+/// between serving a sequence number and the next flush left no record that
+/// it had served it, so a restore to a point inside that window started
+/// cleanly. The mark must therefore be on disk by the time the response
+/// exists, not shortly afterwards.
+#[sqlx::test]
+async fn the_mark_is_durable_before_the_response_is_served(pool: PgPool) {
+    let path = mark_path("writethrough");
+    std::fs::write(&path, "0\n").unwrap();
+    let live = append_events(&pool, 3).await;
+    let (app, _signers) = app_with_durable_mark(pool, 0, Some(&path)).await;
+
+    let (status, body) = feed_request(&app, 0).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Read immediately: no sleep, no flush interval to wait out. If this
+    // needs a pause to pass, the guarantee is not the one being claimed.
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap().trim(),
+        live.to_string(),
+        "the served maximum must already be on disk"
+    );
+}
+
+/// Only an ADVANCE writes. Many consumers polling the same maximum - the
+/// normal steady state - must not each pay for a write.
+#[sqlx::test]
+async fn polling_the_same_maximum_does_not_rewrite_the_mark(pool: PgPool) {
+    let path = mark_path("norewrite");
+    std::fs::write(&path, "0\n").unwrap();
+    append_events(&pool, 2).await;
+    let (app, _signers) = app_with_durable_mark(pool, 0, Some(&path)).await;
+
+    assert_eq!(feed_request(&app, 0).await.0, StatusCode::OK);
+    let first = std::fs::metadata(&path).unwrap().modified().unwrap();
+    // `since=0` each time, because a cursor above zero must carry the
+    // generation or the feed answers 409 by design - see the module docs.
+    for _ in 0..5 {
+        assert_eq!(feed_request(&app, 0).await.0, StatusCode::OK);
+    }
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().modified().unwrap(),
+        first,
+        "a poll that advances nothing must not touch the file"
+    );
 }

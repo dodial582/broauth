@@ -88,15 +88,14 @@ pub async fn create_access(
 /// serving a rewound feed. (3) Pruning old events is safe: it lowers the
 /// minimum sequence number, never the maximum. (4) The file records what
 /// this deployment has **served**, not merely what existed at its last
-/// start: `routes::oidc::revocations::spawn_watermark_persist_task` flushes
-/// the in-memory mark every `WATERMARK_FLUSH_SECONDS`. A startup-only mark
-/// would miss the ordinary case entirely - a backup taken while the
-/// coordinator runs is restored above the value recorded at its last boot,
-/// so `live > recorded` and it would start. The residual window is one
-/// flush interval: if the process is killed within it, up to that much
-/// served progress is unrecorded, and a restore to a point inside that
-/// window is not caught at the next start. None of this replaces rotating
-/// the generation file, which is correct unconditionally.
+/// start. A startup-only mark would miss the ordinary case entirely - a
+/// backup taken while the coordinator runs is restored above the value
+/// recorded at its last boot, so `live > recorded` and it would start.
+/// `FeedMark::persist_through` now makes each maximum durable BEFORE the
+/// response that discloses it, so there is no window in which a consumer has
+/// acted on a sequence number this deployment cannot prove it served; the
+/// periodic task is only a retry path for a failed write. None of this
+/// replaces rotating the generation file, which is correct unconditionally.
 ///
 /// Returns the live maximum, which seeds `AppState::feed_watermark`.
 pub async fn ensure_feed_not_rewound(
@@ -124,7 +123,7 @@ pub async fn ensure_feed_not_rewound(
     // anything. Reset it rather than refusing to start - otherwise doing the
     // documented thing after a restore would wedge the deployment shut.
     if generation_rotated {
-        std::fs::write(path, format!("{live}\n"))
+        crate::state::write_mark(path, live)
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         return Ok(live);
     }
@@ -140,7 +139,7 @@ pub async fn ensure_feed_not_rewound(
         ));
     }
     if live > recorded {
-        std::fs::write(path, format!("{live}\n"))
+        crate::state::write_mark(path, live)
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     }
     Ok(live)

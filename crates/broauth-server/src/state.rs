@@ -8,22 +8,84 @@ use crate::config::IssuerConfig;
 /// The revocation feed's rewind detector: how far the feed has got, and
 /// whether it has ever gone backwards.
 ///
-/// Two fields rather than one because they answer different questions and
-/// only one of them can heal. `highest` keeps rising in normal operation and
-/// is flushed to disk for the next startup check. `rewound` is a one-way
-/// latch: once the feed has been seen to move backwards, every subsequent
-/// request must keep failing even after new events push the sequence back
-/// above the old mark, because the events the restore destroyed are still
-/// destroyed - a feed that healed itself would serve a window with a hole in
-/// it and the consumer would never know. It clears only on restart, and a
-/// restart runs `repository::grants::ensure_feed_not_rewound`, which refuses
-/// unless the operator rotated the generation.
+/// Three fields, because they answer different questions and only one of
+/// them can heal. `highest` keeps rising in normal operation. `rewound` is a
+/// one-way latch: once the feed has been seen to move backwards, every
+/// subsequent request must keep failing even after new events push the
+/// sequence back above the old mark, because the events the restore
+/// destroyed are still destroyed - a feed that healed itself would serve a
+/// window with a hole in it and the consumer would never know. It clears
+/// only on restart, and a restart runs
+/// `repository::grants::ensure_feed_not_rewound`, which refuses unless the
+/// operator rotated the generation. `durable` is the copy on disk, which is
+/// the only one the NEXT process can read.
 #[derive(Default, Debug)]
 pub struct FeedMark {
     /// Highest `sequence_number` this process has ever served.
     pub highest: std::sync::atomic::AtomicI64,
     /// Set once the feed has been observed below `highest`. Never cleared.
     pub rewound: std::sync::atomic::AtomicBool,
+    /// `None` when the feed is disabled, and in test fixtures: there is then
+    /// nothing to persist to. The mutex is held only across the write, never
+    /// across an await.
+    pub durable: std::sync::Mutex<Option<DurableMark>>,
+}
+
+/// Where the high-water mark is written, and the highest value written there.
+#[derive(Debug)]
+pub struct DurableMark {
+    pub path: std::path::PathBuf,
+    pub written: i64,
+}
+
+/// Write the mark and return only once the bytes are durable.
+///
+/// `sync_data` is the difference between surviving the PROCESS dying and
+/// surviving the HOST dying. Measured on the coordinator's own secrets volume
+/// (2000 8-byte writes, `dd`): buffered `write(2)` ~2.0us, `write`+`O_DSYNC`
+/// ~300us. A plain write already survives `kill -9`, because the page cache
+/// outlives the process - but a host that loses power is a common REASON to
+/// restore from backup, which is exactly when this mark has to be right, so
+/// the 300us is paid.
+pub fn write_mark(path: &std::path::Path, value: i64) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)?;
+    writeln!(f, "{value}")?;
+    f.sync_data()
+}
+
+impl FeedMark {
+    /// Make `served` durable BEFORE the caller serves it.
+    ///
+    /// The periodic flush this replaces left a window: a coordinator killed
+    /// within it had served sequence numbers that no longer existed on disk,
+    /// so a restore to a point inside that window was not caught at the next
+    /// start. Writing through on the request path closes it by construction -
+    /// nothing is disclosed to a consumer before the mark that would detect
+    /// its loss is on disk.
+    ///
+    /// Writes only when the mark actually advances, so an idle feed and a
+    /// feed being polled by many consumers at the same maximum both cost
+    /// nothing. Returns `Ok(true)` if it wrote.
+    pub fn persist_through(&self, served: i64) -> Result<bool, String> {
+        // A poisoned mutex here means a previous writer panicked mid-write;
+        // the value is still a plain i64 and the next write truncates, so
+        // recovering is strictly better than refusing to serve the feed.
+        let mut guard = self.durable.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(mark) = guard.as_mut() else {
+            return Ok(false);
+        };
+        if served <= mark.written {
+            return Ok(false);
+        }
+        write_mark(&mark.path, served).map_err(|e| format!("{}: {e}", mark.path.display()))?;
+        mark.written = served;
+        Ok(true)
+    }
 }
 
 /// Shared application state. `Clone` is cheap - every field is either

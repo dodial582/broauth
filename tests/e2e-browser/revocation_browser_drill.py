@@ -19,6 +19,7 @@ Runtime.consoleAPICalled, Runtime.exceptionThrown, Log.entryAdded (where CSP
 violations arrive) and Network.loadingFailed - captured, not inferred.
 """
 import asyncio
+import http.server
 import json
 import os
 import shutil
@@ -26,6 +27,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -455,6 +457,84 @@ RELOGIN_JS = """
 """
 
 
+def issuer_csp():
+    """The exact `content-security-policy` the issuer sends with its login
+    page. Read at run time, never hardcoded: the point of the check below is
+    to notice if this policy ever loosens."""
+    try:
+        with urllib.request.urlopen(f"{BASE}/v1/oidc/login/", timeout=15) as r:
+            return r.headers.get("content-security-policy")
+    except Exception as e:
+        return f"<unavailable: {e}>"
+
+
+class _Quiet(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+
+def start_csp_probe(csp):
+    """Two origins on loopback, so the browser can enforce the policy for real.
+
+    Why this is needed at all: everything else in this drill runs through CDP
+    `Runtime.evaluate`, which is NOT subject to CSP - so it can prove the
+    pages' own subresources and WebAssembly load under the policy, but never
+    that the policy BLOCKS anything. That has to be a real navigation.
+
+    Why the off-origin host is a second loopback PORT rather than a public
+    name: a request to a name that does not resolve fails for DNS reasons and
+    proves nothing. A second port is a genuinely different origin, is
+    genuinely reachable, and records whether it was hit - so "zero requests
+    arrived" is unambiguous evidence that CSP stopped the request before the
+    network, not that the network failed.
+
+    What this does NOT claim: the page is served by this drill, not by the
+    issuer. It carries the issuer's exact policy string, so what is verified
+    is that THAT POLICY blocks an inline script and an off-origin subresource
+    when Chrome enforces it. That the issuer actually sends the header on its
+    own HTML is asserted separately, by `security_headers_tests.rs`.
+    """
+    hits = []
+
+    class Off(_Quiet):
+        def do_GET(self):
+            hits.append(self.path)
+            body = b"window.__offOriginRan = true;"
+            self.send_response(200)
+            self.send_header("content-type", "application/javascript")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    off = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Off)
+    off_port = off.server_address[1]
+    threading.Thread(target=off.serve_forever, daemon=True).start()
+
+    html = (
+        "<!doctype html><html><head><meta charset=utf-8><title>CSP probe</title>"
+        "</head><body><p>probe</p>"
+        "<script>window.__inlineRan = true;</script>"
+        f'<script src="http://127.0.0.1:{off_port}/x.js"></script>'
+        f'<img src="http://127.0.0.1:{off_port}/p.png" alt="">'
+        "</body></html>"
+    ).encode()
+
+    class Page(_Quiet):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("content-type", "text/html; charset=utf-8")
+            if csp:
+                self.send_header("content-security-policy", csp)
+            self.send_header("content-length", str(len(html)))
+            self.end_headers()
+            self.wfile.write(html)
+
+    page = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page)
+    threading.Thread(target=page.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{page.server_address[1]}/probe.html"
+    return url, hits, (page, off)
+
+
 async def main():
     if not CHROME:
         print(json.dumps({"error": "no Chrome binary found"}))
@@ -657,6 +737,37 @@ async def main():
                             "Boolean(document.getElementById('credential') && "
                             "document.getElementById('seed'))"),
                         **b.take()})
+
+            # The one check the rest of this drill cannot make: does the
+            # policy BLOCK anything, as a browser enforces it? Everything
+            # above runs through Runtime.evaluate, which CSP does not apply
+            # to. A real navigation to a page carrying the issuer's own
+            # policy header does apply.
+            csp = issuer_csp()
+            probe_url, off_hits, servers = start_csp_probe(csp)
+            try:
+                await send("Page.navigate", {"url": probe_url})
+                await asyncio.sleep(2.5)
+                inline_ran = await page_eval("Boolean(window.__inlineRan)")
+                off_ran = await page_eval("Boolean(window.__offOriginRan)")
+                sig = b.take()
+                out.append({
+                    "step": "csp-enforced",
+                    "policy": csp,
+                    "inline_script_ran": inline_ran,
+                    "off_origin_script_ran": off_ran,
+                    "off_origin_requests_received": len(off_hits),
+                    "blocked_as_expected": (
+                        inline_ran is False
+                        and off_ran is False
+                        and len(off_hits) == 0
+                        and len(sig.get("csp", [])) > 0
+                    ),
+                    **sig,
+                })
+            finally:
+                for srv in servers:
+                    srv.shutdown()
 
             out.append({"step": "restore", "not_covered":
                         "performed by scripts/revocation-restore-drill.sh, which owns the "

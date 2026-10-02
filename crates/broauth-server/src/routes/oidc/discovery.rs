@@ -71,6 +71,12 @@ pub async fn discovery(State(state): State<AppState>) -> Json<Value> {
     });
     // RFC 7009 §2 forbids publishing an HTTP revocation URI. Loopback HTTP
     // fixtures invoke the handler explicitly and do not claim TLS conformance.
+    //
+    // This is the endpoint a CLIENT uses to revoke a token it holds, and the
+    // only one that works for a token carrying an audience (RFC 8707
+    // `resource`): `POST /v1/token/revoke` answers 401 for such a token by
+    // design, because `AuthenticatedSession` refuses a session minted for
+    // someone else's API. See routes/session.rs and docs/OPERATIONS.md.
     if issuer.starts_with("https://") {
         metadata["revocation_endpoint"] = json!(format!("{issuer}/v1/oidc/revoke"));
         metadata["revocation_endpoint_auth_methods_supported"] =

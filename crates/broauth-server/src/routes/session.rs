@@ -17,6 +17,23 @@ use crate::state::AppState;
 /// session row *is* the credential a request authenticates with - so
 /// "revoke" here means "log out of this session," identified by the
 /// `AuthenticatedSession` extractor, not by a token value in the body.
+///
+/// **401 on an audience-bound access token is deliberate, and is not this
+/// endpoint being broken.** `AuthenticatedSession` refuses any session that
+/// carries an audience (`crates/broauth-server/src/dpop.rs`, the RFC 8707
+/// rule): a token minted for someone else's API must never act as a BroAuth
+/// session here. Measured, same build, two grants differing only in whether
+/// they asked for a `resource`:
+///
+/// * grant WITH `resource` (audience set)  -> `POST /v1/token/revoke` = 401
+/// * grant WITHOUT `resource` (audience null) -> `POST /v1/token/revoke` = 204
+///
+/// So a relying party CAN self-revoke, and the capability is not missing. A
+/// client holding an audience-bound token revokes it at the RFC 7009
+/// endpoint instead - `POST /v1/oidc/revoke`, advertised as
+/// `revocation_endpoint` in discovery - which revokes the whole grant.
+/// Whoever is holding a token during an incident needs to know which of the
+/// two to call, so both are documented in docs/OPERATIONS.md.
 pub async fn revoke_token(
     State(state): State<AppState>,
     session: AuthenticatedSession,

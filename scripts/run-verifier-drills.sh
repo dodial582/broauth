@@ -35,6 +35,7 @@ INTROSPECTION_SECRET="${BROAUTH_INTROSPECTION_SECRET:?set BROAUTH_INTROSPECTION_
 POOL="$WORK/pool.json"
 results=()
 pids=()
+rs_pids=()
 
 cleanup() {
     for p in "${pids[@]:-}"; do kill "$p" 2>/dev/null || true; done
@@ -60,6 +61,7 @@ start_rs() { # start_rs <port> <cached:yes|no> [extra env...]
             node "$EX/server.mjs" >"$WORK/rs-$port.log" 2>&1 &
     fi
     pids+=("$!")
+    rs_pids+=("$!")
     for _ in $(seq 1 50); do
         curl -sf -o /dev/null "http://localhost:$port/health" && return 0
         sleep 0.2
@@ -69,7 +71,26 @@ start_rs() { # start_rs <port> <cached:yes|no> [extra env...]
     return 1
 }
 
-stop_rs() { pkill -f "$EX/server.mjs" 2>/dev/null || true; sleep 1; }
+stop_rs() {
+    local p rp keep
+    for p in "${rs_pids[@]:-}"; do kill "$p" 2>/dev/null || true; done
+    for p in "${rs_pids[@]:-}"; do wait "$p" 2>/dev/null || true; done
+
+    local survivors=()
+    for p in "${pids[@]:-}"; do
+        keep=1
+        for rp in "${rs_pids[@]:-}"; do
+            if [ "$p" = "$rp" ]; then
+                keep=0
+                break
+            fi
+        done
+        [ "$keep" = 1 ] && survivors+=("$p")
+    done
+    pids=("${survivors[@]:-}")
+    rs_pids=()
+    sleep 1
+}
 
 # Drills 1, 2, 4 and 5 present tokens from BroAuth's native login (the session
 # pool), not from an OIDC flow. Those are first-party tokens: no resource was

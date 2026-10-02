@@ -13,6 +13,14 @@ set -uo pipefail
 BASE="$(cd "$(dirname "$0")/.." && pwd)/deploy/kubernetes/base"
 NETPOL=0; [ "${1:-}" = "--netpol" ] && NETPOL=1
 fail=0
+work="$(mktemp -d /tmp/broauth-k8s-validate.XXXXXXXX)"
+trap 'rm -rf -- "$work"' EXIT
+render_out="$work/render.yaml"
+render_err="$work/render.err"
+dryrun_out="$work/dryrun.out"
+dryrun_err="$work/dryrun.err"
+netpol_out="$work/netpol.out"
+netpol_err="$work/netpol.err"
 step() { printf '\n== %s\n' "$1"; }
 need() { command -v "$1" >/dev/null 2>&1 || { echo "MISSING: $1 - install it and re-run"; exit 2; }; }
 
@@ -37,20 +45,20 @@ echo "cluster: $(kubectl config current-context 2>/dev/null) / $(kubectl version
 
 # 1. Render (kustomize) - proves the base assembles.
 step "kustomize render"
-if kubectl kustomize "$BASE" >/tmp/broauth-render.yaml 2>/tmp/broauth-render.err; then
-  echo "OK: rendered $(grep -c '^kind:' /tmp/broauth-render.yaml) objects -> /tmp/broauth-render.yaml"
+if kubectl kustomize "$BASE" >"$render_out" 2>"$render_err"; then
+  echo "OK: rendered $(grep -c '^kind:' "$render_out" || true) objects -> $render_out"
 else
-  echo "FAIL: kustomize render"; sed 's/^/  /' /tmp/broauth-render.err; fail=1
+  echo "FAIL: kustomize render"; sed 's/^/  /' "$render_err"; fail=1
 fi
 
 # 2. Server-side dry-run - the API server validates schema, PSA, admission.
 #    Secrets are NOT applied by the base, so unresolved secretKeyRefs are
 #    expected to surface only at runtime, not here.
 step "server-side dry-run (schema + admission, no changes made)"
-if kubectl apply -k "$BASE" --dry-run=server >/tmp/broauth-dryrun.out 2>/tmp/broauth-dryrun.err; then
-  echo "OK: server accepted every object"; sed 's/^/  /' /tmp/broauth-dryrun.out | tail -20
+if kubectl apply -k "$BASE" --dry-run=server >"$dryrun_out" 2>"$dryrun_err"; then
+  echo "OK: server accepted every object"; sed 's/^/  /' "$dryrun_out" | tail -20
 else
-  echo "FINDINGS from server-side dry-run:"; sed 's/^/  /' /tmp/broauth-dryrun.err; fail=1
+  echo "FINDINGS from server-side dry-run:"; sed 's/^/  /' "$dryrun_err"; fail=1
 fi
 
 # 3. Pod Security: confirm the namespace enforces 'restricted' and nothing warns.
@@ -66,14 +74,22 @@ if [ "$NETPOL" = 1 ]; then
   echo "  This requires the base already applied for real (signers running)."
   probe='broauth-netpol-probe'
   # A pod OUTSIDE the coordinator/dkg selectors must NOT reach a signer:9100.
-  kubectl -n broauth run "$probe" --image=busybox:1.37 --restart=Never --rm -i --quiet \
+  if ! kubectl -n broauth run "$probe" --image=busybox:1.37 --restart=Never --rm -i --quiet \
     --labels='app.kubernetes.io/component=intruder' \
     --command -- sh -c 'nc -w 3 -z signer1.broauth.svc.cluster.local 9100; echo "rc=$?"' \
-    2>/dev/null | tee /tmp/broauth-netpol.out
-  if grep -q 'rc=0' /tmp/broauth-netpol.out; then
+    >"$netpol_out" 2>"$netpol_err"; then
+    echo "  FAIL: NetworkPolicy probe command failed - cannot claim isolation."
+    sed 's/^/    /' "$netpol_err"
+    fail=1
+  elif grep -q 'rc=0' "$netpol_out"; then
     echo "  FAIL: a non-coordinator pod REACHED signer1:9100 - NetworkPolicy NOT enforced (check your CNI)"; fail=1
-  else
+  elif grep -q 'rc=' "$netpol_out"; then
+    cat "$netpol_out"
     echo "  OK: signer1:9100 refused from a non-coordinator pod (isolation enforced)"
+  else
+    echo "  FAIL: probe output missing reachability result - cannot claim isolation."
+    sed 's/^/    /' "$netpol_out"
+    fail=1
   fi
 else
   step "NetworkPolicy live probe"

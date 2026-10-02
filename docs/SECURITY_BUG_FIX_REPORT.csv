@@ -1,0 +1,4 @@
+bug_id,severity,category,status,file,root_cause,fix,verification
+BUG-001,High,Security validation integrity,fixed,scripts/k8s-validate.sh,NetworkPolicy probe command exit status was not enforced,"Fail closed on kubectl probe failure and require rc marker","scripts/test-k8s-validate-guard.sh netpol-failure case"
+BUG-002,Medium,Local filesystem safety,fixed,scripts/k8s-validate.sh,Hardcoded predictable /tmp output files,"Use mktemp working directory and per-run output files","scripts/test-k8s-validate-guard.sh unique temp path assertion"
+BUG-003,Medium,Availability/process safety,fixed,scripts/run-verifier-drills.sh,Global pkill -f matching,"Track RS PIDs and kill only tracked child processes","Updated stop_rs PID-tracked logic"

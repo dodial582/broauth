@@ -1,0 +1,53 @@
+date_utc: "2026-10-02"
+repository: "dodial582/broauth"
+branch: "copilot/audit-broauth-repo"
+scope: "Repository-wide audit with verifiable in-scope fixes"
+assumptions:
+  - "No production secrets/services were used"
+  - "Validation focused on deterministic script-level checks in sandbox"
+ci_failure_evidence:
+  workflow_run_id: 37062300733
+  job: "cargo-deny (licenses, advisories, bans, sources)"
+  summary: "Historical run failed due advisories in lockfile state at that time"
+findings:
+  - bug_id: "BUG-001"
+    severity: "High"
+    category: "Security validation integrity"
+    status: "fixed"
+    files: ["scripts/k8s-validate.sh"]
+    root_cause: "NetworkPolicy probe command exit status was not enforced"
+    fix: "Fail closed when kubectl probe command fails; require explicit rc marker"
+    verification:
+      - "scripts/test-k8s-validate-guard.sh netpol-failure case"
+  - bug_id: "BUG-002"
+    severity: "Medium"
+    category: "Local filesystem safety"
+    status: "fixed"
+    files: ["scripts/k8s-validate.sh"]
+    root_cause: "Hardcoded predictable /tmp output files"
+    fix: "Use per-run mktemp directory with cleanup trap"
+    verification:
+      - "scripts/test-k8s-validate-guard.sh unique-temp-path assertion"
+  - bug_id: "BUG-003"
+    severity: "Medium"
+    category: "Availability/process safety"
+    status: "fixed"
+    files: ["scripts/run-verifier-drills.sh"]
+    root_cause: "Global pkill -f matching"
+    fix: "Track resource-server PIDs and terminate only tracked processes"
+    verification:
+      - "static inspection of updated PID-tracked stop path"
+tests:
+  - command: "bash -n scripts/k8s-validate.sh scripts/run-verifier-drills.sh scripts/test-k8s-validate-guard.sh"
+    result: "pass"
+  - command: "./scripts/test-k8s-validate-guard.sh"
+    result: "pass"
+  - command: "./scripts/check-k8s-manifests.sh"
+    result: "pass"
+deferred: []
+residual_risks:
+  - "Live cluster/CNI-specific behavior still requires operator-run netpol drills"
+  - "Dependency advisories require ongoing Cargo.lock maintenance"
+next_steps:
+  - "Optionally run scripts/test-k8s-validate-guard.sh in CI"
+  - "Keep cargo-deny advisory gate monitored"

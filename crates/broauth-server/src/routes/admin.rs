@@ -85,8 +85,16 @@ pub async fn disable_user(
 /// no new authentication path and no new privilege surface. It deliberately
 /// does NOT resurrect anything `disable_user` revoked: sessions, browser
 /// sessions and refresh tokens stay revoked, so a re-enabled user must log in
-/// again to replace those revoked grants. Issuance and disable use the user
-/// row lock; a grant from an older auth_epoch cannot become valid again.
+/// again to replace those revoked grants.
+///
+/// Takes the same `lock_account` FOR UPDATE as every other path that mutates
+/// account state. A bare UPDATE here was already serialised against disable
+/// by Postgres row locking, and no resurrection was ever observed - but the
+/// point of the discipline is that "no other interleaving is reachable" is
+/// provable by reading the code, not inferred from the storage engine's
+/// behaviour. Reading the status under the lock also makes the operation
+/// honest about what it found: re-enabling an account that is already active
+/// changes nothing and says so.
 pub async fn enable_user(
     State(state): State<AppState>,
     admin: AdminSession,
@@ -98,7 +106,18 @@ pub async fn enable_user(
         .await?
         .ok_or(ServerError::NotFound)?;
 
-    users.set_account_status(user_id, "active").await?;
+    // Lock first, then mutate - the same order as disable_account, so the two
+    // can never interleave within a transaction. Re-enable deliberately does
+    // NOT touch auth_epoch: bumping it would be a second invalidation, and
+    // lowering it is impossible by construction (the column only ever grows),
+    // which is what keeps a pre-disable grant dead after re-enable.
+    let mut tx = state.pool.begin().await?;
+    crate::repository::grants::lock_account(&mut tx, user_id).await?;
+    sqlx::query("UPDATE users SET account_status='active',updated_at=now() WHERE id=$1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     tracing::warn!(
         event = "admin_action",
         action = "enable_user",

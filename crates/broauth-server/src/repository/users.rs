@@ -78,6 +78,14 @@ impl<'a> UserRepository<'a> {
         Ok(())
     }
 
+    /// Sets `account_status` with NO user lock held.
+    ///
+    /// Test fixtures only. Every production path that changes account state
+    /// takes `grants::lock_account` FOR UPDATE first and mutates inside that
+    /// transaction (`routes/session.rs::disable_account`,
+    /// `routes/admin.rs::enable_user`), so that the ordering against
+    /// concurrent issuance is provable from the code rather than inferred
+    /// from row-locking behaviour. Do not call this from a route.
     pub async fn set_account_status(&self, id: Uuid, status: &str) -> Result<(), sqlx::Error> {
         sqlx::query!(
             r#"UPDATE users SET account_status = $2, updated_at = now() WHERE id = $1"#,

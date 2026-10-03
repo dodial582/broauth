@@ -7,10 +7,7 @@ use uuid::Uuid;
 
 use crate::dpop::AuthenticatedSession;
 use crate::error::ServerError;
-use crate::repository::{
-    BrowserSessionRepository, RefreshTokenRepository, RevocationEventRepository, SessionRepository,
-    UserRepository,
-};
+use crate::repository::UserRepository;
 use crate::state::AppState;
 
 /// Revokes the *current* session - the one the presented DPoP proof is
@@ -20,6 +17,23 @@ use crate::state::AppState;
 /// session row *is* the credential a request authenticates with - so
 /// "revoke" here means "log out of this session," identified by the
 /// `AuthenticatedSession` extractor, not by a token value in the body.
+///
+/// **401 on an audience-bound access token is deliberate, and is not this
+/// endpoint being broken.** `AuthenticatedSession` refuses any session that
+/// carries an audience (`crates/broauth-server/src/dpop.rs`, the RFC 8707
+/// rule): a token minted for someone else's API must never act as a BroAuth
+/// session here. Measured, same build, two grants differing only in whether
+/// they asked for a `resource`:
+///
+/// * grant WITH `resource` (audience set)  -> `POST /v1/token/revoke` = 401
+/// * grant WITHOUT `resource` (audience null) -> `POST /v1/token/revoke` = 204
+///
+/// So a relying party CAN self-revoke, and the capability is not missing. A
+/// client holding an audience-bound token revokes it at the RFC 7009
+/// endpoint instead - `POST /v1/oidc/revoke`, advertised as
+/// `revocation_endpoint` in discovery - which revokes the whole grant.
+/// Whoever is holding a token during an incident needs to know which of the
+/// two to call, so both are documented in docs/OPERATIONS.md.
 pub async fn revoke_token(
     State(state): State<AppState>,
     session: AuthenticatedSession,
@@ -29,21 +43,25 @@ pub async fn revoke_token(
         .authorize(&session, "/v1/token/revoke", "POST")
         .await?;
 
-    let sessions = SessionRepository::new(&state.pool);
-    sessions.revoke(session.session_id).await?;
-    tracing::info!(
-        event = "session_revoked",
-        user_id = %session.user_id,
-        "session revoked by its owner"
-    );
-
-    RevocationEventRepository::new(&state.pool)
-        .record(
-            "logout",
-            session.user_id,
-            &json!({ "session_id": session.session_id }),
-        )
-        .await?;
+    let mut tx = state.pool.begin().await?;
+    sqlx::query!(
+        r#"UPDATE sessions SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL"#,
+        session.session_id,
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query!(
+        r#"INSERT INTO revocation_events (event_type, subject_id, set_payload)
+               VALUES ($1, $2, $3) RETURNING sequence_number"#,
+        "logout",
+        session.user_id,
+        json!({ "session_id": session.session_id }),
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    tracing::info!(event = "session_revoked", user_id = %session.user_id,
+        "session revoked by its owner");
 
     Ok(StatusCode::NO_CONTENT)
 }
@@ -92,33 +110,73 @@ pub async fn delete_me(
 ) -> Result<StatusCode, ServerError> {
     state.policy.authorize(&session, "/v1/me", "DELETE").await?;
 
-    let users = UserRepository::new(&state.pool);
-    users
-        .set_account_status(session.user_id, "disabled")
-        .await?;
-
-    let sessions = SessionRepository::new(&state.pool);
-    sessions.revoke_all_for_user(session.user_id).await?;
-    tracing::warn!(
-        event = "account_disabled",
-        user_id = %session.user_id,
-        actor = "self",
-        "account disabled and all sessions revoked"
-    );
-    BrowserSessionRepository::new(&state.pool)
-        .revoke_all_for_user(session.user_id)
-        .await?;
-    RefreshTokenRepository::new(&state.pool)
-        .revoke_all_for_user(session.user_id)
-        .await?;
-
-    RevocationEventRepository::new(&state.pool)
-        .record(
-            "account_disabled",
-            session.user_id,
-            &json!({ "reason": "user_requested_deletion" }),
-        )
-        .await?;
+    disable_account(&state, session.user_id, "user_requested_deletion", None).await?;
+    tracing::warn!(event = "account_disabled", user_id = %session.user_id, actor = "self",
+        "account disabled and all sessions revoked");
 
     Ok(StatusCode::ACCEPTED)
+}
+
+/// The account state, all its runtime grants, and the consumer invalidation
+/// become visible together. An event or audit failure rolls back the disable.
+pub(super) async fn disable_account(
+    state: &AppState,
+    user_id: Uuid,
+    reason: &str,
+    actor_id: Option<Uuid>,
+) -> Result<(), ServerError> {
+    let mut tx = state.pool.begin().await?;
+    crate::repository::grants::lock_account(&mut tx, user_id).await?;
+    sqlx::query("UPDATE users SET account_status='disabled',updated_at=now() WHERE id=$1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    crate::repository::grants::invalidate(
+        &mut tx,
+        user_id,
+        "account_disabled",
+        json!({"reason":reason,"revoked_by":actor_id}),
+    )
+    .await?;
+    if let Some(actor_id) = actor_id {
+        sqlx::query!(
+            r#"INSERT INTO audit_log (event_type, subject_id, actor_id, details)
+               VALUES ($1, $2, $3, $4) RETURNING id"#,
+            "admin_disabled_account",
+            Some(user_id),
+            Some(actor_id),
+            json!({}),
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Explicit user-wide logout, distinct from revoking one first-party session.
+pub async fn logout_all(
+    State(state): State<AppState>,
+    session: AuthenticatedSession,
+) -> Result<StatusCode, ServerError> {
+    state
+        .policy
+        .authorize(&session, "/v1/logout-all", "POST")
+        .await?;
+    let mut tx = state.pool.begin().await?;
+    crate::repository::grants::lock_account(&mut tx, session.user_id).await?;
+    let active:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=$1 AND s.revoked_at IS NULL AND s.expires_at>now() AND s.auth_epoch=u.auth_epoch AND u.account_status='active')")
+        .bind(session.session_id).fetch_one(&mut *tx).await?;
+    if !active {
+        return Err(ServerError::DpopInvalid);
+    }
+    crate::repository::grants::invalidate(
+        &mut tx,
+        session.user_id,
+        "logout",
+        json!({"reason":"logout_all"}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }

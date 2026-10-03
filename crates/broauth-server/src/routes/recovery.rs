@@ -194,6 +194,10 @@ pub async fn redeem(
     // returned. Any failure below now leaves the database exactly as it
     // was, the secret included, so a failed attempt is harmlessly retryable.
     let mut tx = state.pool.begin().await?;
+    let (epoch, status) = crate::repository::grants::lock_account(&mut tx, user.id).await?;
+    if status != "active" || epoch != user.auth_epoch {
+        return Err(ServerError::RecoveryInvalid);
+    }
 
     // Single-use, and atomic with the writes it authorizes. The secret was
     // verified above against a row read without a lock, so two concurrent
@@ -246,24 +250,6 @@ pub async fn redeem(
     .execute(&mut *tx)
     .await?;
 
-    sqlx::query!(
-        r#"UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL"#,
-        user.id,
-    )
-    .execute(&mut *tx)
-    .await?;
-
-    // Item 7 (refresh tokens): same reasoning as the `sessions` revoke
-    // above - recovery means whatever issued this account's live refresh
-    // token (almost certainly the same lost/compromised device) should no
-    // longer be able to keep silently minting fresh access tokens with it.
-    sqlx::query!(
-        r#"UPDATE refresh_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL"#,
-        user.id,
-    )
-    .execute(&mut *tx)
-    .await?;
-
     // Release blocker B3, real confirmed gap found and fixed while writing
     // this codebase's failure-injection tests (docs/DESIGN_DELTA.md):
     // recovery is specifically the "I lost my device" path, and the TOTP
@@ -281,15 +267,17 @@ pub async fn redeem(
         .execute(&mut *tx)
         .await?;
 
-    sqlx::query!(
-        r#"INSERT INTO revocation_events (event_type, subject_id, set_payload)
-           VALUES ($1, $2, $3)"#,
-        "account_recovered",
+    crate::repository::grants::invalidate(
+        &mut tx,
         user.id,
-        serde_json::json!({ "device_key_id": device_key_id }),
+        "account_recovered",
+        serde_json::json!({"device_key_id":device_key_id}),
     )
-    .execute(&mut *tx)
     .await?;
+    sqlx::query("UPDATE users SET failed_login_attempts=0,locked_until=NULL WHERE id=$1")
+        .bind(user.id)
+        .execute(&mut *tx)
+        .await?;
 
     tx.commit().await?;
 

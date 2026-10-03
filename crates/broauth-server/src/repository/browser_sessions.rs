@@ -2,7 +2,9 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+#[derive(sqlx::FromRow)]
 pub struct BrowserSessionRow {
+    pub auth_epoch: i64,
     pub user_id: Uuid,
 }
 
@@ -21,7 +23,7 @@ impl<'a> BrowserSessionRepository<'a> {
         expires_at: DateTime<Utc>,
     ) -> Result<Uuid, sqlx::Error> {
         let row = sqlx::query!(
-            r#"INSERT INTO browser_sessions (user_id, expires_at) VALUES ($1, $2) RETURNING id"#,
+            r#"INSERT INTO browser_sessions (user_id, expires_at,auth_epoch) SELECT $1,$2,auth_epoch FROM users WHERE id=$1 RETURNING id"#,
             user_id,
             expires_at,
         )
@@ -34,11 +36,7 @@ impl<'a> BrowserSessionRepository<'a> {
     /// unexpired-only contract `SessionRepository::find_active_by_id`
     /// already follows for the DPoP-bound session table.
     pub async fn find_active(&self, id: Uuid) -> Result<Option<BrowserSessionRow>, sqlx::Error> {
-        sqlx::query_as!(
-            BrowserSessionRow,
-            r#"SELECT user_id FROM browser_sessions WHERE id = $1 AND expires_at > now()"#,
-            id,
-        )
+        sqlx::query_as::<_, BrowserSessionRow>("SELECT b.user_id,b.auth_epoch FROM browser_sessions b JOIN users u ON u.id=b.user_id WHERE b.id=$1 AND b.expires_at>now() AND u.account_status='active' AND b.auth_epoch=u.auth_epoch AND (u.locked_until IS NULL OR u.locked_until<=now())").bind(id)
         .fetch_optional(self.pool)
         .await
     }

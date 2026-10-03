@@ -142,3 +142,143 @@ Three things must be configured together, or the deployment is either broken or 
 **Real, live-discovered defect, not caused by this proxy work but only found because of it**: driving the actual login page (`crates/broauth-web/static/index.html`) through a real browser — not this project's own `reqwest`-based test files, which had already been individually patched — found that `/v1/oidc/authorize/complete`'s `fetch()` call had never been updated for the `Authorization`/`ath` requirement release blocker 1/item 114 added to `AuthenticatedSession`, and never checked the response status before navigating onward. Every real login attempt was silently bounced back to the login page with no visible error. Fixed: `DpopKey::create_proof_with_ath` (new WASM export, `crates/broauth-web/src/lib.rs`) and the page's own fetch call updated to send `Authorization: DPoP <session_id>` and check for a real redirect before proceeding. Regression-tested in real headless-browser `wasm-pack test` coverage (`crates/broauth-web/tests/web.rs`), and re-verified with an actual browser completing the full flow after the fix.
 
 **Not tested, out of scope for this reference config**: path-prefix deployment (serving BroAuth under e.g. `/broauth/` behind a shared proxy) — no documented requirement for it exists anywhere in this project, and `docker/nginx/nginx.conf` proxies at the root. A real CA-issued certificate is assumed for production use; `docker/nginx/certs/` here is a genuine self-signed cert generated for local testing only.
+
+## 4. Revoking a token during an incident: which endpoint
+
+Two endpoints revoke, and they are not interchangeable. Calling the wrong one
+returns **401**, which during an incident looks exactly like an outage. It is
+not one.
+
+| You hold | Call | Result |
+|---|---|---|
+| The interactive login session (no audience) | `POST /v1/token/revoke`, DPoP-bound to that session | 204, that session only |
+| An OAuth access or refresh token **with** an audience (the client asked for an RFC 8707 `resource`) | `POST /v1/oidc/revoke` (RFC 7009), advertised as `revocation_endpoint` | 200, the whole grant: access token **and** refresh token |
+| An OAuth access token **without** an audience | either works | 204 / 200 |
+| Everything for one user, now | `POST /v1/logout-all` | 204, every access token, refresh token and browser session, one feed event |
+
+**Why the 401 is deliberate.** `AuthenticatedSession` refuses any session
+carrying an audience: a token minted for someone else's API must not act as a
+BroAuth session on a first-party endpoint. Measured on one build, two grants
+differing only in whether they requested a `resource`:
+
+* with `resource` → `POST /v1/token/revoke` = **401**
+* without `resource` → `POST /v1/token/revoke` = **204**
+
+So the capability is not missing. If `POST /v1/token/revoke` answers 401 while
+you are holding a token for a resource server, that is the expected answer -
+use the RFC 7009 endpoint, which revokes the entire grant.
+
+**RFC 7009 responses you should expect, and not escalate on:** an unknown
+token is **200** and an already-revoked token is **200** (RFC 7009 §2.2 - the
+server must not confirm whether a token existed). A token belonging to a
+*different* client is **400 `invalid_grant`** (§2.1 ownership check). Only a
+5xx means the revocation did not happen.
+
+## 5. Upgrading past migration 0029: a forced global logout
+
+**Migration `0029_revocation_closure.sql` signs every user out when it runs.**
+This is intended, and it is a breaking operational change, so plan it like one.
+
+What happens the moment it runs:
+
+* every live session is revoked — every signed-in user is signed out;
+* every refresh token is revoked — every mobile and API client must
+  re-authenticate, including ones that would not otherwise have prompted;
+* every browser session, authorization code and in-flight login row is
+  deleted — anyone mid-login or mid-consent gets an error and must start over;
+* one `logout` event per affected user is written to the revocation feed, so
+  cache-holding resource servers converge on their own.
+
+**Why it cannot be avoided.** Before 0029 an access token had no recorded
+owner: `sessions` had no `refresh_token_id`, so nothing can say which OAuth
+grant a pre-existing token belongs to. Revocation that cannot name the grant
+it revokes is not revocation. The upgrade forces reauthentication once instead
+of guessing ownership.
+
+**It cannot be rolled back by re-running anything.** The `revoked_at` stamps
+and deleted rows are gone. Re-running the migration, or deploying the previous
+application version, restores nothing. The only way back is a database restore
+from a backup taken *before* the migration — which discards every revocation
+recorded since, and which itself requires the generation rotation in §6.
+
+**Tell users, before you run it:** *"You will be signed out and need to sign
+in again. If you are in the middle of signing in or approving an app, start
+that over."*
+
+**Checklist**
+
+1. Announce the window; this is a visible event, not a silent one.
+2. Take a backup, and note that rolling back to it loses later revocations.
+3. Run the migration (the coordinator runs it on boot).
+4. Confirm the feed shows one `logout` per previously-active user.
+5. Expect a login spike immediately afterwards; the login rate limiter is
+   5/minute per client IP, which matters for NAT'd corporate egress.
+
+**Never edit an applied migration, including its comments.** sqlx checksums
+the whole file. Editing `0029_revocation_closure.sql` after a deployment has
+applied it makes that deployment refuse to start with `migration 29 was
+previously applied but has been modified` — observed, not theorised: adding
+the warning header to that file is what broke a stack here which had applied
+the previous version. If you hit this, either recreate the database or
+reconcile the stored checksum in `_sqlx_migrations` by hand after confirming
+the SQL statements themselves are unchanged. Document clarifications in this
+file instead.
+
+## 6. Restoring the database: what is caught, and what you must do
+
+A restore rolls the revocation feed BACKWARDS: revocations recorded after the
+backup are gone, and tokens revoked then are live again in the restored rows.
+Three mechanisms catch that; exactly one of them depends on you remembering.
+
+| Situation | Caught by | Consumer sees |
+|---|---|---|
+| You rotate the generation file and restart | `ensure_feed_generation` revokes every grant and sets the new generation | `409 feed_generation_mismatch` |
+| You do NOT rotate, and a consumer's cursor is **above** the restored maximum | the cursor check | `409 cursor_ahead_of_feed` |
+| You do NOT rotate, and a consumer's cursor is **at or below** the restored maximum | the feed's high-water mark | `409 feed_moved_backwards` |
+| You do NOT rotate, and the coordinator restarts after the restore | the startup guard against `SECRETS_DIR/revocation-feed-watermark` | the coordinator **refuses to start** |
+
+**Detection is not repair, and this is the part to be clear-eyed about.** A
+restore rolls back `revoked_at` too, so a token revoked after the backup is
+genuinely live again *in the restored data*. A consumer that receives any of
+these 409s does the right thing - the bundled verifier drops its entire cache
+and rebuilds from `since=0` - but re-introspecting a resurrected token gets
+`active: true`, because the issuer now believes it. The 409 stops a consumer
+trusting a stale cache; it cannot un-restore the database. The startup refusal
+is the stronger protection precisely because it takes the deployment DOWN
+rather than letting it serve resurrected grants. Only rotating the generation
+actually revokes them.
+
+**What you must do after any restore:** put a fresh UUID in the generation
+file (`.secrets/revocation/generation` in Compose, the `generation` key of the
+`broauth-revocation` Secret in Kubernetes) and restart the coordinator. That
+revokes every grant and forces every consumer to rebuild — the only outcome
+that is correct no matter how far back the backup reaches.
+
+**If the coordinator refuses to start** with "the revocation feed has moved
+BACKWARDS", that is this guard working. Rotate the generation and restart:
+rotating resets the mark on the way through, because a rotation has just
+revoked every grant and is the sanctioned way to say "the feed starts again
+here". You do **not** need to touch the watermark file to recover from a
+restore.
+
+Delete `SECRETS_DIR/revocation-feed-watermark` only for a deliberate rebuild
+that you do **not** want to accompany with a rotation — deliberately, and
+knowing it discards the only record that the feed rewound.
+
+**Limits, stated plainly.** The high-water mark is per coordinator replica and
+per volume: a replica starting on a fresh volume has nothing to compare
+against. The in-memory half only sees a restore that happens while that
+process is running. The durable half is written — and `fsync`ed — *before*
+each feed response that advances it, so there is no window in which a
+consumer has acted on a sequence number this deployment cannot prove it
+served; an earlier design flushed every 5 seconds and did have one. The cost
+is one small synchronous write per advance. Measured two ways on the
+coordinator's own secrets volume: the write itself is ~300 µs with `fsync`
+and ~2 µs without (2000 8-byte writes via `dd`), and end to end it adds
+**+0.5 ms** to a feed response that advances the mark (200 samples per
+population, fixed page size: p50 2.1 → 2.6 ms, p95 2.9 → 3.3 ms;
+`scripts/revocation-writethrough-cost.sh`). The `fsync` is paid because
+without it the mark survives `kill -9` but not a host power loss — and a host
+power loss is a common reason to be restoring in the first place. A poll that
+advances nothing writes nothing, so idle feeds, and many consumers polling the
+same maximum, cost nothing. Neither half replaces rotating the generation.

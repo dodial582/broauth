@@ -248,3 +248,49 @@ before a release, not as part of normal CI.
 real TCP ports (signer HTTP servers); running them concurrently in the
 same invocation risks port collisions that have nothing to do with the
 property under test.
+
+## You restored the database from a backup
+
+**First, the thing people get wrong:** a restore does not only lose data, it
+*un-revokes*. Every token revoked after the backup is live again in the
+restored rows, and every resource server holding a cached "active" decision
+will keep honouring it. Treat a restore as a security event, not just a
+data-loss event.
+
+**Do this, in order:**
+
+1. Put a **fresh UUID** in the generation file — `.secrets/revocation/generation`
+   (Compose) or the `generation` key of the `broauth-revocation` Secret
+   (Kubernetes). `uuidgen` is fine.
+2. Restart the coordinator.
+3. Confirm: `GET /v1/oidc/revocations?since=0` returns the **new** generation,
+   and one `logout` event per user that had anything live.
+4. Expect every user to be signed out and every consumer to rebuild. That is
+   the correct outcome: it is the only one that is right regardless of how far
+   back the backup reaches.
+
+**If the coordinator refuses to start** with *"the revocation feed has moved
+BACKWARDS: this deployment has served sequence N, the database now holds only
+M"* — that is the startup guard, and it is correct. Do step 1 and restart;
+rotating the generation resets the mark on the way through, so you do not
+need to touch the watermark file. Do **not** delete it to make the message go
+away: that discards the only record that the feed rewound, and skips the
+rotation that actually revokes the resurrected grants.
+
+**If a consumer reports `409 feed_moved_backwards`** — same cause, same fix.
+The consumer is already doing the right thing by refusing to trust its cache.
+
+**What is NOT automatic:** nothing detects a restore by itself if you restore,
+do not rotate the generation, and never restart the coordinator while every
+consumer's cursor happens to sit at or below the restored maximum *and* the
+process that served the higher sequence numbers is gone. Rotate the
+generation. It is one command and it is always correct.
+
+## You are about to run migration 0029 (revocation closure)
+
+It **signs every user out**: all sessions and refresh tokens revoked, all
+browser sessions, authorization codes and in-flight logins deleted. It cannot
+be undone by re-running anything, and reverting the application does not bring
+sessions back. Announce a window, tell users they will need to sign in again,
+and expect a login spike against a 5/minute-per-IP login limiter. Full detail:
+`docs/OPERATIONS.md` §5.

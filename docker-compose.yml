@@ -193,6 +193,18 @@ services:
       # `node scripts/add-resource-server.mjs <api>` writes an entry; with no
       # file every introspection call is refused (DESIGN_DELTA #175).
       BROAUTH_RESOURCE_SERVERS_FILE: /run/broauth/resource-servers/resource-servers.json
+      # Revocation feed (GET /v1/oidc/revocations). OFF unless an operator sets
+      # a token - the endpoint 404s without one, deliberately. When it IS set,
+      # the coordinator refuses to start unless the generation file below is
+      # readable and holds a UUID, so caching consumers can never be served by
+      # a database that was restored underneath them (DESIGN_DELTA #185 / the
+      # revocation closure work).
+      BROAUTH_REVOCATION_FEED_TOKEN: ${BROAUTH_REVOCATION_FEED_TOKEN:-}
+      # The generation marker MUST live outside the database, or a restore
+      # would roll it back along with the events it is supposed to flag.
+      # scripts/init-secrets.sh writes .secrets/revocation/generation; replace
+      # that file (a fresh UUID) on every restore from backup.
+      BROAUTH_REVOCATION_GENERATION_FILE: /run/broauth/revocation/generation
       RUST_LOG: info
     ports:
       - "8080:8080"
@@ -221,6 +233,12 @@ services:
     volumes:
       - coordinator-secrets:/secrets
       - ./dev-resource-servers:/run/broauth/resource-servers:ro
+      # A DIRECTORY, deliberately: bind-mounting the generation file itself
+      # makes Docker create a root-owned directory in its place whenever the
+      # file is absent, which is unrecoverable without root and hides the real
+      # error. Mounting the directory means a missing file stays a missing
+      # file, and the coordinator reports exactly that and refuses to start.
+      - ./.secrets/revocation:/run/broauth/revocation:ro
     depends_on:
       postgres:
         condition: service_healthy

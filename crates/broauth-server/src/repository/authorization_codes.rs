@@ -2,7 +2,9 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+#[derive(sqlx::FromRow)]
 pub struct AuthorizationCodeRow {
+    pub auth_epoch: i64,
     pub client_id: String,
     pub user_id: Uuid,
     pub redirect_uri: String,
@@ -40,8 +42,8 @@ impl<'a> AuthorizationCodeRepository<'a> {
     ) -> Result<(), sqlx::Error> {
         sqlx::query!(
             r#"INSERT INTO authorization_codes
-                 (code, client_id, user_id, redirect_uri, code_challenge, code_challenge_method, scope, nonce, resource, expires_at)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"#,
+                 (code, client_id, user_id, redirect_uri, code_challenge, code_challenge_method, scope, nonce, resource, expires_at,auth_epoch)
+               SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,auth_epoch FROM users WHERE id=$3"#,
             code,
             client_id,
             user_id,
@@ -66,14 +68,7 @@ impl<'a> AuthorizationCodeRepository<'a> {
     /// or has expired - the caller (routes::oidc::token) does not need to
     /// distinguish which, since all three mean "this code cannot be used."
     pub async fn consume(&self, code: &str) -> Result<Option<AuthorizationCodeRow>, sqlx::Error> {
-        sqlx::query_as!(
-            AuthorizationCodeRow,
-            r#"UPDATE authorization_codes
-               SET consumed_at = now()
-               WHERE code = $1 AND consumed_at IS NULL AND expires_at > now()
-               RETURNING client_id, user_id, redirect_uri, code_challenge, code_challenge_method, scope, nonce, resource, expires_at"#,
-            code,
-        )
+        sqlx::query_as::<_, AuthorizationCodeRow>("UPDATE authorization_codes SET consumed_at=now() WHERE code=$1 AND consumed_at IS NULL AND expires_at>now() RETURNING client_id,user_id,redirect_uri,code_challenge,code_challenge_method,scope,nonce,resource,expires_at,auth_epoch").bind(code)
         .fetch_optional(self.pool)
         .await
     }

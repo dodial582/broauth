@@ -168,6 +168,27 @@ write_env() {
     done
     mv "$ENV_FILE.tmp" "$ENV_FILE"
     chmod 600 "$ENV_FILE"
+    write_generation
+}
+
+# The revocation feed's generation marker. It MUST live outside the database:
+# its whole job is to be different after a restore from backup, and a marker
+# stored in the database would be restored along with the events it is meant
+# to invalidate. docker-compose.yml bind-mounts this file read-only at
+# /run/broauth/revocation/generation, and deploy/kubernetes keeps the same
+# value in a Secret. Replace it with a fresh UUID on every restore.
+write_generation() {
+    local dir="$ROOT/.secrets/revocation"
+    mkdir -p "$dir"
+    chmod 755 "$dir"
+    if [ -e "$dir/generation" ] && [ "${1:-}" != "force" ]; then
+        return 0
+    fi
+    python3 -c 'import uuid; print(uuid.uuid4())' >"$dir/generation"
+    # Readable by the container's non-root user (uid 10001); the value is a
+    # public feed identity, not a credential - it only has to be UNGUESSABLE
+    # enough that a consumer cannot forge "same generation" after a restore.
+    chmod 644 "$dir/generation"
 }
 
 # Pull one value out of a historical compose file, for a stack whose volumes are
@@ -207,8 +228,13 @@ case "${1:-}" in
     --force) write_env generate ;;
     "")
         if [ -e "$ENV_FILE" ]; then
+            # The generation marker is independent of .env: an installation
+            # that predates it still needs one, and writing it is safe because
+            # write_generation never overwrites an existing value.
+            write_generation
             echo ".env already exists - keeping it. Use --force to replace it, but note that a stack"
             echo "whose DKG has already run cannot decrypt its volumes with new identities."
+            echo "Revocation generation: $ROOT/.secrets/revocation/generation"
             exit 0
         fi
         write_env generate ;;
@@ -216,4 +242,5 @@ case "${1:-}" in
 esac
 
 echo "Wrote $ENV_FILE (mode 600, gitignored): ${#VARS[@]} values for this installation only."
+echo "Wrote $ROOT/.secrets/revocation/generation (gitignored): this deployment's revocation-feed generation."
 echo "docker compose reads it automatically. Nothing was printed here and nothing is committed."

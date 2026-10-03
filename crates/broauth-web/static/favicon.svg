@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="BroAuth">
+  <!--
+    Served so the browser does not fall back to GET /favicon.ico, which this
+    router has no route for: that 404 put a console error in every otherwise
+    clean browser pass, and a drill that always shows one error cannot tell an
+    operator that a NEW error means something. Inline SVG, no raster asset.
+  -->
+  <rect width="32" height="32" rx="7" fill="#1f2933"/>
+  <path d="M11 9h6a4 4 0 0 1 0 8h-6zm0 8h7a4 4 0 0 1 0 8h-7z" fill="none" stroke="#f5f7fa" stroke-width="2.5" stroke-linejoin="round"/>
+</svg>

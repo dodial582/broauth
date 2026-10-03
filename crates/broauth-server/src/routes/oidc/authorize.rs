@@ -10,9 +10,7 @@ use uuid::Uuid;
 
 use super::error::OidcError;
 use crate::dpop::AuthenticatedSession;
-use crate::repository::{
-    AuthorizationCodeRepository, BrowserSessionRepository, OAuthClientRepository, UserRepository,
-};
+use crate::repository::{BrowserSessionRepository, OAuthClientRepository, UserRepository};
 use crate::state::AppState;
 use crate::util::base64_encode;
 
@@ -120,7 +118,7 @@ pub async fn authorize(
         Some(session_id) => browser_sessions
             .find_active(session_id)
             .await?
-            .map(|row| row.user_id),
+            .map(|row| (row.user_id, row.auth_epoch)),
         None => None,
     };
     // Defense in depth alongside `BrowserSessionRepository::revoke_all_for_user`
@@ -134,10 +132,10 @@ pub async fn authorize(
     // disabled account. A disabled account's cookie is now treated
     // exactly like no cookie at all - same login-redirect path below.
     let session_user_id = match cookie_user_id {
-        Some(uid) => {
+        Some((uid, epoch)) => {
             let user = UserRepository::new(&app_state.pool).find_by_id(uid).await?;
             match user {
-                Some(u) if u.account_status != "disabled" => Some(uid),
+                Some(u) if u.account_status == "active" && u.auth_epoch == epoch => Some(uid),
                 _ => None,
             }
         }
@@ -174,21 +172,21 @@ pub async fn authorize(
     let code = base64_encode(&code_bytes);
     let expires_at = Utc::now() + chrono::Duration::seconds(AUTHORIZATION_CODE_LIFETIME_SECONDS);
 
-    let codes = AuthorizationCodeRepository::new(&app_state.pool);
-    codes
-        .create(
-            &code,
-            &params.client_id,
-            user_id,
-            &params.redirect_uri,
-            &params.code_challenge,
-            &params.code_challenge_method,
-            &params.scope,
-            params.nonce.as_deref(),
-            params.resource.as_deref(),
-            expires_at,
-        )
-        .await?;
+    let mut tx = app_state.pool.begin().await?;
+    let (epoch, status) = crate::repository::grants::lock_account(&mut tx, user_id).await?;
+    let browser_id = jar
+        .get(BROWSER_SESSION_COOKIE)
+        .and_then(|c| c.value().parse::<Uuid>().ok())
+        .ok_or(OidcError::InvalidGrant)?;
+    let active:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM browser_sessions WHERE id=$1 AND user_id=$2 AND auth_epoch=$3 AND expires_at>now())")
+        .bind(browser_id).bind(user_id).bind(epoch).fetch_one(&mut *tx).await?;
+    if status != "active" || !active || cookie_user_id.map(|(_, v)| v) != Some(epoch) {
+        return Err(OidcError::InvalidGrant);
+    }
+    sqlx::query("INSERT INTO authorization_codes(code,client_id,user_id,redirect_uri,code_challenge,code_challenge_method,scope,nonce,resource,expires_at,auth_epoch) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)")
+        .bind(&code).bind(&params.client_id).bind(user_id).bind(&params.redirect_uri).bind(&params.code_challenge).bind(&params.code_challenge_method).bind(&params.scope).bind(&params.nonce).bind(&params.resource).bind(expires_at).bind(epoch)
+        .execute(&mut *tx).await?;
+    tx.commit().await?;
 
     // `Url`'s own query-pair encoding, not hand-spliced string
     // concatenation - correctly handles a `redirect_uri` that already has a
@@ -221,8 +219,16 @@ pub async fn authorize_complete(
 ) -> Result<Response, OidcError> {
     let expires_at =
         Utc::now() + chrono::Duration::minutes(BROWSER_SESSION_COOKIE_LIFETIME_MINUTES);
-    let browser_sessions = BrowserSessionRepository::new(&app_state.pool);
-    let browser_session_id = browser_sessions.create(session.user_id, expires_at).await?;
+    let mut tx = app_state.pool.begin().await?;
+    let (epoch, status) = crate::repository::grants::lock_account(&mut tx, session.user_id).await?;
+    let active:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE id=$1 AND user_id=$2 AND auth_epoch=$3 AND revoked_at IS NULL AND expires_at>now())")
+        .bind(session.session_id).bind(session.user_id).bind(epoch).fetch_one(&mut *tx).await?;
+    if status != "active" || !active {
+        return Err(OidcError::InvalidGrant);
+    }
+    let browser_session_id:Uuid=sqlx::query_scalar("INSERT INTO browser_sessions(user_id,auth_epoch,expires_at) VALUES ($1,$2,$3) RETURNING id")
+        .bind(session.user_id).bind(epoch).bind(expires_at).fetch_one(&mut *tx).await?;
+    tx.commit().await?;
 
     let mut redirect_to =
         url::form_urlencoded::Serializer::new(String::from("/v1/oidc/authorize?"));

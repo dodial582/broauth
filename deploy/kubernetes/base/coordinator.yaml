@@ -80,6 +80,20 @@ spec:
             - { name: ISSUER_URL, valueFrom: { configMapKeyRef: { name: broauth-config, key: ISSUER_URL } } }
             - { name: TRUSTED_PROXY_IPS, valueFrom: { configMapKeyRef: { name: broauth-config, key: TRUSTED_PROXY_IPS } } }
             - { name: CORS_ALLOWED_ORIGINS, valueFrom: { configMapKeyRef: { name: broauth-config, key: CORS_ALLOWED_ORIGINS } } }
+            # Revocation feed. The token is OPTIONAL and empty by default, so
+            # GET /v1/oidc/revocations stays 404 until an operator puts a
+            # value in the broauth-revocation Secret. Once it is set, the
+            # coordinator refuses to start unless the generation file below
+            # holds a UUID.
+            - name: BROAUTH_REVOCATION_FEED_TOKEN
+              valueFrom:
+                secretKeyRef: { name: broauth-revocation, key: feed-token, optional: true }
+            # Mounted from the same Secret, NOT stored in the database: a
+            # marker inside the database would be restored along with the
+            # events it exists to invalidate. Give it a fresh UUID on every
+            # restore from backup and the feed answers 409 to every cursor
+            # issued before that restore.
+            - { name: BROAUTH_REVOCATION_GENERATION_FILE, value: /run/broauth/revocation/generation }
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -87,6 +101,7 @@ spec:
           volumeMounts:
             - { name: secrets, mountPath: /secrets }
             - { name: tmp, mountPath: /tmp }
+            - { name: revocation, mountPath: /run/broauth/revocation, readOnly: true }
           resources:
             # Requests: from a live kind measurement (docs/DESIGN_DELTA.md).
             # Under a single-source ~1200 rps flood the coordinator held
@@ -110,3 +125,12 @@ spec:
         - { name: secrets, persistentVolumeClaim: { claimName: coordinator-secrets } }
         - { name: signers-json, secret: { secretName: broauth-signers-json } }
         - { name: tmp, emptyDir: {} }
+        # `optional: true` keeps a deployment that never enables the feed
+        # working unchanged; a deployment that DOES set feed-token but forgets
+        # the generation key fails closed at startup instead of serving a feed
+        # whose cursors survive a restore.
+        - name: revocation
+          secret:
+            secretName: broauth-revocation
+            optional: true
+            items: [{ key: generation, path: generation }]

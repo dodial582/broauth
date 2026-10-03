@@ -232,18 +232,24 @@ age cap **disabled** so only the feed could act, driving a real
 
 Reproduce with `refresh-supersession-drill.mjs`.
 
-So the two lags now read:
+The historical drill above covered an ordinary same-user refresh. It did
+not establish feed completeness, concurrent publication safety, or an SLA.
+The current audit and invalidation matrix are in
+[REVOCATION_COMPLETENESS.md](../../docs/REVOCATION_COMPLETENESS.md).
+The current lag model is:
 
 | Revocation kind | Lag |
 |---|---|
-| Logout, account deletion, account disable, credential revoke, recovery, admin action, **and refresh supersession** | ≤ `P` |
-| Everything else | see below |
+| Committed session invalidation with a published event, healthy feed | Poll wait plus scheduling, transport and page-drain time; bounded by cache age/expiry for existing entries |
+| Expiry | Checked locally against `exp`; requires adequate clock synchronization |
+| Feed/introspection outage | Configured feed staleness and stale-if-error windows, cache age and expiry; not a `P` guarantee |
+| Logout and admin-credential revoke | Only their documented session/credential is revoked; they do not revoke every external API grant |
 
-**What is actually left in the second bucket: nothing routine.** Every code
-path that sets `revoked_at` now emits an event — verified by enumeration, not
-assumption. Natural expiry needs no event at all, because introspection
-returns `exp` and the cache enforces it locally. What `A` still guards is
-narrow and worth stating exactly:
+The audit found a missing admin-disable event, non-atomic publishers, cursor
+commit-order loss and consumer races. The local repair addresses these;
+full lifecycle and disaster-recovery guarantees still have explicit limits
+in the audit. Natural expiry needs no event because the verifier checks
+`exp`, including delayed introspection responses. `A` remains a backstop for:
 
 * a future code path that revokes a session and forgets to emit — precisely
   the bug that was just fixed, which is reason enough to keep a backstop;

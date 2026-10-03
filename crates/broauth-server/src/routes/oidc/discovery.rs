@@ -41,7 +41,7 @@ pub async fn discovery(State(state): State<AppState>) -> Json<Value> {
     if state.issuer.rsa_signing_key.is_some() {
         id_token_signing_alg_values_supported.push("RS256");
     }
-    Json(json!({
+    let mut metadata = json!({
         "issuer": issuer,
         "authorization_endpoint": format!("{issuer}/v1/oidc/authorize"),
         "token_endpoint": format!("{issuer}/v1/oidc/token"),
@@ -60,7 +60,7 @@ pub async fn discovery(State(state): State<AppState>) -> Json<Value> {
         "grant_types_supported": ["authorization_code", "refresh_token"],
         "scopes_supported": ["openid"],
         "code_challenge_methods_supported": ["S256"],
-        "token_endpoint_auth_methods_supported": ["none", "client_secret_post"],
+        "token_endpoint_auth_methods_supported": ["none", "client_secret_basic", "client_secret_post"],
         // All three spellings this server genuinely accepts, not a subset.
         // `Ed25519` (RFC 9864) is the fully-specified identifier that
         // deprecates the polymorphic `EdDSA` (RFC 8037), and it is what real
@@ -68,5 +68,19 @@ pub async fn discovery(State(state): State<AppState>) -> Json<Value> {
         // `alg: "Ed25519"` in the header even when asked for `EdDSA`.
         // Advertising only `EdDSA` described this server inaccurately.
         "dpop_signing_alg_values_supported": ["EdDSA", "Ed25519", "ES256"],
-    }))
+    });
+    // RFC 7009 §2 forbids publishing an HTTP revocation URI. Loopback HTTP
+    // fixtures invoke the handler explicitly and do not claim TLS conformance.
+    //
+    // This is the endpoint a CLIENT uses to revoke a token it holds, and the
+    // only one that works for a token carrying an audience (RFC 8707
+    // `resource`): `POST /v1/token/revoke` answers 401 for such a token by
+    // design, because `AuthenticatedSession` refuses a session minted for
+    // someone else's API. See routes/session.rs and docs/OPERATIONS.md.
+    if issuer.starts_with("https://") {
+        metadata["revocation_endpoint"] = json!(format!("{issuer}/v1/oidc/revoke"));
+        metadata["revocation_endpoint_auth_methods_supported"] =
+            json!(["none", "client_secret_basic", "client_secret_post"]);
+    }
+    Json(metadata)
 }

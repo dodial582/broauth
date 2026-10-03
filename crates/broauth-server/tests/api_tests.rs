@@ -83,6 +83,7 @@ async fn test_state(pool: PgPool) -> (AppState, common::SignerGuard) {
             issuer: Arc::new(issuer),
             issuer_url: "https://broauth.test".to_string(),
             revocation_feed_token: None,
+            feed_watermark: Default::default(),
             resource_servers: Default::default(),
             http_client,
             at_rest_identity: Arc::new(age::x25519::Identity::generate()),
@@ -858,4 +859,37 @@ async fn login_finish_only(app: &Router, email: &str, password: &[u8]) -> (Statu
         Some(&proof),
     )
     .await
+}
+
+#[sqlx::test]
+async fn revocation_closure_lock_ends_existing_access(pool: PgPool) {
+    let (state, _guard) = test_state(pool.clone()).await;
+    let app = router(state);
+    let email = "lock-existing@example.test";
+    let password = b"lock existing test password";
+    register_user(&app, email, password).await;
+    let (session, key) = login_user(&app, email, password).await;
+    let donor = donor_message3(&app, email, password).await;
+    for _ in 0..5 {
+        assert_eq!(
+            finish_with_message3(&app, email, &donor).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let proof = create_dpop_proof_with_ath(&key, "GET", "https://broauth.test/v1/me", &session);
+    assert_eq!(
+        send_bearer(&app, "GET", "/v1/me", None, Some(&proof), Some(&session))
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM revocation_events WHERE event_type='account_locked'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        1
+    );
 }

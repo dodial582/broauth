@@ -19,6 +19,12 @@
 # tree (DESIGN_DELTA #185) and check-no-secrets.sh now allows none.
 /.env
 
+# This deployment's revocation-feed generation marker, written by
+# scripts/init-secrets.sh and bind-mounted read-only by docker-compose.yml.
+# Its whole purpose is to differ after a restore from backup, so it lives
+# outside the database - and outside the repository.
+/.secrets/
+
 # Real, local, native (non-Docker) dev-only secrets. These four
 # directories hold this machine's actual age identities
 # (secrets/coordinator-identity.txt, .signerN/identity.txt - the literal

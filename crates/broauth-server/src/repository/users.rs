@@ -2,7 +2,9 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+#[derive(sqlx::FromRow)]
 pub struct UserRow {
+    pub auth_epoch: i64,
     pub id: Uuid,
     pub email: String,
     pub opaque_envelope: Vec<u8>,
@@ -35,23 +37,17 @@ impl<'a> UserRepository<'a> {
     }
 
     pub async fn find_by_email(&self, email: &str) -> Result<Option<UserRow>, sqlx::Error> {
-        sqlx::query_as!(
-            UserRow,
-            r#"SELECT id, email, opaque_envelope, account_status, failed_login_attempts, locked_until
-               FROM users WHERE email = $1"#,
-            email,
-        )
+        sqlx::query_as::<_, UserRow>(
+            "SELECT id,email,opaque_envelope,account_status,failed_login_attempts,locked_until,auth_epoch FROM users WHERE email = $1",
+        ).bind(email)
         .fetch_optional(self.pool)
         .await
     }
 
     pub async fn find_by_id(&self, id: Uuid) -> Result<Option<UserRow>, sqlx::Error> {
-        sqlx::query_as!(
-            UserRow,
-            r#"SELECT id, email, opaque_envelope, account_status, failed_login_attempts, locked_until
-               FROM users WHERE id = $1"#,
-            id,
-        )
+        sqlx::query_as::<_, UserRow>(
+            "SELECT id,email,opaque_envelope,account_status,failed_login_attempts,locked_until,auth_epoch FROM users WHERE id = $1",
+        ).bind(id)
         .fetch_optional(self.pool)
         .await
     }
@@ -82,6 +78,14 @@ impl<'a> UserRepository<'a> {
         Ok(())
     }
 
+    /// Sets `account_status` with NO user lock held.
+    ///
+    /// Test fixtures only. Every production path that changes account state
+    /// takes `grants::lock_account` FOR UPDATE first and mutates inside that
+    /// transaction (`routes/session.rs::disable_account`,
+    /// `routes/admin.rs::enable_user`), so that the ordering against
+    /// concurrent issuance is provable from the code rather than inferred
+    /// from row-locking behaviour. Do not call this from a route.
     pub async fn set_account_status(&self, id: Uuid, status: &str) -> Result<(), sqlx::Error> {
         sqlx::query!(
             r#"UPDATE users SET account_status = $2, updated_at = now() WHERE id = $1"#,
@@ -97,12 +101,9 @@ impl<'a> UserRepository<'a> {
     /// hardcodes a small, fixed cap for the same reason
     /// `AuditLogRepository::list_recent` does.
     pub async fn list_all(&self, limit: i64) -> Result<Vec<UserRow>, sqlx::Error> {
-        sqlx::query_as!(
-            UserRow,
-            r#"SELECT id, email, opaque_envelope, account_status, failed_login_attempts, locked_until
-               FROM users ORDER BY created_at DESC LIMIT $1"#,
-            limit,
-        )
+        sqlx::query_as::<_, UserRow>(
+            "SELECT id,email,opaque_envelope,account_status,failed_login_attempts,locked_until,auth_epoch FROM users ORDER BY created_at DESC LIMIT $1",
+        ).bind(limit)
         .fetch_all(self.pool)
         .await
     }

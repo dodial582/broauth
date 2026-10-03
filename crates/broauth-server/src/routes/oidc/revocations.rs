@@ -8,12 +8,11 @@
 //! latency add, a hard availability dependency, and 1:1 traffic coupling
 //! (docs/ACCESS_TOKEN_FORMAT.md).
 //!
-//! This endpoint is what lets a resource server cache introspection results
-//! without giving up bounded revocation. It polls this feed every N seconds,
-//! keeps a local set of revoked subjects, and invalidates cache entries the
-//! moment a subject appears. Revocation lag becomes the poll interval instead
-//! of the cache TTL, and the per-request call becomes one poll per N seconds
-//! shared across every request.
+//! This endpoint lets a resource server invalidate cached introspection
+//! results when a revoked subject appears. Consumers must also bound the age
+//! of each cached decision and re-introspect when that lease expires. Polling
+//! alone is not a wall-clock revocation guarantee: scheduling, transport,
+//! event publication and request completion also contribute to observed lag.
 //!
 //! `revocation_events` has existed since migration 0005 and has been written
 //! on every logout, account disable, credential revocation and recovery since
@@ -21,14 +20,11 @@
 //!
 //! # Authorization: this endpoint is NOT public, and is off by default
 //!
-//! Introspection can be unauthenticated because you must already hold a token
-//! to ask about it and every negative answer is identical. **This feed is a
-//! different kind of object.** It is a bulk disclosure: read it and you learn
+//! Introspection requires a registered resource server credential. The feed
+//! uses a separate bearer secret because it is a bulk disclosure: read it and you learn
 //! which subjects were revoked, in what order, when, and why - `account_disabled`
 //! in particular reveals moderation activity, and the timing alone is an
-//! intelligence signal about a deployment's operations. There is no
-//! "you must already hold it" argument available here, because the feed is
-//! exactly the thing that tells you what you did not already know.
+//! intelligence signal about a deployment's operations.
 //!
 //! So it requires a bearer secret, supplied out of band:
 //!
@@ -45,9 +41,8 @@
 //!
 //! Why a shared secret rather than something more sophisticated:
 //!
-//! * **Not an OAuth client credential.** Every client this server registers
-//!   is public (`token_endpoint_auth_method: none`); there is no secret to
-//!   check.
+//! * **Not an OAuth client credential.** A client credential authorizes that
+//!   client, not a resource server to read all subjects' revocation history.
 //! * **Not an admin credential.** Reading the feed is routine infrastructure
 //!   work done continuously by every resource server. Requiring a
 //!   FROST-signed admin credential would put an operator's highest-privilege
@@ -65,6 +60,47 @@
 //! grants all-or-nothing access to the whole feed. A deployment that needs
 //! per-consumer identity, revocation, or partial views wants mTLS or a real
 //! service-credential system, and this is not that.
+//!
+//! # What an event tells you, and what it does not
+//!
+//! Every event carries `subject_id` = the **user**, never a token or a grant.
+//! `token_revoked` is the narrowest case and even it is user-scoped: its
+//! `set_payload` names the `client_id` that revoked, but no grant identifier
+//! exists in the event at all. `logout`, `account_disabled`,
+//! `credential_revoked` and `session_superseded` are user-scoped by nature.
+//!
+//! So the only sound reading of any event is: **at least one of this
+//! subject's credentials died at this sequence; which one is not stated.**
+//! The correct response is to drop every cached decision for that subject and
+//! re-introspect, because introspection is the authority and the event is
+//! only a hint about when to ask again. Both shipped verifiers do exactly
+//! that - `dropSubject` in `examples/protected-api/dpop-verifier.mjs` and
+//! `_drop_subject` in `verify_dpop.py` - matching on the `sub` that
+//! `introspect` returns, which is the same user UUID string this feed emits
+//! (`routes::oidc::introspect` sets `sub` from `session.user_id`). If those
+//! two identifiers ever diverge, every consumer silently stops invalidating
+//! anything; they are the same value on purpose.
+//!
+//! **This is deliberately over-broad, and the cost is real but bounded.**
+//! One client revoking its own grant evicts that user's cache entries held
+//! for OTHER clients too. Measured (`scripts/revocation-fanout-drill.mjs`,
+//! one user holding N grants from N different clients, all cached and valid,
+//! one client revoking its own): with N=3 and N=6, every surviving grant cost
+//! exactly **1.000** extra introspection and was then correctly accepted
+//! again (`200`), with zero cache hits during that pass and zero extra
+//! introspections on the next one. The cost is therefore one re-introspection
+//! per other cached entry of that user, paid **once** per revocation - not
+//! per request - and it is paid in the safe direction: a consumer is made to
+//! re-ask, never to accept something dead.
+//!
+//! **Why the event is not narrowed to a grant.** A consumer that evicted only
+//! a named grant would under-evict for every other event type, because one
+//! `logout` or `account_disabled` event stands for an unbounded set of
+//! tokens. A grant identifier could only ever be strictly additive and
+//! consulted for `token_revoked` alone; narrowing the general rule would turn
+//! a correctness-preserving cost into a correctness bug. Any consumer already
+//! reading this feed drops by subject, so adding a field is safe and changing
+//! the meaning of `subject_id` is not.
 //!
 //! # Cursor semantics a consumer must implement
 //!
@@ -115,8 +151,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 
-use crate::repository::RevocationEventRepository;
 use crate::state::AppState;
+use uuid::Uuid;
 
 // Was 100, which is BELOW what the documented 100k-session target generates
 // between polls. At ~27.8 session_superseded events/s a consumer polling every
@@ -126,6 +162,48 @@ use crate::state::AppState;
 // scale this project documents is a trap, so the default is now the cap.
 // Draining `has_more` is still required - see the module docs - because no
 // fixed page size can cover an arbitrary backlog.
+/// How often the in-memory high-water mark is written to disk.
+///
+/// This is the only thing that makes the durable mark describe what the
+/// deployment has SERVED rather than what existed when it last booted, which
+/// is the difference between catching an ordinary restore and missing it -
+/// see `repository::grants::ensure_feed_not_rewound`. Five seconds bounds
+/// both the loss window after a kill -9 and the write rate: one write per
+/// interval, and only when the mark actually advanced.
+const WATERMARK_FLUSH_SECONDS: u64 = 5;
+
+/// Keeps the durable high-water mark current for the next startup check.
+///
+/// Only ever raises it. Called once from `main` when the feed is enabled;
+/// `start` is the value `ensure_feed_not_rewound` already wrote, so the first
+/// flush happens only after the feed has genuinely moved past it.
+///
+/// A failed write is logged and retried on the next tick rather than being
+/// fatal: the feed is still serving correctly, and the in-memory mark still
+/// protects every consumer of THIS process. What is lost is detection across
+/// a restart, so it is loud.
+pub fn spawn_watermark_persist_task(state: AppState, path: std::path::PathBuf, start: i64) {
+    let _ = (path, start);
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(WATERMARK_FLUSH_SECONDS)).await;
+            let served = state
+                .feed_watermark
+                .highest
+                .load(std::sync::atomic::Ordering::SeqCst);
+            // Same path, same bookkeeping as the request-side write, so the
+            // two can never disagree about what is on disk. In normal
+            // operation this finds nothing to do.
+            if let Err(e) = state.feed_watermark.persist_through(served) {
+                tracing::error!(
+                    error = %e,
+                    "retrying the revocation feed high-water mark write also failed"
+                );
+            }
+        }
+    });
+}
+
 const DEFAULT_LIMIT: i64 = 1000;
 const MAX_LIMIT: i64 = 1000;
 
@@ -134,6 +212,7 @@ pub struct RevocationsQuery {
     #[serde(default)]
     since: i64,
     limit: Option<i64>,
+    generation: Option<Uuid>,
 }
 
 #[derive(Serialize)]
@@ -146,6 +225,7 @@ pub struct RevocationEventOut {
 
 #[derive(Serialize)]
 pub struct RevocationsResponse {
+    generation: Uuid,
     events: Vec<RevocationEventOut>,
     next_since: i64,
     has_more: bool,
@@ -205,19 +285,85 @@ pub async fn revocations(
     }
     let limit = q.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
 
-    let repo = RevocationEventRepository::new(&state.pool);
-    let bounds = match repo.bounds().await {
-        Ok(b) => b,
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    // Epoch, bounds and page must come from ONE snapshot. Otherwise a
+    // concurrent restore/rebuild or publication can mix two generations.
+    let snapshot=async {
+        let mut tx=state.pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY").execute(&mut *tx).await?;
+        let generation:Uuid=sqlx::query_scalar("SELECT generation FROM revocation_feed_state WHERE singleton").fetch_one(&mut *tx).await?;
+        let bounds:(Option<i64>,Option<i64>)=sqlx::query_as("SELECT min(sequence_number),max(sequence_number) FROM revocation_events").fetch_one(&mut *tx).await?;
+        let rows:Vec<(i64,String,Uuid,chrono::DateTime<chrono::Utc>)>=sqlx::query_as("SELECT sequence_number,event_type,subject_id,occurred_at FROM revocation_events WHERE sequence_number>$1 ORDER BY sequence_number LIMIT $2")
+            .bind(q.since).bind(limit).fetch_all(&mut *tx).await?;
+        tx.commit().await?;
+        Ok::<_,sqlx::Error>((generation,bounds,rows))
+    }.await;
+    let (generation, (oldest, newest), rows) = match snapshot {
+        Ok(v) => v,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
-
+    // Did the feed move BACKWARDS under this process? The sequence only ever
+    // grows in normal operation - events are appended, and pruning removes
+    // the oldest, lowering the minimum and never the maximum - so a maximum
+    // below one already served means the database was restored or rebuilt
+    // underneath us. This catches the case the generation check cannot: a
+    // restore where the operator did NOT rotate the generation file, so the
+    // stored generation came back from the dump unchanged and still matches
+    // what every consumer is sending.
+    //
+    // It is deliberately sticky: once the mark is above the live maximum,
+    // every request 409s until an operator intervenes, rather than resolving
+    // itself as new events push the sequence back up past the mark - during
+    // which the feed would be silently missing everything the restore lost.
+    use std::sync::atomic::Ordering::SeqCst;
+    let served_max = newest.unwrap_or(0);
+    let mark = state
+        .feed_watermark
+        .highest
+        .fetch_max(served_max, SeqCst)
+        .max(served_max);
+    if served_max < mark {
+        state.feed_watermark.rewound.store(true, SeqCst);
+    }
+    // Durable BEFORE the response. Everything below this point can disclose
+    // `served_max` to a consumer, and a consumer that has acted on a
+    // sequence number this deployment can no longer prove it served is
+    // exactly the case the startup check exists to catch.
+    if let Err(e) = state.feed_watermark.persist_through(served_max) {
+        tracing::error!(
+            error = %e,
+            "cannot persist the revocation feed high-water mark; a database restore \
+             that happens while this coordinator is down may NOT be caught at the \
+             next start"
+        );
+    }
+    if state.feed_watermark.rewound.load(SeqCst) {
+        return (
+            StatusCode::CONFLICT,
+            [("cache-control", "no-store")],
+            Json(serde_json::json!({
+                "error": "feed_moved_backwards",
+                "error_description":
+                    "this feed previously served a higher sequence number than it now \
+                     holds; the database was restored or rebuilt. Discard cached \
+                     decisions and cursor, bootstrap from since=0, and re-introspect \
+                     before accepting.",
+                "newest_available": newest,
+                "highest_served": mark,
+            })),
+        )
+            .into_response();
+    }
+    if q.generation.is_some_and(|value| value != generation)
+        || (q.since > 0 && q.generation.is_none())
+    {
+        return (StatusCode::CONFLICT,[("cache-control","no-store")],Json(serde_json::json!({"error":"feed_generation_mismatch","generation":generation,"rebuild":"discard cached decisions and cursor; bootstrap since=0 without generation; re-introspect before accepting"}))).into_response();
+    }
+    let bounds = oldest.zip(newest);
     // A cursor past the end of the feed means the feed moved backwards under
     // the consumer - a restore from an older backup, or a rebuild. Say so
     // explicitly rather than returning an empty page, which the consumer
     // would read as "nothing new" and keep serving stale cached decisions.
-    if let Some((_, newest)) = bounds
-        && q.since > newest
-    {
+    if q.since > newest.unwrap_or(0) {
         return (
             StatusCode::CONFLICT,
             Json(serde_json::json!({
@@ -240,7 +386,7 @@ pub async fn revocations(
     // rebuilding" cursor and always returns whatever is retained.
     if let Some((oldest, _)) = bounds
         && q.since > 0
-        && q.since + 1 < oldest
+        && q.since.saturating_add(1) < oldest
     {
         return (
             StatusCode::CONFLICT,
@@ -255,25 +401,24 @@ pub async fn revocations(
             .into_response();
     }
 
-    let rows = match repo.since(q.since, limit).await {
-        Ok(r) => r,
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    };
     let has_more = rows.len() as i64 == limit;
-    let next_since = rows.last().map(|r| r.sequence_number).unwrap_or(q.since);
+    let next_since = rows.last().map(|r| r.0).unwrap_or(q.since);
 
     (
         StatusCode::OK,
         [("cache-control", "no-store")],
         Json(RevocationsResponse {
+            generation,
             events: rows
                 .into_iter()
-                .map(|r| RevocationEventOut {
-                    sequence_number: r.sequence_number,
-                    event_type: r.event_type,
-                    subject_id: r.subject_id.to_string(),
-                    occurred_at: r.occurred_at.to_rfc3339(),
-                })
+                .map(
+                    |(sequence_number, event_type, subject_id, occurred_at)| RevocationEventOut {
+                        sequence_number,
+                        event_type,
+                        subject_id: subject_id.to_string(),
+                        occurred_at: occurred_at.to_rfc3339(),
+                    },
+                )
                 .collect(),
             next_since,
             has_more,

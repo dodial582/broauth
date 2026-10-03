@@ -48,6 +48,7 @@ async fn test_state(pool: PgPool) -> (AppState, common::SignerGuard) {
             issuer: Arc::new(issuer),
             issuer_url: "https://broauth.test".to_string(),
             revocation_feed_token: None,
+            feed_watermark: Default::default(),
             resource_servers: Default::default(),
             http_client,
             at_rest_identity: Arc::new(age::x25519::Identity::generate()),
@@ -620,4 +621,41 @@ async fn a_wrong_guess_that_races_a_lock_is_answered_locked_not_500(
     );
     assert_eq!(body["error_code"], "recovery_locked");
     Ok(())
+}
+
+#[sqlx::test]
+async fn revocation_closure_recovery_ends_browser_grants(pool: PgPool) {
+    let (state, _guard) = test_state(pool.clone()).await;
+    let app = router(state);
+    let email = "browser-recovery@example.test";
+    let id: uuid::Uuid = register_user(&app, email, b"recovery test password")
+        .await
+        .parse()
+        .unwrap();
+    let (session, key) = login_user(&app, email, b"recovery test password").await;
+    broauth_server::repository::BrowserSessionRepository::new(&pool)
+        .create(id, chrono::Utc::now() + chrono::Duration::minutes(10))
+        .await
+        .unwrap();
+    let secret = register_recovery_secret(&app, &session, &key).await;
+    assert_eq!(
+        send(
+            &app,
+            "POST",
+            "/v1/auth/recovery/redeem",
+            Some(redeem_body(email, &secret)),
+            None
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM browser_sessions WHERE user_id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
 }

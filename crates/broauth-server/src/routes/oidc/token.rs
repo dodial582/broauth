@@ -11,10 +11,7 @@ use uuid::Uuid;
 use super::error::OidcError;
 use crate::dpop::verify_fresh_dpop_proof;
 use crate::id_token::build_id_token;
-use crate::repository::{
-    AuthorizationCodeRepository, OAuthClientRepository, OAuthClientRow, RefreshTokenRepository,
-    SessionRepository, UserRepository,
-};
+use crate::repository::{AuthorizationCodeRepository, RefreshTokenRepository, UserRepository};
 use crate::state::AppState;
 use crate::util::base64_encode;
 
@@ -39,6 +36,7 @@ pub struct TokenRequest {
     redirect_uri: Option<String>,
     code_verifier: Option<String>,
     refresh_token: Option<String>,
+    #[serde(default)]
     client_id: String,
     client_secret: Option<String>,
     /// RFC 8707. Optional at the token endpoint; when present it must name
@@ -63,31 +61,6 @@ pub struct TokenResponse {
     refresh_token: Option<String>,
 }
 
-/// RFC 6749 Section 3.2.1 client authentication, shared by both grants
-/// this endpoint supports.
-async fn authenticate_client(
-    app_state: &AppState,
-    client_id: &str,
-    client_secret: Option<&str>,
-) -> Result<OAuthClientRow, OidcError> {
-    let clients = OAuthClientRepository::new(&app_state.pool);
-    let client = clients
-        .find_by_id(client_id)
-        .await?
-        .ok_or(OidcError::InvalidClient)?;
-
-    if let Some(expected_hash) = &client.client_secret_hash {
-        let provided = client_secret.ok_or(OidcError::InvalidClient)?;
-        let computed = base64_encode(&Sha256::digest(provided.as_bytes()));
-        let matches: bool = computed.as_bytes().ct_eq(expected_hash.as_bytes()).into();
-        if !matches {
-            return Err(OidcError::InvalidClient);
-        }
-    }
-
-    Ok(client)
-}
-
 /// `POST /v1/oidc/token`. `grant_type=authorization_code` or
 /// `grant_type=refresh_token` - no `client_credentials`, explicitly out
 /// of scope for this phase.
@@ -105,8 +78,18 @@ pub async fn token(
     headers: HeaderMap,
     method: Method,
     uri: Uri,
-    Form(req): Form<TokenRequest>,
+    Form(mut req): Form<TokenRequest>,
 ) -> Result<Response, OidcError> {
+    let credentials = super::client_auth::credentials(
+        &headers,
+        if req.client_id.is_empty() {
+            None
+        } else {
+            Some(&req.client_id)
+        },
+        req.client_secret.as_deref(),
+    )?;
+    req.client_id = credentials.id.clone();
     // RL-001 (docs/RATE_LIMITING_DECISIONS.md §3): a per-`client_id`
     // budget, independent of `default_tier`'s per-IP/service-protection
     // checks - checked as early as possible now that `client_id` is
@@ -123,7 +106,7 @@ pub async fn token(
         return Err(OidcError::RateLimited);
     }
 
-    authenticate_client(&app_state, &req.client_id, req.client_secret.as_deref()).await?;
+    super::client_auth::authenticate(&app_state, &credentials).await?;
 
     match req.grant_type.as_str() {
         "authorization_code" => {
@@ -200,30 +183,6 @@ async fn authorization_code_grant(
     .await
     .map_err(|_| OidcError::InvalidRequest)?;
 
-    let sessions = SessionRepository::new(&app_state.pool);
-    let expires_at = Utc::now() + chrono::Duration::seconds(ACCESS_TOKEN_LIFETIME_SECONDS);
-    let session_id = sessions
-        .create(
-            code_row.user_id,
-            &verified_dpop.jkt,
-            expires_at,
-            code_row.resource.as_deref(),
-        )
-        .await?;
-
-    let refresh_tokens = RefreshTokenRepository::new(&app_state.pool);
-    let refresh_expires_at = Utc::now() + chrono::Duration::seconds(REFRESH_TOKEN_LIFETIME_SECONDS);
-    let refresh_token_id = refresh_tokens
-        .create(
-            code_row.user_id,
-            &req.client_id,
-            &verified_dpop.jkt,
-            &code_row.scope,
-            code_row.resource.as_deref(),
-            refresh_expires_at,
-        )
-        .await?;
-
     let id_token = build_id_token(
         &app_state.issuer,
         &app_state.http_client,
@@ -233,6 +192,38 @@ async fn authorization_code_grant(
         code_row.nonce.as_deref(),
     )
     .await?;
+
+    let mut tx = app_state.pool.begin().await?;
+    let (epoch, status) =
+        crate::repository::grants::lock_account(&mut tx, code_row.user_id).await?;
+    if status != "active" || epoch != code_row.auth_epoch {
+        return Err(OidcError::InvalidGrant);
+    }
+    let unlocked: bool = sqlx::query_scalar(
+        "SELECT locked_until IS NULL OR locked_until<=now() FROM users WHERE id=$1",
+    )
+    .bind(code_row.user_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !unlocked {
+        return Err(OidcError::InvalidGrant);
+    }
+    let refresh_expires_at = Utc::now() + chrono::Duration::seconds(REFRESH_TOKEN_LIFETIME_SECONDS);
+    let refresh_token_id:Uuid=sqlx::query_scalar("INSERT INTO refresh_tokens(user_id,client_id,dpop_jkt,scope,resource,expires_at,auth_epoch) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id")
+        .bind(code_row.user_id).bind(&req.client_id).bind(&verified_dpop.jkt).bind(&code_row.scope).bind(&code_row.resource).bind(refresh_expires_at).bind(epoch)
+        .fetch_one(&mut *tx).await?;
+    let expires_at = Utc::now() + chrono::Duration::seconds(ACCESS_TOKEN_LIFETIME_SECONDS);
+    let session_id = crate::repository::grants::create_access(
+        &mut tx,
+        code_row.user_id,
+        epoch,
+        &verified_dpop.jkt,
+        expires_at,
+        code_row.resource.as_deref(),
+        Some(refresh_token_id),
+    )
+    .await?;
+    tx.commit().await?;
 
     // Neither the access token (== session_id), the refresh token, nor the
     // id_token is logged: all three are live credentials.
@@ -333,32 +324,6 @@ async fn refresh_token_grant(
         return Err(OidcError::InvalidGrant);
     }
 
-    let sessions = SessionRepository::new(&app_state.pool);
-    // `sessions`' own partial unique index allows only one active session
-    // per DPoP key at a time - a refresh from the same key that issued a
-    // still-active prior access token would otherwise hit a raw unique-
-    // violation. Revoking it here is the correct semantic (refreshing
-    // replaces the prior access token from this same client instance), not
-    // a workaround. `revoke_and_create`, not a separate revoke+create pair,
-    // specifically because two truly concurrent refreshes of the same
-    // persisted key can otherwise both pass the revoke and then collide on
-    // the insert - see that method's own doc comment for the live
-    // reproduction.
-    let expires_at = Utc::now() + chrono::Duration::seconds(ACCESS_TOKEN_LIFETIME_SECONDS);
-    let session_id = sessions
-        .revoke_and_create(
-            &verified_dpop.jkt,
-            refresh_row.user_id,
-            expires_at,
-            refresh_row.resource.as_deref(),
-        )
-        .await?;
-
-    // OIDC Core 1.0 SS12.2: an ID Token returned from a refresh MUST keep
-    // the original iss/sub/aud, iat MUST be the new issuance time, and it
-    // SHOULD NOT carry a nonce even though the original did - `nonce: None`
-    // here satisfies that directly (confirmed against the spec text, not
-    // recalled).
     let id_token = build_id_token(
         &app_state.issuer,
         &app_state.http_client,
@@ -368,6 +333,40 @@ async fn refresh_token_grant(
         None,
     )
     .await?;
+
+    let mut tx = app_state.pool.begin().await?;
+    let (epoch, status) =
+        crate::repository::grants::lock_account(&mut tx, refresh_row.user_id).await?;
+    if status != "active" || epoch != refresh_row.auth_epoch {
+        return Err(OidcError::InvalidGrant);
+    }
+    let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM refresh_tokens r JOIN users u ON u.id=r.user_id WHERE r.id=$1 AND r.revoked_at IS NULL AND r.expires_at>now() AND r.auth_epoch=u.auth_epoch AND (u.locked_until IS NULL OR u.locked_until<=now()))")
+        .bind(refresh_token_id).fetch_one(&mut *tx).await?;
+    if !valid {
+        return Err(OidcError::InvalidGrant);
+    }
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(&verified_dpop.jkt)
+        .execute(&mut *tx)
+        .await?;
+    let old:Vec<Uuid>=sqlx::query_scalar("UPDATE sessions SET revoked_at=now() WHERE dpop_jkt=$1 AND revoked_at IS NULL RETURNING user_id")
+        .bind(&verified_dpop.jkt).fetch_all(&mut *tx).await?;
+    for owner in old {
+        sqlx::query("INSERT INTO revocation_events(event_type,subject_id,set_payload) VALUES ('session_superseded',$1,'{\"reason\":\"refresh\"}')")
+            .bind(owner).execute(&mut *tx).await?;
+    }
+    let expires_at = Utc::now() + chrono::Duration::seconds(ACCESS_TOKEN_LIFETIME_SECONDS);
+    let session_id = crate::repository::grants::create_access(
+        &mut tx,
+        refresh_row.user_id,
+        epoch,
+        &verified_dpop.jkt,
+        expires_at,
+        refresh_row.resource.as_deref(),
+        Some(refresh_token_id),
+    )
+    .await?;
+    tx.commit().await?;
 
     tracing::info!(
         event = "token_refreshed",

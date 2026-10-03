@@ -1,14 +1,12 @@
-# Legacy tag selector for PUBLISHED images instead of building from source.
-# This overlay does not authenticate a complete release set. First follow
-# docs/RELEASE_CONTROL_PLANE.md and prefer its verified digest override.
+# Run the PUBLISHED, signed images instead of building from source.
 #
-#   export BROAUTH_VERSION=1.2.3        # a tag in an authenticated completed set
+#   export BROAUTH_VERSION=1.2.3        # a release tag, or sha-<40 hex> for any main commit
 #   docker compose -f docker-compose.yml -f docker-compose.release.yml up -d --wait
 #
 # Images come from GitHub Container Registry, published by
-# .github/workflows/release.yml only after explicit admission, all-six component
-# verification and both native smokes. One image signature is not set completion.
-# This legacy verification example alone is insufficient for the new policy:
+# .github/workflows/release.yml only after CI passed on that exact commit.
+# Verify one before you run it (keyless Sigstore signature bound to the
+# release workflow):
 #
 #   cosign verify ghcr.io/<owner>/broauth-server:$BROAUTH_VERSION \
 #     --certificate-identity-regexp '^https://github.com/<owner>/<repo>/.github/workflows/release.yml@' \

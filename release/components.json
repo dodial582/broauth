@@ -1,8 +1,0 @@
-[
-  {"image":"broauth-server","dockerfile":"docker/broauth-server.Dockerfile","compose_services":["broauth-server"]},
-  {"image":"broauth-signer","dockerfile":"docker/broauth-signer.Dockerfile","compose_services":["signer1","signer2","signer3"]},
-  {"image":"broauth-dkg-setup","dockerfile":"docker/dkg-setup.Dockerfile","compose_services":["dkg-setup"]},
-  {"image":"broauth-admin-setup","dockerfile":"docker/admin-setup.Dockerfile","compose_services":["admin-setup"]},
-  {"image":"broauth-admin-disable-user","dockerfile":"docker/admin-disable-user.Dockerfile","compose_services":[]},
-  {"image":"broauth-patroni","dockerfile":"docker/patroni/Dockerfile","compose_services":[]}
-]

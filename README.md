@@ -70,11 +70,8 @@ production uses the file `BROAUTH_RESOURCE_SERVERS_FILE` names
 The Compose stack ships local-dev-only secrets. Read
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) and rotate them before real users reach it.
 
-Historical RC1 publication is recorded by Release run `34917429974`. New
-publication requires an explicit main dispatch and an authenticated complete
-six-component digest set; follow [the release control-plane contract](docs/RELEASE_CONTROL_PLANE.md)
-and DEPLOYMENT §3b before selecting images. A tag or one valid signature does not
-prove a completed release. Every
+To run the images CI published (for RC1: Release run `34917429974`) instead of
+building them, verify their Sigstore signature and use `docker-compose.release.yml` (DEPLOYMENT §3b). Every
 long-running service restarts after a crash, and `docker-compose.pg-ha.yml` runs
 Postgres as three synchronously replicated nodes (§3c).
 

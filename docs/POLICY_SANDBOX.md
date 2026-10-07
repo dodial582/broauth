@@ -36,6 +36,48 @@ otherwise.
 
 Compiled **once at startup**, never per request.
 
+## Wasmtime version and advisory status
+
+`crates/broauth-policy-host/Cargo.toml` declares `wasmtime = "48"`; `Cargo.lock`
+resolves **48.0.4** (as of 2026-10-06). The repository deliberately states no
+point version anywhere else - the lockfile is the single source of truth, so a
+document cannot drift from what is built.
+
+48.0.4 is the lowest release clearing all five advisories that have applied to
+this dependency:
+
+| Advisory | Subject | Cleared by |
+|---|---|---|
+| RUSTSEC-2026-0315 | `call_ref`/exception `catch` can drop fuel accounting | 48.0.3 |
+| RUSTSEC-2026-0316 | dynamic record lifting allocates past the hostcall fuel limit | 48.0.3 |
+| RUSTSEC-2026-0325 | mis-typed Wasm **tag imports** can corrupt the GC heap | 48.0.4 |
+| RUSTSEC-2026-0326 | rooting for GC values live across `try_call` may be missing | 48.0.4 |
+| RUSTSEC-2026-0327 | component async-lifted callback result count unvalidated → native stack overflow | 48.0.4 |
+
+**None of the five was reachable as this host configures Wasmtime**, which
+decided urgency, not whether to patch - we patch regardless:
+
+* **-0315 and -0316** concern **fuel accounting**, and this host never enables
+  fuel. `Config` sets only `epoch_interruption(true)` and
+  `wasm_threads(false)`; `consume_fuel` appears nowhere in the crate.
+* **-0325** needs a **tag import**. The `Linker` is empty and any import fails
+  instantiation, so there is no host-provided definition to mis-type.
+* **-0326** needs the host to call **`try_call`**. This crate calls
+  `TypedFunc::call` exactly twice (`alloc`, `policy_evaluate`); `try_call`
+  appears nowhere.
+* **-0327** needs the **component model with async lifting**. This is the core
+  `Module`/`Linker` API - no `Component`, no async, anywhere in the crate.
+
+Note that `wasm_gc` and `wasm_exceptions` ARE enabled, because Wasmtime 48
+documents both as `true` by default and this host does not turn them off. The
+three GC/component advisories are unreachable because of the empty linker and
+the call shape, not because those proposals are disabled.
+
+The bounds above are unchanged by the upgrade: no WASI, 10 MiB linear memory,
+one memory, 50 ms epoch deadline with a watchdog, 64 KiB decision cap, and the
+only Wasm ever compiled is the operator's own file read from
+`POLICY_WASM_PATH` at startup.
+
 ## Configuration
 
 `POLICY_WASM_PATH` — path to the policy module.

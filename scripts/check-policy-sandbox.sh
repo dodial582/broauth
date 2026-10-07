@@ -27,6 +27,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$REPO_ROOT"
 
+# A cargo build that runs out of disk reports ~20 linker errors, not ENOSPC.
+# Fail first, with the shortfall. See scripts/lib/preflight-disk.sh.
+. "$REPO_ROOT/scripts/lib/preflight-disk.sh"
+require_disk || exit 1
+
 # Raise this when tests are added, never lower it to make a red build green.
 EXPECTED_MIN=11
 

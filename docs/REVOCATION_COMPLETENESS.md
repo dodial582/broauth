@@ -367,7 +367,7 @@ Final production-file manifest SHA-256: `450afba219a91c5d3c36a6301d3a481a92748e1
 
 Final local candidate image: `sha256:31774bee4cf813eb1253b6631a1481e25d12e636d79f3e4f2a4397b5c4a52df6`. Native build exit 0, `final-image-build.log`; the final admin/self browser reruns used its recreated coordinator. Older candidate observations used image `sha256:f3a969fe61d8a00eabce6afc8fbb6f3c6decb53326d66835ea162ab7c44a3e9a`, before comment-only clarifications. Both are local fixture images, never published/signed releases. The inherited revision label names the base; exact candidate provenance uses the file manifest and image ID, not that base label alone.
 
-Local main ref is still `b87023d6b0b75444dd4cdd411dfd1a71285c6487`; cached origin/main and the safe canonical checkout are `11dab01a999a0e8746de3b96702a3f963adf1ebe`. The task selected the specified immutable commit, not the stale local main ref. No ref/main was advanced and no remote state was assumed.
+Local main ref was then `b87023d6b0b75444dd4cdd411dfd1a71285c6487`; cached origin/main and the safe canonical checkout were `11dab01a999a0e8746de3b96702a3f963adf1ebe` **at the time of this audit**. Origin/main later advanced to `3277c42c03d688521b6f0e0fd661ce5790fbef03` (merge of PR #9) and has advanced again since, so treat every SHA in this document as the historical basis it was, never as the current tip; determine the current tip from the live remote. The task selected the specified immutable commit, not the stale local main ref. No ref/main was advanced and no remote state was assumed.
 
 ### Completed long baseline observation
 

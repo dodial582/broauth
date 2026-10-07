@@ -419,6 +419,23 @@ jobs:
   # Falsified locally (never in CI; see docs/CI_FALSIFICATION_PLAN.md): a bare
   # #[ignore], an empty reason, a broken classifier, and a zero-file scan each
   # turn it red.
+  # scripts/lib/preflight-disk.sh only helps if it is called. ENOSPC during a
+  # cargo build surfaces as ~20 linker errors that read like a code defect, and
+  # was twice diagnosed as one (DESIGN_DELTA #190's sibling finding, 2026-10-05).
+  # This asserts that every check script invoking cargo calls require_disk, and
+  # it fails if the scan finds nothing to assert - the same run-shape discipline
+  # as check-policy-sandbox.sh. Falsified: deleting the require_disk call from
+  # check-policy-sandbox.sh turns this red; `--self-test` proves it can.
+  disk-preflight:
+    name: every cargo-running check script has a disk preflight
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: the assertion can fail
+        run: ./scripts/check-disk-preflight.sh --self-test
+      - name: every cargo-running check script calls require_disk
+        run: ./scripts/check-disk-preflight.sh
+
   ignore-reasons:
     name: "every #[ignore] carries a reason"
     runs-on: ubuntu-latest

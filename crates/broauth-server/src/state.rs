@@ -175,6 +175,10 @@ pub struct AppState {
     /// `main` builds it with `rate_limit::parse_trusted_proxy_networks`,
     /// which rejects malformed entries and `/0` rather than dropping them.
     pub trusted_proxy_ips: Arc<Vec<ipnet::IpNet>>,
+    /// How many appending proxies stand in front of the coordinator
+    /// (`TRUSTED_PROXY_HOPS`, default 1): the client is this many entries
+    /// from the right of `X-Forwarded-For`. See `rate_limit::resolve_client_ip`.
+    pub trusted_proxy_hops: usize,
     /// Origins allowed to make cross-origin browser requests (`fetch`/XHR)
     /// against the bearer/DPoP-authenticated OIDC API surface - full
     /// `scheme://host[:port]` strings, e.g. `https://app.example.com`. Empty

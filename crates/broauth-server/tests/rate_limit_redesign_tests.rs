@@ -79,6 +79,7 @@ async fn test_state(pool: PgPool) -> (AppState, common::SignerGuard) {
             dpop_validity_seconds: 60,
             dpop_prune_interval_seconds: 300,
             trusted_proxy_ips: Arc::new(Vec::new()),
+            trusted_proxy_hops: 1,
             cors_allowed_origins: Arc::new(Vec::new()),
             rate_limits: TEST_RATE_LIMITS,
         },
@@ -1049,6 +1050,7 @@ async fn trusted_proxy_forwarded_clients_get_independent_buckets_through_the_rea
         dpop_validity_seconds: 60,
         dpop_prune_interval_seconds: 300,
         trusted_proxy_ips: Arc::new(vec![proxy_peer.into()]),
+        trusted_proxy_hops: 1,
         cors_allowed_origins: Arc::new(Vec::new()),
         rate_limits: TEST_RATE_LIMITS,
     };
@@ -1145,6 +1147,7 @@ async fn client_supplied_forwarded_prefix_cannot_merge_or_choose_buckets(
         dpop_validity_seconds: 60,
         dpop_prune_interval_seconds: 300,
         trusted_proxy_ips: Arc::new(vec![proxy_peer.into()]),
+        trusted_proxy_hops: 1,
         cors_allowed_origins: Arc::new(Vec::new()),
         rate_limits: TEST_RATE_LIMITS,
     };
@@ -1213,6 +1216,99 @@ async fn client_supplied_forwarded_prefix_cannot_merge_or_choose_buckets(
         StatusCode::TOO_MANY_REQUESTS,
         "a forged, client-supplied X-Forwarded-For prefix must not decide the bucket: \
          client B was throttled by client A's exhausted budget"
+    );
+    Ok(())
+}
+
+/// The same property when the trusted network is a CIDR wide enough to
+/// contain real clients: a VPC where the load balancer (10.10.10.1) and two
+/// internal callers (10.20.0.5, 10.20.0.6) all live in 10.0.0.0/8. Both
+/// callers send the same forged prefix; the proxy appends each one's real
+/// address. Neither may be keyed on the forged value.
+#[sqlx::test]
+async fn clients_inside_a_trusted_cidr_cannot_merge_buckets_via_a_forged_prefix(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let proxy_peer = IpAddr::V4(Ipv4Addr::new(10, 10, 10, 1));
+    let (issuer, http_client, _signers) = common::spawn_test_issuer().await;
+    let state = AppState {
+        policy: Default::default(),
+        pool,
+        issuer: Arc::new(issuer),
+        issuer_url: "https://broauth.test".to_string(),
+        revocation_feed_token: None,
+        feed_watermark: Default::default(),
+        resource_servers: Default::default(),
+        http_client,
+        at_rest_identity: Arc::new(age::x25519::Identity::generate()),
+        dpop_validity_seconds: 60,
+        dpop_prune_interval_seconds: 300,
+        trusted_proxy_ips: Arc::new(vec!["10.0.0.0/8".parse().unwrap()]),
+        trusted_proxy_hops: 1,
+        cors_allowed_origins: Arc::new(Vec::new()),
+        rate_limits: TEST_RATE_LIMITS,
+    };
+    let pool = state.pool.clone();
+    let app = router(state);
+    common::wait_for_room_in_the_current_window(
+        &pool,
+        broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS,
+        20.0,
+    )
+    .await;
+    let window_at_start =
+        common::current_window(&pool, broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS).await;
+
+    let send_via_proxy = |app: &Router, forwarded_for: &'static str| {
+        let app = app.clone();
+        async move {
+            let mut request = Request::builder()
+                .method("POST")
+                .uri("/v1/auth/login/start")
+                .header("content-type", "application/json")
+                .header("x-forwarded-for", forwarded_for)
+                .body(Body::from(
+                    serde_json::to_vec(
+                        &json!({ "email": "nobody@example.com", "opaque_message1": "AA==" }),
+                    )
+                    .unwrap(),
+                ))
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(MockConnectInfo(SocketAddr::new(proxy_peer, 0)));
+            let response = app.oneshot(request).await.unwrap();
+            response.status()
+        }
+    };
+
+    for attempt in 1..=5 {
+        let status = send_via_proxy(&app, "198.51.100.200, 10.20.0.5").await;
+        assert_ne!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS,
+            "internal client A attempt {attempt}"
+        );
+    }
+    let status = send_via_proxy(&app, "198.51.100.200, 10.20.0.5").await;
+    assert_eq!(
+        common::current_window(&pool, broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS).await,
+        window_at_start,
+        "invalid sample: the requests crossed a rate-limit window boundary despite \
+         the margin, so this run says nothing about the budget (DESIGN_DELTA #176)"
+    );
+    assert_eq!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "internal client A's own budget must bind"
+    );
+
+    let status = send_via_proxy(&app, "198.51.100.200, 10.20.0.6").await;
+    assert_ne!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "internal client B was throttled by client A's budget: the forged prefix, not the \
+         address the proxy observed, decided the bucket"
     );
     Ok(())
 }

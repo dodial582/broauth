@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "standard": "RFC 10017",
+  "profiles": [
+    {
+      "status": "OPEN_PROFILE_DECISION",
+      "dpop_behavior": "Backend holds DPoP key if used; browser script may proxy actions via BFF.",
+      "xss": "Test script execution, token extraction where possible and action abuse",
+      "csrf": "Test redirect and cookie-bound API CSRF, state/PKCE and origin controls",
+      "cookies": "Specify HttpOnly/Secure/path/domain and lifetime where used",
+      "same_site": "Select Lax/Strict based on redirect topology and test",
+      "cors": "Explicit origin/method/header/credentials policy",
+      "csp": "Test script injection mitigation and framework compatibility",
+      "logout_session": "Define OP/RP and local session invalidation",
+      "requirement_ids": [
+        "BROAUTH-OIDC-012",
+        "BROAUTH-DX-003"
+      ],
+      "id": "BROWSER-01",
+      "name": "Backend for Frontend (BFF)",
+      "token_exposure": "Access and refresh tokens held server-side; browser receives session cookie, not OAuth tokens under intended design.",
+      "refresh_token_exposure": "Server-side storage and session binding; browser malicious script can still cause actions through cookie."
+    },
+    {
+      "status": "OPEN_PROFILE_DECISION",
+      "dpop_behavior": "If browser holds access-token proof key, script can use it; backend-held key changes API proxy boundary.",
+      "xss": "Test script execution, token extraction where possible and action abuse",
+      "csrf": "Test redirect and cookie-bound API CSRF, state/PKCE and origin controls",
+      "cookies": "Specify HttpOnly/Secure/path/domain and lifetime where used",
+      "same_site": "Select Lax/Strict based on redirect topology and test",
+      "cors": "Explicit origin/method/header/credentials policy",
+      "csp": "Test script injection mitigation and framework compatibility",
+      "logout_session": "Define OP/RP and local session invalidation",
+      "requirement_ids": [
+        "BROAUTH-OIDC-012",
+        "BROAUTH-DX-003"
+      ],
+      "id": "BROWSER-02",
+      "name": "Token-mediating backend",
+      "token_exposure": "Backend handles OAuth flow and can issue access tokens to browser JavaScript; access token theft and XSS action abuse remain.",
+      "refresh_token_exposure": "Refresh tokens remain server-side in intended pattern; verify delivery and session policy."
+    },
+    {
+      "status": "OPEN_PROFILE_DECISION",
+      "dpop_behavior": "Browser proof key does not prevent malicious same-origin script use.",
+      "xss": "Test script execution, token extraction where possible and action abuse",
+      "csrf": "Test redirect and cookie-bound API CSRF, state/PKCE and origin controls",
+      "cookies": "Specify HttpOnly/Secure/path/domain and lifetime where used",
+      "same_site": "Select Lax/Strict based on redirect topology and test",
+      "cors": "Explicit origin/method/header/credentials policy",
+      "csp": "Test script injection mitigation and framework compatibility",
+      "logout_session": "Define OP/RP and local session invalidation",
+      "requirement_ids": [
+        "BROAUTH-OIDC-012",
+        "BROAUTH-DX-003"
+      ],
+      "id": "BROWSER-03",
+      "name": "Direct browser OAuth client",
+      "token_exposure": "Browser JavaScript receives access token and may hold proof key; malicious script can steal or use them.",
+      "refresh_token_exposure": "Any browser refresh token requires applicable rotation/sender constraint and storage-risk review; support choice OPEN."
+    }
+  ]
+}

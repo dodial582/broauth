@@ -1,0 +1,230 @@
+{
+  "schema_version": 1,
+  "classification": "PROPOSED",
+  "current_main_multi_authority": false,
+  "entities": [
+    {
+      "id": "AUTHORITY-ENTITY-CUSTOMER",
+      "name": "Customer",
+      "current_main": false,
+      "target_model_status": "OPEN",
+      "requirement_ids": [
+        "BROAUTH-TENANT-001"
+      ]
+    },
+    {
+      "id": "AUTHORITY-ENTITY-ORGANIZATION",
+      "name": "Organization",
+      "current_main": false,
+      "target_model_status": "OPEN",
+      "requirement_ids": [
+        "BROAUTH-TENANT-001"
+      ]
+    },
+    {
+      "id": "AUTHORITY-ENTITY-AUTHORITY",
+      "name": "Authority",
+      "current_main": false,
+      "target_model_status": "OPEN",
+      "requirement_ids": [
+        "BROAUTH-TENANT-001"
+      ]
+    },
+    {
+      "id": "AUTHORITY-ENTITY-APPLICATION",
+      "name": "Application",
+      "current_main": false,
+      "target_model_status": "OPEN",
+      "requirement_ids": [
+        "BROAUTH-TENANT-001"
+      ]
+    },
+    {
+      "id": "AUTHORITY-ENTITY-OAUTH-CLIENT",
+      "name": "OAuth Client",
+      "current_main": true,
+      "target_model_status": "OPEN",
+      "requirement_ids": [
+        "BROAUTH-TENANT-001"
+      ]
+    },
+    {
+      "id": "AUTHORITY-ENTITY-USER",
+      "name": "User",
+      "current_main": true,
+      "target_model_status": "OPEN",
+      "requirement_ids": [
+        "BROAUTH-TENANT-001"
+      ]
+    },
+    {
+      "id": "AUTHORITY-ENTITY-CREDENTIAL",
+      "name": "Credential",
+      "current_main": true,
+      "target_model_status": "OPEN",
+      "requirement_ids": [
+        "BROAUTH-TENANT-001"
+      ]
+    },
+    {
+      "id": "AUTHORITY-ENTITY-SESSION",
+      "name": "Session",
+      "current_main": true,
+      "target_model_status": "OPEN",
+      "requirement_ids": [
+        "BROAUTH-TENANT-001"
+      ]
+    },
+    {
+      "id": "AUTHORITY-ENTITY-GRANT",
+      "name": "Grant",
+      "current_main": true,
+      "target_model_status": "OPEN",
+      "requirement_ids": [
+        "BROAUTH-TENANT-001"
+      ]
+    },
+    {
+      "id": "AUTHORITY-ENTITY-RESOURCE",
+      "name": "Resource",
+      "current_main": false,
+      "target_model_status": "OPEN",
+      "requirement_ids": [
+        "BROAUTH-TENANT-001"
+      ]
+    },
+    {
+      "id": "AUTHORITY-ENTITY-PERMISSION",
+      "name": "Permission",
+      "current_main": false,
+      "target_model_status": "OPEN",
+      "requirement_ids": [
+        "BROAUTH-TENANT-001"
+      ]
+    },
+    {
+      "id": "AUTHORITY-ENTITY-SIGNINGDOMAIN",
+      "name": "SigningDomain",
+      "current_main": false,
+      "target_model_status": "OPEN",
+      "requirement_ids": [
+        "BROAUTH-TENANT-001"
+      ]
+    },
+    {
+      "id": "AUTHORITY-ENTITY-KEYEPOCH",
+      "name": "KeyEpoch",
+      "current_main": false,
+      "target_model_status": "OPEN",
+      "requirement_ids": [
+        "BROAUTH-TENANT-001"
+      ]
+    },
+    {
+      "id": "AUTHORITY-ENTITY-CUSTOMDOMAIN",
+      "name": "CustomDomain",
+      "current_main": false,
+      "target_model_status": "OPEN",
+      "requirement_ids": [
+        "BROAUTH-TENANT-001"
+      ]
+    },
+    {
+      "id": "AUTHORITY-ENTITY-AUDITNAMESPACE",
+      "name": "AuditNamespace",
+      "current_main": false,
+      "target_model_status": "OPEN",
+      "requirement_ids": [
+        "BROAUTH-TENANT-001"
+      ]
+    },
+    {
+      "id": "AUTHORITY-ENTITY-QUOTANAMESPACE",
+      "name": "QuotaNamespace",
+      "current_main": false,
+      "target_model_status": "OPEN",
+      "requirement_ids": [
+        "BROAUTH-TENANT-001"
+      ]
+    }
+  ],
+  "open_questions": [
+    {
+      "id": "AUTHORITY-QUESTION-01",
+      "question": "issuer shared versus per-Authority",
+      "status": "OPEN",
+      "decision_ref": "BROAUTH-ADR-005",
+      "implementation_authorized": false
+    },
+    {
+      "id": "AUTHORITY-QUESTION-02",
+      "question": "custom-domain issuer and reassignment semantics",
+      "status": "OPEN",
+      "decision_ref": "BROAUTH-ADR-006",
+      "implementation_authorized": false
+    },
+    {
+      "id": "AUTHORITY-QUESTION-03",
+      "question": "SigningDomain sharing and dedicated tier",
+      "status": "OPEN",
+      "decision_ref": "BROAUTH-ADR-010",
+      "implementation_authorized": false
+    },
+    {
+      "id": "AUTHORITY-QUESTION-04",
+      "question": "OPAQUE setup scope",
+      "status": "OPEN",
+      "decision_ref": "BROAUTH-ADR-009",
+      "implementation_authorized": false
+    },
+    {
+      "id": "AUTHORITY-QUESTION-05",
+      "question": "user identifier uniqueness and client namespace",
+      "status": "OPEN",
+      "decision_ref": "BROAUTH-ADR-008",
+      "implementation_authorized": false
+    },
+    {
+      "id": "AUTHORITY-QUESTION-06",
+      "question": "session/replay namespaces",
+      "status": "OPEN",
+      "decision_ref": "BROAUTH-ADR-007",
+      "implementation_authorized": false
+    },
+    {
+      "id": "AUTHORITY-QUESTION-07",
+      "question": "audit ownership",
+      "status": "OPEN",
+      "decision_ref": "BROAUTH-ADR-028",
+      "implementation_authorized": false
+    },
+    {
+      "id": "AUTHORITY-QUESTION-08",
+      "question": "data retention/export/deletion",
+      "status": "OPEN",
+      "decision_ref": "BROAUTH-ADR-028",
+      "implementation_authorized": false
+    },
+    {
+      "id": "AUTHORITY-QUESTION-09",
+      "question": "regional isolation and residency",
+      "status": "OPEN",
+      "decision_ref": "BROAUTH-ADR-023",
+      "implementation_authorized": false
+    },
+    {
+      "id": "AUTHORITY-QUESTION-10",
+      "question": "quota/billing ownership",
+      "status": "OPEN",
+      "decision_ref": "BROAUTH-ADR-027",
+      "implementation_authorized": false
+    },
+    {
+      "id": "AUTHORITY-QUESTION-11",
+      "question": "key compromise blast radius",
+      "status": "OPEN",
+      "decision_ref": "BROAUTH-ADR-010",
+      "implementation_authorized": false
+    }
+  ]
+}

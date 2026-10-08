@@ -1,0 +1,206 @@
+{
+  "schema_version": 1,
+  "numeric_targets": "OPEN_OWNER_DECISION",
+  "metrics": [
+    {
+      "id": "METRIC-01",
+      "name": "time_to_first_secure_login",
+      "methodology": "empty app to validated identity with standard OIDC library",
+      "requirement_ids": [
+        "BROAUTH-PROD-002"
+      ],
+      "target": null,
+      "evidence_status": "UNKNOWN"
+    },
+    {
+      "id": "METRIC-02",
+      "name": "integration_steps",
+      "methodology": "count manual UI, config and code steps",
+      "requirement_ids": [
+        "BROAUTH-DX-001"
+      ],
+      "target": null,
+      "evidence_status": "UNKNOWN"
+    },
+    {
+      "id": "METRIC-03",
+      "name": "configuration_values",
+      "methodology": "count required values for secure defaults",
+      "requirement_ids": [
+        "BROAUTH-DX-001"
+      ],
+      "target": null,
+      "evidence_status": "UNKNOWN"
+    },
+    {
+      "id": "METRIC-04",
+      "name": "migration_time",
+      "methodology": "time a representative competing-IdP migration end to end",
+      "requirement_ids": [
+        "BROAUTH-DX-006"
+      ],
+      "target": null,
+      "evidence_status": "UNKNOWN"
+    },
+    {
+      "id": "METRIC-05",
+      "name": "independent_oidc_clients",
+      "methodology": "distinct unrelated clients/profile results",
+      "requirement_ids": [
+        "BROAUTH-OIDC-013"
+      ],
+      "target": null,
+      "evidence_status": "UNKNOWN"
+    },
+    {
+      "id": "METRIC-06",
+      "name": "support_tickets_per_integration",
+      "methodology": "tickets per successful onboarding cohort",
+      "requirement_ids": [
+        "BROAUTH-PROD-005"
+      ],
+      "target": null,
+      "evidence_status": "UNKNOWN"
+    },
+    {
+      "id": "METRIC-07",
+      "name": "auth_error_rate",
+      "methodology": "flow error numerator/eligible attempt denominator by cause",
+      "requirement_ids": [
+        "BROAUTH-HA-001"
+      ],
+      "target": null,
+      "evidence_status": "UNKNOWN"
+    },
+    {
+      "id": "METRIC-08",
+      "name": "availability",
+      "methodology": "successful eligible flows over approved observation window",
+      "requirement_ids": [
+        "BROAUTH-HA-001"
+      ],
+      "target": null,
+      "evidence_status": "UNKNOWN"
+    },
+    {
+      "id": "METRIC-09",
+      "name": "latency_percentiles",
+      "methodology": "p50/p95/p99/p99.9 by flow and failures",
+      "requirement_ids": [
+        "BROAUTH-PERF-003"
+      ],
+      "target": null,
+      "evidence_status": "UNKNOWN"
+    },
+    {
+      "id": "METRIC-10",
+      "name": "safe_throughput",
+      "methodology": "repeated mixed-load envelope with errors/saturation margin",
+      "requirement_ids": [
+        "BROAUTH-PERF-003"
+      ],
+      "target": null,
+      "evidence_status": "UNKNOWN"
+    },
+    {
+      "id": "METRIC-11",
+      "name": "failure_recovery",
+      "methodology": "fault start to successful protected flow and state safety",
+      "requirement_ids": [
+        "BROAUTH-HA-006"
+      ],
+      "target": null,
+      "evidence_status": "UNKNOWN"
+    },
+    {
+      "id": "METRIC-12",
+      "name": "RTO_RPO",
+      "methodology": "approved target versus complete-state restore measurement",
+      "requirement_ids": [
+        "BROAUTH-HA-006"
+      ],
+      "target": null,
+      "evidence_status": "UNKNOWN"
+    },
+    {
+      "id": "METRIC-13",
+      "name": "cost_per_MAU",
+      "methodology": "fully allocated monthly cost divided by active users",
+      "requirement_ids": [
+        "BROAUTH-PERF-004"
+      ],
+      "target": null,
+      "evidence_status": "UNKNOWN"
+    },
+    {
+      "id": "METRIC-14",
+      "name": "cost_per_auth_transaction",
+      "methodology": "fully allocated monthly cost divided by successful auth transactions",
+      "requirement_ids": [
+        "BROAUTH-PERF-004"
+      ],
+      "target": null,
+      "evidence_status": "UNKNOWN"
+    },
+    {
+      "id": "METRIC-15",
+      "name": "cost_per_tenant",
+      "methodology": "allocated fixed+variable cost per Authority under approved model",
+      "requirement_ids": [
+        "BROAUTH-PERF-004"
+      ],
+      "target": null,
+      "evidence_status": "UNKNOWN"
+    },
+    {
+      "id": "METRIC-16",
+      "name": "tenant_isolation_incidents",
+      "methodology": "confirmed foreign-Authority access/key/admin/data events",
+      "requirement_ids": [
+        "BROAUTH-TENANT-011"
+      ],
+      "target": null,
+      "evidence_status": "UNKNOWN"
+    },
+    {
+      "id": "METRIC-17",
+      "name": "security_findings",
+      "methodology": "independent findings by severity and closure time",
+      "requirement_ids": [
+        "BROAUTH-TEST-007"
+      ],
+      "target": null,
+      "evidence_status": "UNKNOWN"
+    },
+    {
+      "id": "METRIC-18",
+      "name": "external_conformance",
+      "methodology": "selected official profile outcomes and exceptions",
+      "requirement_ids": [
+        "BROAUTH-OIDC-013"
+      ],
+      "target": null,
+      "evidence_status": "UNKNOWN"
+    },
+    {
+      "id": "METRIC-19",
+      "name": "independent_deployments",
+      "methodology": "number of complete reproducible unrelated operator deployments",
+      "requirement_ids": [
+        "BROAUTH-DX-003"
+      ],
+      "target": null,
+      "evidence_status": "UNKNOWN"
+    },
+    {
+      "id": "METRIC-20",
+      "name": "retention_adoption",
+      "methodology": "consented active integration cohorts and retention windows",
+      "requirement_ids": [
+        "BROAUTH-PROD-006"
+      ],
+      "target": null,
+      "evidence_status": "UNKNOWN"
+    }
+  ]
+}

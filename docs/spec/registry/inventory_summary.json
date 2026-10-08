@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "canonical_source_sha": "11dab01a999a0e8746de3b96702a3f963adf1ebe",
+  "canonical_source_tree": "c15e1b06e414a1cb4fa9b6171baefa1ecd90e135",
+  "counts": {
+    "files": 519,
+    "workspace": 11,
+    "rust": 177,
+    "env": 61,
+    "tests": 333,
+    "routes": 41,
+    "metrics": 6,
+    "symbols": 540,
+    "migrations": 27,
+    "tables": 19,
+    "indexes": 26,
+    "lock": 522,
+    "cargo": 18,
+    "compose": 13,
+    "k8s": 13,
+    "workflows": 3,
+    "actions": 52,
+    "docs": 69,
+    "fuzz": 11,
+    "guards": 15,
+    "fixtures": 2,
+    "todos": 0
+  },
+  "source_blob_sha256_index_sha256": "efcf619859d7b8275f80ba4e35c0b9cf0b6df0163a0997e2ad419f2038e26ebe",
+  "regeneration": "scripts/spec/check_spec.py regenerates Git tree files and blobs; Appendix A-F embeds deeper parser inventories",
+  "scanner_limits": [
+    "Regex candidates do not equal compiler-expanded APIs or executed tests",
+    "Binary/generated artifacts not semantically decoded",
+    "Runtime database/schema and deployed artifacts not inferred from source"
+  ]
+}

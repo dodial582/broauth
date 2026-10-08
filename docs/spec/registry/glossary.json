@@ -1,0 +1,197 @@
+{
+  "schema_version": 1,
+  "terms": [
+    {
+      "id": "TERM-BROAUTH",
+      "term": "BroAuth",
+      "definition": "Current source-bound identity/OAuth system; future managed identity and application access platform is a target.",
+      "classification": "CURRENT_DEFINITION"
+    },
+    {
+      "id": "TERM-CUSTOMER",
+      "term": "Customer",
+      "definition": "Future commercial service customer; ownership and billing policy undecided.",
+      "classification": "TARGET_CONCEPT"
+    },
+    {
+      "id": "TERM-ORGANIZATION",
+      "term": "Organization",
+      "definition": "Future administrative grouping of people/resources; relationship to Customer and Authority open.",
+      "classification": "TARGET_CONCEPT"
+    },
+    {
+      "id": "TERM-AUTHORITY",
+      "term": "Authority",
+      "definition": "Candidate future issuer and security-isolation boundary; exact issuer/storage/key scope remains open; not synonymous with a current tenant.",
+      "classification": "TARGET_CONCEPT"
+    },
+    {
+      "id": "TERM-TENANT",
+      "term": "Tenant",
+      "definition": "Generic shared-service isolation term; not a current BroAuth schema object or automatically equivalent to Authority.",
+      "classification": "TARGET_CONCEPT"
+    },
+    {
+      "id": "TERM-APPLICATION",
+      "term": "Application",
+      "definition": "Future customer product integration that uses BroAuth identity/access services.",
+      "classification": "TARGET_CONCEPT"
+    },
+    {
+      "id": "TERM-OAUTH-CLIENT",
+      "term": "OAuth Client",
+      "definition": "Registered protocol client_id, redirect and authentication policy; current registration is global.",
+      "classification": "CURRENT_DEFINITION"
+    },
+    {
+      "id": "TERM-USER",
+      "term": "User",
+      "definition": "Current account subject in global users table; future Authority/Organization identifier scope open.",
+      "classification": "CURRENT_DEFINITION"
+    },
+    {
+      "id": "TERM-CREDENTIAL",
+      "term": "Credential",
+      "definition": "OPAQUE/password or signed device credential material bound to an authentication purpose; exact type/context matters.",
+      "classification": "TARGET_CONCEPT"
+    },
+    {
+      "id": "TERM-SESSION",
+      "term": "Session",
+      "definition": "Browser or access-session state with expiration/revocation; not interchangeable with grant.",
+      "classification": "CURRENT_DEFINITION"
+    },
+    {
+      "id": "TERM-GRANT",
+      "term": "Grant",
+      "definition": "Authorization or refresh capability tied to client/user/proof key and optional resource.",
+      "classification": "CURRENT_DEFINITION"
+    },
+    {
+      "id": "TERM-RESOURCE",
+      "term": "Resource",
+      "definition": "Protected application object or API audience; future permission ownership is open.",
+      "classification": "TARGET_CONCEPT"
+    },
+    {
+      "id": "TERM-ACTION",
+      "term": "Action",
+      "definition": "Operation requested on a resource; not automatically an OAuth scope.",
+      "classification": "TARGET_CONCEPT"
+    },
+    {
+      "id": "TERM-PERMISSION",
+      "term": "Permission",
+      "definition": "Authorization to perform action on resource under policy/context; future product concept.",
+      "classification": "TARGET_CONCEPT"
+    },
+    {
+      "id": "TERM-ROLE",
+      "term": "Role",
+      "definition": "Future named permission grouping, scope and inheritance undecided.",
+      "classification": "TARGET_CONCEPT"
+    },
+    {
+      "id": "TERM-GROUP",
+      "term": "Group",
+      "definition": "Future membership grouping for policy; lifecycle and ownership undecided.",
+      "classification": "TARGET_CONCEPT"
+    },
+    {
+      "id": "TERM-ATTRIBUTE",
+      "term": "Attribute",
+      "definition": "Policy input whose source, freshness and trust must be declared.",
+      "classification": "TARGET_CONCEPT"
+    },
+    {
+      "id": "TERM-POLICY",
+      "term": "Policy",
+      "definition": "Versioned rules for authorization decisions; current optional WASM policy covers only three first-party routes.",
+      "classification": "TARGET_CONCEPT"
+    },
+    {
+      "id": "TERM-POLICYVERSION",
+      "term": "PolicyVersion",
+      "definition": "Future immutable policy identity tied to evaluation and audit.",
+      "classification": "TARGET_CONCEPT"
+    },
+    {
+      "id": "TERM-DECISIONPOINT",
+      "term": "DecisionPoint",
+      "definition": "Component computing an allow/deny result from owned policy and validated context.",
+      "classification": "TARGET_CONCEPT"
+    },
+    {
+      "id": "TERM-ENFORCEMENTPOINT",
+      "term": "EnforcementPoint",
+      "definition": "Component that applies a decision to a specific resource/action request.",
+      "classification": "TARGET_CONCEPT"
+    },
+    {
+      "id": "TERM-SIGNINGDOMAIN",
+      "term": "SigningDomain",
+      "definition": "Proposed blast-radius boundary for signing keys/shares/purpose; sharing choice open.",
+      "classification": "TARGET_CONCEPT"
+    },
+    {
+      "id": "TERM-KEYEPOCH",
+      "term": "KeyEpoch",
+      "definition": "Proposed versioned signing activation/validation lifecycle unit; current integer version is insufficient proof.",
+      "classification": "TARGET_CONCEPT"
+    },
+    {
+      "id": "TERM-CUSTOMDOMAIN",
+      "term": "CustomDomain",
+      "definition": "Future customer domain mapped to issuer/redirect/TLS lifecycle; reassignment semantics open.",
+      "classification": "TARGET_CONCEPT"
+    },
+    {
+      "id": "TERM-AUDITNAMESPACE",
+      "term": "AuditNamespace",
+      "definition": "Future ownership/access/retention boundary for audit events.",
+      "classification": "TARGET_CONCEPT"
+    },
+    {
+      "id": "TERM-QUOTANAMESPACE",
+      "term": "QuotaNamespace",
+      "definition": "Future unit for admission, billing and fairness; ownership open.",
+      "classification": "TARGET_CONCEPT"
+    },
+    {
+      "id": "TERM-COORDINATOR",
+      "term": "Coordinator",
+      "definition": "Current broauth-server process coordinating OPAQUE, OIDC, DB and FROST signing requests.",
+      "classification": "CURRENT_DEFINITION"
+    },
+    {
+      "id": "TERM-SIGNER",
+      "term": "Signer",
+      "definition": "Current separate share-holding process with bearer-authenticated DKG/signing endpoints.",
+      "classification": "CURRENT_DEFINITION"
+    },
+    {
+      "id": "TERM-OPAQUE-SETUP",
+      "term": "OPAQUE setup",
+      "definition": "Server-side OPAQUE setup material; replacing existing material may strand records.",
+      "classification": "CURRENT_DEFINITION"
+    },
+    {
+      "id": "TERM-DPOP-BINDING",
+      "term": "DPoP binding",
+      "definition": "Token/session binding to JWK thumbprint plus per-request proof, subject to HTTP/replay verification.",
+      "classification": "CURRENT_DEFINITION"
+    },
+    {
+      "id": "TERM-PRODUCTION-CANDIDATE",
+      "term": "production candidate",
+      "definition": "Specific SHA/tree and artifacts submitted to production gates, without implying those gates passed.",
+      "classification": "TARGET_CONCEPT"
+    },
+    {
+      "id": "TERM-PRODUCTION-READY",
+      "term": "production ready",
+      "definition": "Scoped owner decision after all required evidence and residual-risk review; not a CI status.",
+      "classification": "TARGET_CONCEPT"
+    }
+  ]
+}

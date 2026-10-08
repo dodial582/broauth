@@ -1,0 +1,337 @@
+{
+  "schema_version": 1,
+  "task": "TASK-022",
+  "observed_utc": "2026-09-28T01:20:09Z",
+  "method": "Independent dimension-by-dimension review of external standards/product/operational questions against repository-to-spec and requirements-to-evidence passes. Performed by the same operator in a separate pass; not a third-party security audit or independent implementation verifier.",
+  "classification_vocabulary": [
+    "COVERED",
+    "OUT_OF_SCOPE",
+    "EXPLICIT_UNKNOWN"
+  ],
+  "meaning": "COVERED means the dimension is documented with anchors, requirements and explicit gaps, never that its implementation or acceptance is complete.",
+  "dimensions": [
+    {
+      "dimension": "REPOSITORY",
+      "classification": "COVERED",
+      "human_section": "# CURRENT STATE",
+      "requirement_ids": [
+        "BROAUTH-EVIDENCE-001",
+        "BROAUTH-EVIDENCE-003"
+      ],
+      "anchors": [
+        "docs/spec/registry/coverage.json",
+        "docs/spec/BROAUTH_MASTER_SPEC.md"
+      ],
+      "rationale": "519 base-tree files, source blob identities, every workspace and inventory category are mechanically indexed.",
+      "remaining_unknowns": [
+        "Regex discovery is bounded; generated macro expansion and runtime schema are not proved."
+      ]
+    },
+    {
+      "dimension": "STANDARDS",
+      "classification": "COVERED",
+      "human_section": "# PROTOCOLS",
+      "requirement_ids": [
+        "BROAUTH-OIDC-013",
+        "BROAUTH-CRYPTO-001"
+      ],
+      "anchors": [
+        "docs/spec/registry/standards_matrix.json",
+        "docs/spec/BROAUTH_MASTER_SPEC.md"
+      ],
+      "rationale": "Authoritative current specifications, optional profiles and official certification evidence are separated.",
+      "remaining_unknowns": [
+        "No official conformance evidence; profile selection and future standard adoption remain decisions."
+      ]
+    },
+    {
+      "dimension": "AUTHENTICATION",
+      "classification": "COVERED",
+      "human_section": "# CURRENT PRODUCT",
+      "requirement_ids": [
+        "BROAUTH-AUTHN-001",
+        "BROAUTH-OIDC-003"
+      ],
+      "anchors": [
+        "docs/spec/registry/requirements.json",
+        "docs/spec/BROAUTH_MASTER_SPEC.md"
+      ],
+      "rationale": "Account, credential, session, OAuth/OIDC and recovery requirements have source/gap anchors.",
+      "remaining_unknowns": [
+        "Implemented flows are partial; internal tests are not authentication correctness proof."
+      ]
+    },
+    {
+      "dimension": "CRYPTOGRAPHY",
+      "classification": "COVERED",
+      "human_section": "# CRYPTOGRAPHY",
+      "requirement_ids": [
+        "BROAUTH-CRYPTO-001",
+        "BROAUTH-CRYPTO-007"
+      ],
+      "anchors": [
+        "docs/spec/registry/requirements.json",
+        "docs/spec/BROAUTH_MASTER_SPEC.md"
+      ],
+      "rationale": "OPAQUE, FROST, independent signer intent, crash safety, RS256 and key lifecycle remain explicit.",
+      "remaining_unknowns": [
+        "RFC compatibility, independent authorization, crash durability and custody/lifecycle acceptance are unresolved."
+      ]
+    },
+    {
+      "dimension": "AUTHORIZATION",
+      "classification": "COVERED",
+      "human_section": "# AUTHORIZATION",
+      "requirement_ids": [
+        "BROAUTH-AUTHZ-001"
+      ],
+      "anchors": [
+        "docs/spec/registry/authorization_model.json",
+        "docs/spec/BROAUTH_MASTER_SPEC.md"
+      ],
+      "rationale": "Current narrow WASM policy and TARGET application access control are distinct; no engine chosen.",
+      "remaining_unknowns": [
+        "RBAC/ABAC/ReBAC workload and commercial authorization requirements remain open."
+      ]
+    },
+    {
+      "dimension": "TENANCY",
+      "classification": "COVERED",
+      "human_section": "# AUTHORITY/TENANCY",
+      "requirement_ids": [
+        "BROAUTH-TENANT-001",
+        "BROAUTH-TENANT-003"
+      ],
+      "anchors": [
+        "docs/spec/registry/authority_model.json",
+        "docs/spec/BROAUTH_MASTER_SPEC.md"
+      ],
+      "rationale": "Sixteen TARGET concepts and OPEN Authority/issuer/SigningDomain boundaries have explicit records.",
+      "remaining_unknowns": [
+        "Current main is not multi-Authority; no isolation acceptance proof exists."
+      ]
+    },
+    {
+      "dimension": "THREAT MODEL",
+      "classification": "COVERED",
+      "human_section": "# SECURITY",
+      "requirement_ids": [
+        "BROAUTH-CRYPTO-006",
+        "BROAUTH-TENANT-001"
+      ],
+      "anchors": [
+        "docs/spec/registry/requirements.json",
+        "docs/spec/BROAUTH_MASTER_SPEC.md"
+      ],
+      "rationale": "Internet/client/customer/coordinator/signer/DB/operator/supply-chain and privacy threats are retained.",
+      "remaining_unknowns": [
+        "No independent red-team/audit acceptance; scenarios need falsification against the chosen target boundary."
+      ]
+    },
+    {
+      "dimension": "DATA",
+      "classification": "COVERED",
+      "human_section": "# DATA",
+      "requirement_ids": [
+        "BROAUTH-DATA-001"
+      ],
+      "anchors": [
+        "docs/spec/registry/inventory_summary.json",
+        "docs/spec/BROAUTH_MASTER_SPEC.md"
+      ],
+      "rationale": "27 source migrations, stores, transaction/race/cleanup behavior and future scoping are indexed.",
+      "remaining_unknowns": [
+        "Applied live schema and multi-instance/tenant correctness are unverified."
+      ]
+    },
+    {
+      "dimension": "HA/DR",
+      "classification": "COVERED",
+      "human_section": "# SCALE/HA/DR",
+      "requirement_ids": [
+        "BROAUTH-HA-003",
+        "BROAUTH-HA-004"
+      ],
+      "anchors": [
+        "docs/spec/registry/requirements.json",
+        "docs/spec/BROAUTH_MASTER_SPEC.md"
+      ],
+      "rationale": "Coordinator, signer and DB failure domains, HA, PITR, restore and RTO/RPO gates are explicit.",
+      "remaining_unknowns": [
+        "No accepted target numbers or production HA/restore proof; local runtime source is unknown."
+      ]
+    },
+    {
+      "dimension": "SUPPLY CHAIN",
+      "classification": "COVERED",
+      "human_section": "# SUPPLY CHAIN",
+      "requirement_ids": [
+        "BROAUTH-SUPPLY-004",
+        "BROAUTH-SUPPLY-009"
+      ],
+      "anchors": [
+        "docs/spec/registry/current_state.json",
+        "docs/spec/BROAUTH_MASTER_SPEC.md"
+      ],
+      "rationale": "Source-to-release chain, configured GitHub controls and HELD Task020 are separated.",
+      "remaining_unknowns": [
+        "Exact-main signed complete release, deployment digest binding and durable main release truth remain unproved."
+      ]
+    },
+    {
+      "dimension": "OPERATIONS",
+      "classification": "COVERED",
+      "human_section": "# OPERATIONS",
+      "requirement_ids": [
+        "BROAUTH-OPS-001",
+        "BROAUTH-OPS-008"
+      ],
+      "anchors": [
+        "docs/spec/registry/requirements.json",
+        "docs/spec/BROAUTH_MASTER_SPEC.md"
+      ],
+      "rationale": "TLS/proxy/issuer, secrets, configuration, readiness, telemetry, incident and upgrade controls are mapped.",
+      "remaining_unknowns": [
+        "Real ingress, availability, production topology and operator drills are not accepted."
+      ]
+    },
+    {
+      "dimension": "PERFORMANCE/ECONOMICS",
+      "classification": "COVERED",
+      "human_section": "# PERFORMANCE/ECONOMICS",
+      "requirement_ids": [
+        "BROAUTH-PERF-003"
+      ],
+      "anchors": [
+        "docs/spec/registry/product_success.json",
+        "docs/spec/BROAUTH_MASTER_SPEC.md"
+      ],
+      "rationale": "Percentiles, error rates, workload/topology, saturation, safe envelope and unit economics have measurement contracts.",
+      "remaining_unknowns": [
+        "No universal throughput/cost/SLO targets or measured production capacity are asserted."
+      ]
+    },
+    {
+      "dimension": "DX",
+      "classification": "COVERED",
+      "human_section": "# DX/ADOPTION",
+      "requirement_ids": [
+        "BROAUTH-DX-001",
+        "BROAUTH-DX-003"
+      ],
+      "anchors": [
+        "docs/spec/registry/integration_lanes.json",
+        "docs/spec/BROAUTH_MASTER_SPEC.md"
+      ],
+      "rationale": "Standard OIDC first, optional SDK, independent clients and framework lanes are requirement-backed.",
+      "remaining_unknowns": [
+        "Framework acceptance, time-to-login and measured integration friction remain unproved."
+      ]
+    },
+    {
+      "dimension": "MIGRATION",
+      "classification": "COVERED",
+      "human_section": "# DX/ADOPTION",
+      "requirement_ids": [
+        "BROAUTH-DX-004",
+        "BROAUTH-OPS-008"
+      ],
+      "anchors": [
+        "docs/spec/registry/requirements.json",
+        "docs/spec/BROAUTH_MASTER_SPEC.md"
+      ],
+      "rationale": "Identity import/export, credential portability, dual-running issuer/subject mapping, rollback and deletion need evidence.",
+      "remaining_unknowns": [
+        "No automated migration product or approved migration model; re-enrollment/OPAQUE portability unresolved."
+      ]
+    },
+    {
+      "dimension": "PRIVACY/COMPLIANCE",
+      "classification": "EXPLICIT_UNKNOWN",
+      "human_section": "# SECURITY",
+      "requirement_ids": [
+        "BROAUTH-PRIV-001",
+        "BROAUTH-PRIV-002"
+      ],
+      "anchors": [
+        "docs/spec/registry/requirements.json",
+        "docs/spec/BROAUTH_MASTER_SPEC.md"
+      ],
+      "rationale": "Privacy inventory/minimization/retention/export/deletion/custody requirements exist; legal compliance is not established.",
+      "remaining_unknowns": [
+        "Applicable jurisdictions, legal basis, subprocessors, residency, DPA and certification scope require qualified decisions."
+      ]
+    },
+    {
+      "dimension": "ACCESSIBILITY/LOCALIZATION",
+      "classification": "EXPLICIT_UNKNOWN",
+      "human_section": "# DX/ADOPTION",
+      "requirement_ids": [
+        "BROAUTH-DX-006"
+      ],
+      "anchors": [
+        "docs/spec/registry/requirements.json",
+        "docs/spec/BROAUTH_MASTER_SPEC.md"
+      ],
+      "rationale": "Accessibility/localization are explicit target requirements, separate from current browser functionality.",
+      "remaining_unknowns": [
+        "No accepted accessibility audit, language/locale matrix, RTL plan or selected compliance target exists."
+      ]
+    },
+    {
+      "dimension": "SUPPORT",
+      "classification": "COVERED",
+      "human_section": "# DX/ADOPTION",
+      "requirement_ids": [
+        "BROAUTH-PROD-005",
+        "BROAUTH-DX-009"
+      ],
+      "anchors": [
+        "docs/spec/registry/requirements.json",
+        "docs/spec/BROAUTH_MASTER_SPEC.md"
+      ],
+      "rationale": "Disclosure, diagnosability, incident/support ownership and support burden metrics are required.",
+      "remaining_unknowns": [
+        "No operated support SLA, staffed global support or accepted runbook drill is established."
+      ]
+    },
+    {
+      "dimension": "PRODUCT/ADOPTION",
+      "classification": "COVERED",
+      "human_section": "# TARGET PRODUCT",
+      "requirement_ids": [
+        "BROAUTH-PROD-002",
+        "BROAUTH-PROD-006"
+      ],
+      "anchors": [
+        "docs/spec/registry/adoption_research.json",
+        "docs/spec/BROAUTH_MASTER_SPEC.md"
+      ],
+      "rationale": "SaaS developer persona, non-goals, measured outcomes and factual competitor research remain separated from decisions.",
+      "remaining_unknowns": [
+        "Demand, willingness to pay, target numbers and adoption outcomes require research and explicit decisions."
+      ]
+    },
+    {
+      "dimension": "MULTI-AGENT GOVERNANCE",
+      "classification": "COVERED",
+      "human_section": "# MULTI-AGENT CONTRACT",
+      "requirement_ids": [
+        "BROAUTH-AGENT-001",
+        "BROAUTH-AGENT-002",
+        "BROAUTH-AGENT-003",
+        "BROAUTH-AGENT-004",
+        "BROAUTH-AGENT-005"
+      ],
+      "anchors": [
+        "docs/spec/registry/agent_control.json",
+        "docs/spec/BROAUTH_MASTER_SPEC.md"
+      ],
+      "rationale": "Exclusive leases, independent review, serialized integration and immutable bindings have machine-checkable contracts.",
+      "remaining_unknowns": [
+        "No execution scheduler or authenticated lease service is implemented; records require an accountable controller; no agents launched."
+      ]
+    }
+  ],
+  "silent_omissions": 0
+}

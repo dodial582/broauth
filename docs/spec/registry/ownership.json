@@ -1,0 +1,892 @@
+{
+  "schema_version": 1,
+  "canonical_source_sha": "11dab01a999a0e8746de3b96702a3f963adf1ebe",
+  "subsystems": [
+    {
+      "subsystem_id": "source_release",
+      "name": "source/review/release",
+      "path_patterns": [
+        ".github/workflows/**",
+        "release/**",
+        "scripts/*release*",
+        "scripts/check-action-pins.py",
+        "scripts/test-action-pins.py",
+        "docs/RELEASE_CONTROL_PLANE.md"
+      ],
+      "requirement_domains": [
+        "SUPPLY",
+        "EVIDENCE"
+      ],
+      "write_rule": "exclusive lease; exact packet OWNED_PATHS required",
+      "read_only_dependencies": [
+        "all paths outside explicit packet ownership"
+      ],
+      "requirement_ids": [
+        "BROAUTH-EVIDENCE-001",
+        "BROAUTH-EVIDENCE-002",
+        "BROAUTH-EVIDENCE-003",
+        "BROAUTH-EVIDENCE-004",
+        "BROAUTH-SUPPLY-001",
+        "BROAUTH-SUPPLY-002",
+        "BROAUTH-SUPPLY-003",
+        "BROAUTH-SUPPLY-004",
+        "BROAUTH-SUPPLY-005",
+        "BROAUTH-SUPPLY-006",
+        "BROAUTH-SUPPLY-007",
+        "BROAUTH-SUPPLY-008",
+        "BROAUTH-SUPPLY-009",
+        "BROAUTH-SUPPLY-010"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-025",
+        "BROAUTH-ADR-026",
+        "BROAUTH-ADR-030"
+      ]
+    },
+    {
+      "subsystem_id": "protocol_oidc",
+      "name": "OIDC and OAuth",
+      "path_patterns": [
+        "crates/broauth-server/src/routes/oidc/**",
+        "crates/broauth-server/src/id_token.rs"
+      ],
+      "requirement_domains": [
+        "OIDC"
+      ],
+      "write_rule": "exclusive lease; exact packet OWNED_PATHS required",
+      "read_only_dependencies": [
+        "all paths outside explicit packet ownership"
+      ],
+      "requirement_ids": [
+        "BROAUTH-OIDC-001",
+        "BROAUTH-OIDC-002",
+        "BROAUTH-OIDC-003",
+        "BROAUTH-OIDC-004",
+        "BROAUTH-OIDC-005",
+        "BROAUTH-OIDC-006",
+        "BROAUTH-OIDC-007",
+        "BROAUTH-OIDC-008",
+        "BROAUTH-OIDC-009",
+        "BROAUTH-OIDC-010",
+        "BROAUTH-OIDC-011",
+        "BROAUTH-OIDC-012",
+        "BROAUTH-OIDC-013"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-016",
+        "BROAUTH-ADR-017"
+      ]
+    },
+    {
+      "subsystem_id": "opaque",
+      "name": "OPAQUE",
+      "path_patterns": [
+        "crates/broauth-opaque/**"
+      ],
+      "requirement_domains": [
+        "CRYPTO",
+        "AUTHN"
+      ],
+      "write_rule": "exclusive lease; exact packet OWNED_PATHS required",
+      "read_only_dependencies": [
+        "all paths outside explicit packet ownership"
+      ],
+      "requirement_ids": [
+        "BROAUTH-AUTHN-001",
+        "BROAUTH-AUTHN-002",
+        "BROAUTH-AUTHN-003",
+        "BROAUTH-AUTHN-004",
+        "BROAUTH-AUTHN-005",
+        "BROAUTH-AUTHN-006",
+        "BROAUTH-AUTHN-007",
+        "BROAUTH-AUTHN-008",
+        "BROAUTH-CRYPTO-001",
+        "BROAUTH-CRYPTO-002",
+        "BROAUTH-CRYPTO-003",
+        "BROAUTH-CRYPTO-004",
+        "BROAUTH-CRYPTO-005",
+        "BROAUTH-CRYPTO-006",
+        "BROAUTH-CRYPTO-007",
+        "BROAUTH-CRYPTO-008",
+        "BROAUTH-CRYPTO-009",
+        "BROAUTH-CRYPTO-010",
+        "BROAUTH-CRYPTO-011",
+        "BROAUTH-CRYPTO-012",
+        "BROAUTH-CRYPTO-013"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-004",
+        "BROAUTH-ADR-011",
+        "BROAUTH-ADR-012",
+        "BROAUTH-ADR-013",
+        "BROAUTH-ADR-014",
+        "BROAUTH-ADR-015",
+        "BROAUTH-ADR-019"
+      ]
+    },
+    {
+      "subsystem_id": "frost_signer",
+      "name": "FROST and signer",
+      "path_patterns": [
+        "crates/broauth-frost/**",
+        "crates/broauth-signer/**",
+        "crates/broauth-signing-input/**",
+        "crates/broauth-server/src/credential.rs",
+        "crates/broauth-server/src/dkg_setup.rs"
+      ],
+      "requirement_domains": [
+        "CRYPTO"
+      ],
+      "write_rule": "exclusive lease; exact packet OWNED_PATHS required",
+      "read_only_dependencies": [
+        "all paths outside explicit packet ownership"
+      ],
+      "requirement_ids": [
+        "BROAUTH-CRYPTO-001",
+        "BROAUTH-CRYPTO-002",
+        "BROAUTH-CRYPTO-003",
+        "BROAUTH-CRYPTO-004",
+        "BROAUTH-CRYPTO-005",
+        "BROAUTH-CRYPTO-006",
+        "BROAUTH-CRYPTO-007",
+        "BROAUTH-CRYPTO-008",
+        "BROAUTH-CRYPTO-009",
+        "BROAUTH-CRYPTO-010",
+        "BROAUTH-CRYPTO-011",
+        "BROAUTH-CRYPTO-012",
+        "BROAUTH-CRYPTO-013"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-004",
+        "BROAUTH-ADR-011",
+        "BROAUTH-ADR-012",
+        "BROAUTH-ADR-013",
+        "BROAUTH-ADR-014",
+        "BROAUTH-ADR-015"
+      ]
+    },
+    {
+      "subsystem_id": "key_custody",
+      "name": "key management",
+      "path_patterns": [
+        "crates/broauth-server/src/rsa_signing.rs",
+        "crates/broauth-durable-file/**"
+      ],
+      "requirement_domains": [
+        "CRYPTO"
+      ],
+      "write_rule": "exclusive lease; exact packet OWNED_PATHS required",
+      "read_only_dependencies": [
+        "all paths outside explicit packet ownership"
+      ],
+      "requirement_ids": [
+        "BROAUTH-CRYPTO-001",
+        "BROAUTH-CRYPTO-002",
+        "BROAUTH-CRYPTO-003",
+        "BROAUTH-CRYPTO-004",
+        "BROAUTH-CRYPTO-005",
+        "BROAUTH-CRYPTO-006",
+        "BROAUTH-CRYPTO-007",
+        "BROAUTH-CRYPTO-008",
+        "BROAUTH-CRYPTO-009",
+        "BROAUTH-CRYPTO-010",
+        "BROAUTH-CRYPTO-011",
+        "BROAUTH-CRYPTO-012",
+        "BROAUTH-CRYPTO-013"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-004",
+        "BROAUTH-ADR-011",
+        "BROAUTH-ADR-012",
+        "BROAUTH-ADR-013",
+        "BROAUTH-ADR-014",
+        "BROAUTH-ADR-015"
+      ]
+    },
+    {
+      "subsystem_id": "authority_admin",
+      "name": "Authority and administration",
+      "path_patterns": [
+        "crates/broauth-server/src/routes/admin.rs",
+        "crates/broauth-server/src/routes/admin/**"
+      ],
+      "requirement_domains": [
+        "TENANT"
+      ],
+      "write_rule": "exclusive lease; exact packet OWNED_PATHS required",
+      "read_only_dependencies": [
+        "all paths outside explicit packet ownership"
+      ],
+      "requirement_ids": [
+        "BROAUTH-TENANT-001",
+        "BROAUTH-TENANT-002",
+        "BROAUTH-TENANT-003",
+        "BROAUTH-TENANT-004",
+        "BROAUTH-TENANT-005",
+        "BROAUTH-TENANT-006",
+        "BROAUTH-TENANT-007",
+        "BROAUTH-TENANT-008",
+        "BROAUTH-TENANT-009",
+        "BROAUTH-TENANT-010",
+        "BROAUTH-TENANT-011"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-005",
+        "BROAUTH-ADR-006",
+        "BROAUTH-ADR-007",
+        "BROAUTH-ADR-008",
+        "BROAUTH-ADR-009",
+        "BROAUTH-ADR-010"
+      ]
+    },
+    {
+      "subsystem_id": "authorization",
+      "name": "authorization and policy",
+      "path_patterns": [
+        "crates/broauth-policy-host/**",
+        "crates/policies/**",
+        "crates/broauth-server/src/policy.rs"
+      ],
+      "requirement_domains": [
+        "AUTHZ"
+      ],
+      "write_rule": "exclusive lease; exact packet OWNED_PATHS required",
+      "read_only_dependencies": [
+        "all paths outside explicit packet ownership"
+      ],
+      "requirement_ids": [
+        "BROAUTH-AUTHZ-001",
+        "BROAUTH-AUTHZ-002",
+        "BROAUTH-AUTHZ-003",
+        "BROAUTH-AUTHZ-004",
+        "BROAUTH-AUTHZ-005",
+        "BROAUTH-AUTHZ-006",
+        "BROAUTH-AUTHZ-007",
+        "BROAUTH-AUTHZ-008",
+        "BROAUTH-AUTHZ-009",
+        "BROAUTH-AUTHZ-010",
+        "BROAUTH-AUTHZ-011"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-020",
+        "BROAUTH-ADR-021",
+        "BROAUTH-ADR-022"
+      ]
+    },
+    {
+      "subsystem_id": "database_schema",
+      "name": "schema and repositories",
+      "path_patterns": [
+        "crates/broauth-server/migrations/**",
+        "crates/broauth-server/.sqlx/**",
+        "crates/broauth-server/src/repository/**"
+      ],
+      "requirement_domains": [
+        "DATA",
+        "TENANT"
+      ],
+      "write_rule": "exclusive lease; exact packet OWNED_PATHS required",
+      "read_only_dependencies": [
+        "all paths outside explicit packet ownership"
+      ],
+      "requirement_ids": [
+        "BROAUTH-TENANT-001",
+        "BROAUTH-TENANT-002",
+        "BROAUTH-TENANT-003",
+        "BROAUTH-TENANT-004",
+        "BROAUTH-TENANT-005",
+        "BROAUTH-TENANT-006",
+        "BROAUTH-TENANT-007",
+        "BROAUTH-TENANT-008",
+        "BROAUTH-TENANT-009",
+        "BROAUTH-TENANT-010",
+        "BROAUTH-TENANT-011",
+        "BROAUTH-DATA-001",
+        "BROAUTH-DATA-002",
+        "BROAUTH-DATA-003",
+        "BROAUTH-DATA-004",
+        "BROAUTH-DATA-005",
+        "BROAUTH-DATA-006",
+        "BROAUTH-DATA-007"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-003",
+        "BROAUTH-ADR-005",
+        "BROAUTH-ADR-006",
+        "BROAUTH-ADR-007",
+        "BROAUTH-ADR-008",
+        "BROAUTH-ADR-009",
+        "BROAUTH-ADR-010"
+      ]
+    },
+    {
+      "subsystem_id": "sessions_tokens",
+      "name": "sessions/tokens",
+      "path_patterns": [
+        "crates/broauth-server/src/routes/session.rs",
+        "crates/broauth-server/src/routes/login.rs",
+        "crates/broauth-token/**"
+      ],
+      "requirement_domains": [
+        "AUTHN",
+        "OIDC"
+      ],
+      "write_rule": "exclusive lease; exact packet OWNED_PATHS required",
+      "read_only_dependencies": [
+        "all paths outside explicit packet ownership"
+      ],
+      "requirement_ids": [
+        "BROAUTH-AUTHN-001",
+        "BROAUTH-AUTHN-002",
+        "BROAUTH-AUTHN-003",
+        "BROAUTH-AUTHN-004",
+        "BROAUTH-AUTHN-005",
+        "BROAUTH-AUTHN-006",
+        "BROAUTH-AUTHN-007",
+        "BROAUTH-AUTHN-008",
+        "BROAUTH-OIDC-001",
+        "BROAUTH-OIDC-002",
+        "BROAUTH-OIDC-003",
+        "BROAUTH-OIDC-004",
+        "BROAUTH-OIDC-005",
+        "BROAUTH-OIDC-006",
+        "BROAUTH-OIDC-007",
+        "BROAUTH-OIDC-008",
+        "BROAUTH-OIDC-009",
+        "BROAUTH-OIDC-010",
+        "BROAUTH-OIDC-011",
+        "BROAUTH-OIDC-012",
+        "BROAUTH-OIDC-013"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-016",
+        "BROAUTH-ADR-017",
+        "BROAUTH-ADR-019"
+      ]
+    },
+    {
+      "subsystem_id": "dpop_proxy",
+      "name": "DPoP and proxy",
+      "path_patterns": [
+        "crates/broauth-server/src/dpop.rs",
+        "crates/broauth-server/src/rate_limit.rs",
+        "docker/nginx/**"
+      ],
+      "requirement_domains": [
+        "DPOP",
+        "OPS"
+      ],
+      "write_rule": "exclusive lease; exact packet OWNED_PATHS required",
+      "read_only_dependencies": [
+        "all paths outside explicit packet ownership"
+      ],
+      "requirement_ids": [
+        "BROAUTH-DPOP-001",
+        "BROAUTH-DPOP-002",
+        "BROAUTH-DPOP-003",
+        "BROAUTH-DPOP-004",
+        "BROAUTH-DPOP-005",
+        "BROAUTH-DPOP-006",
+        "BROAUTH-OPS-001",
+        "BROAUTH-OPS-002",
+        "BROAUTH-OPS-003",
+        "BROAUTH-OPS-004",
+        "BROAUTH-OPS-005",
+        "BROAUTH-OPS-006",
+        "BROAUTH-OPS-007",
+        "BROAUTH-OPS-008",
+        "BROAUTH-OPS-009"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-024"
+      ]
+    },
+    {
+      "subsystem_id": "sdk",
+      "name": "SDK",
+      "path_patterns": [
+        "sdk/**"
+      ],
+      "requirement_domains": [
+        "DX"
+      ],
+      "write_rule": "exclusive lease; exact packet OWNED_PATHS required",
+      "read_only_dependencies": [
+        "all paths outside explicit packet ownership"
+      ],
+      "requirement_ids": [
+        "BROAUTH-DX-001",
+        "BROAUTH-DX-002",
+        "BROAUTH-DX-003",
+        "BROAUTH-DX-004",
+        "BROAUTH-DX-005",
+        "BROAUTH-DX-006",
+        "BROAUTH-DX-007",
+        "BROAUTH-DX-008",
+        "BROAUTH-DX-009"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-002",
+        "BROAUTH-ADR-018"
+      ]
+    },
+    {
+      "subsystem_id": "browser",
+      "name": "browser and WASM",
+      "path_patterns": [
+        "crates/broauth-web/**",
+        "tests/e2e-browser/**"
+      ],
+      "requirement_domains": [
+        "DX",
+        "OIDC"
+      ],
+      "write_rule": "exclusive lease; exact packet OWNED_PATHS required",
+      "read_only_dependencies": [
+        "all paths outside explicit packet ownership"
+      ],
+      "requirement_ids": [
+        "BROAUTH-OIDC-001",
+        "BROAUTH-OIDC-002",
+        "BROAUTH-OIDC-003",
+        "BROAUTH-OIDC-004",
+        "BROAUTH-OIDC-005",
+        "BROAUTH-OIDC-006",
+        "BROAUTH-OIDC-007",
+        "BROAUTH-OIDC-008",
+        "BROAUTH-OIDC-009",
+        "BROAUTH-OIDC-010",
+        "BROAUTH-OIDC-011",
+        "BROAUTH-OIDC-012",
+        "BROAUTH-OIDC-013",
+        "BROAUTH-DX-001",
+        "BROAUTH-DX-002",
+        "BROAUTH-DX-003",
+        "BROAUTH-DX-004",
+        "BROAUTH-DX-005",
+        "BROAUTH-DX-006",
+        "BROAUTH-DX-007",
+        "BROAUTH-DX-008",
+        "BROAUTH-DX-009"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-002",
+        "BROAUTH-ADR-016",
+        "BROAUTH-ADR-017",
+        "BROAUTH-ADR-018"
+      ]
+    },
+    {
+      "subsystem_id": "deployment",
+      "name": "deployment/Kubernetes",
+      "path_patterns": [
+        "deploy/**",
+        "docker/**",
+        "docker-compose*.yml"
+      ],
+      "requirement_domains": [
+        "OPS",
+        "HA",
+        "SUPPLY"
+      ],
+      "write_rule": "exclusive lease; exact packet OWNED_PATHS required",
+      "read_only_dependencies": [
+        "all paths outside explicit packet ownership"
+      ],
+      "requirement_ids": [
+        "BROAUTH-SUPPLY-001",
+        "BROAUTH-SUPPLY-002",
+        "BROAUTH-SUPPLY-003",
+        "BROAUTH-SUPPLY-004",
+        "BROAUTH-SUPPLY-005",
+        "BROAUTH-SUPPLY-006",
+        "BROAUTH-SUPPLY-007",
+        "BROAUTH-SUPPLY-008",
+        "BROAUTH-SUPPLY-009",
+        "BROAUTH-SUPPLY-010",
+        "BROAUTH-HA-001",
+        "BROAUTH-HA-002",
+        "BROAUTH-HA-003",
+        "BROAUTH-HA-004",
+        "BROAUTH-HA-005",
+        "BROAUTH-HA-006",
+        "BROAUTH-HA-007",
+        "BROAUTH-OPS-001",
+        "BROAUTH-OPS-002",
+        "BROAUTH-OPS-003",
+        "BROAUTH-OPS-004",
+        "BROAUTH-OPS-005",
+        "BROAUTH-OPS-006",
+        "BROAUTH-OPS-007",
+        "BROAUTH-OPS-008",
+        "BROAUTH-OPS-009"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-023",
+        "BROAUTH-ADR-024",
+        "BROAUTH-ADR-025",
+        "BROAUTH-ADR-026"
+      ]
+    },
+    {
+      "subsystem_id": "observability",
+      "name": "observability/operations",
+      "path_patterns": [
+        "crates/broauth-serve/**",
+        "crates/broauth-server/src/metrics.rs",
+        "docs/OPERATIONS.md",
+        "docs/RUNBOOK.md"
+      ],
+      "requirement_domains": [
+        "OPS"
+      ],
+      "write_rule": "exclusive lease; exact packet OWNED_PATHS required",
+      "read_only_dependencies": [
+        "all paths outside explicit packet ownership"
+      ],
+      "requirement_ids": [
+        "BROAUTH-OPS-001",
+        "BROAUTH-OPS-002",
+        "BROAUTH-OPS-003",
+        "BROAUTH-OPS-004",
+        "BROAUTH-OPS-005",
+        "BROAUTH-OPS-006",
+        "BROAUTH-OPS-007",
+        "BROAUTH-OPS-008",
+        "BROAUTH-OPS-009"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-024"
+      ]
+    },
+    {
+      "subsystem_id": "examples",
+      "name": "examples/interop",
+      "path_patterns": [
+        "examples/**",
+        "dev-resource-servers/**"
+      ],
+      "requirement_domains": [
+        "DX",
+        "TEST"
+      ],
+      "write_rule": "exclusive lease; exact packet OWNED_PATHS required",
+      "read_only_dependencies": [
+        "all paths outside explicit packet ownership"
+      ],
+      "requirement_ids": [
+        "BROAUTH-DX-001",
+        "BROAUTH-DX-002",
+        "BROAUTH-DX-003",
+        "BROAUTH-DX-004",
+        "BROAUTH-DX-005",
+        "BROAUTH-DX-006",
+        "BROAUTH-DX-007",
+        "BROAUTH-DX-008",
+        "BROAUTH-DX-009",
+        "BROAUTH-TEST-001",
+        "BROAUTH-TEST-002",
+        "BROAUTH-TEST-003",
+        "BROAUTH-TEST-004",
+        "BROAUTH-TEST-005",
+        "BROAUTH-TEST-006",
+        "BROAUTH-TEST-007"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-002",
+        "BROAUTH-ADR-018"
+      ]
+    },
+    {
+      "subsystem_id": "test_tooling",
+      "name": "test/fuzz/guards",
+      "path_patterns": [
+        "tests/**",
+        "tools/**",
+        "scripts/**"
+      ],
+      "requirement_domains": [
+        "TEST"
+      ],
+      "write_rule": "exclusive lease; exact packet OWNED_PATHS required",
+      "read_only_dependencies": [
+        "all paths outside explicit packet ownership"
+      ],
+      "requirement_ids": [
+        "BROAUTH-TEST-001",
+        "BROAUTH-TEST-002",
+        "BROAUTH-TEST-003",
+        "BROAUTH-TEST-004",
+        "BROAUTH-TEST-005",
+        "BROAUTH-TEST-006",
+        "BROAUTH-TEST-007"
+      ],
+      "decision_ids": []
+    },
+    {
+      "subsystem_id": "docs_dex",
+      "name": "docs/DX/evidence",
+      "path_patterns": [
+        "docs/**",
+        "README.md",
+        "QUICKSTART.md",
+        "SECURITY.md",
+        ".claude/**"
+      ],
+      "requirement_domains": [
+        "DX",
+        "EVIDENCE"
+      ],
+      "write_rule": "exclusive lease; exact packet OWNED_PATHS required",
+      "read_only_dependencies": [
+        "all paths outside explicit packet ownership"
+      ],
+      "requirement_ids": [
+        "BROAUTH-EVIDENCE-001",
+        "BROAUTH-EVIDENCE-002",
+        "BROAUTH-EVIDENCE-003",
+        "BROAUTH-EVIDENCE-004",
+        "BROAUTH-DX-001",
+        "BROAUTH-DX-002",
+        "BROAUTH-DX-003",
+        "BROAUTH-DX-004",
+        "BROAUTH-DX-005",
+        "BROAUTH-DX-006",
+        "BROAUTH-DX-007",
+        "BROAUTH-DX-008",
+        "BROAUTH-DX-009"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-002",
+        "BROAUTH-ADR-018",
+        "BROAUTH-ADR-030"
+      ]
+    },
+    {
+      "subsystem_id": "build_root",
+      "name": "build/config/legal",
+      "path_patterns": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "deny.toml",
+        ".dockerignore",
+        ".gitignore",
+        ".vscode/**",
+        "LICENSE-*"
+      ],
+      "requirement_domains": [
+        "SUPPLY"
+      ],
+      "write_rule": "exclusive lease; exact packet OWNED_PATHS required",
+      "read_only_dependencies": [
+        "all paths outside explicit packet ownership"
+      ],
+      "requirement_ids": [
+        "BROAUTH-SUPPLY-001",
+        "BROAUTH-SUPPLY-002",
+        "BROAUTH-SUPPLY-003",
+        "BROAUTH-SUPPLY-004",
+        "BROAUTH-SUPPLY-005",
+        "BROAUTH-SUPPLY-006",
+        "BROAUTH-SUPPLY-007",
+        "BROAUTH-SUPPLY-008",
+        "BROAUTH-SUPPLY-009",
+        "BROAUTH-SUPPLY-010"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-025",
+        "BROAUTH-ADR-026"
+      ]
+    },
+    {
+      "subsystem_id": "cli",
+      "name": "CLI integration and local client",
+      "path_patterns": [
+        "crates/broauth-cli/**"
+      ],
+      "requirement_domains": [
+        "DX",
+        "AUTHN"
+      ],
+      "write_rule": "exclusive lease; exact packet OWNED_PATHS required",
+      "read_only_dependencies": [
+        "all paths outside explicit packet ownership"
+      ],
+      "requirement_ids": [
+        "BROAUTH-AUTHN-001",
+        "BROAUTH-AUTHN-002",
+        "BROAUTH-AUTHN-003",
+        "BROAUTH-AUTHN-004",
+        "BROAUTH-AUTHN-005",
+        "BROAUTH-AUTHN-006",
+        "BROAUTH-AUTHN-007",
+        "BROAUTH-AUTHN-008",
+        "BROAUTH-DX-001",
+        "BROAUTH-DX-002",
+        "BROAUTH-DX-003",
+        "BROAUTH-DX-004",
+        "BROAUTH-DX-005",
+        "BROAUTH-DX-006",
+        "BROAUTH-DX-007",
+        "BROAUTH-DX-008",
+        "BROAUTH-DX-009"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-002",
+        "BROAUTH-ADR-018",
+        "BROAUTH-ADR-019"
+      ]
+    },
+    {
+      "subsystem_id": "server_account",
+      "name": "account registration, recovery and factors",
+      "path_patterns": [
+        "crates/broauth-server/src/routes/recovery.rs",
+        "crates/broauth-server/src/routes/register.rs",
+        "crates/broauth-server/src/routes/totp.rs",
+        "crates/broauth-server/src/totp.rs"
+      ],
+      "requirement_domains": [
+        "AUTHN"
+      ],
+      "write_rule": "exclusive lease; exact packet OWNED_PATHS required",
+      "read_only_dependencies": [
+        "all paths outside explicit packet ownership"
+      ],
+      "requirement_ids": [
+        "BROAUTH-AUTHN-001",
+        "BROAUTH-AUTHN-002",
+        "BROAUTH-AUTHN-003",
+        "BROAUTH-AUTHN-004",
+        "BROAUTH-AUTHN-005",
+        "BROAUTH-AUTHN-006",
+        "BROAUTH-AUTHN-007",
+        "BROAUTH-AUTHN-008"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-019"
+      ]
+    },
+    {
+      "subsystem_id": "server_tests",
+      "name": "coordinator integration and live test source",
+      "path_patterns": [
+        "crates/broauth-server/tests/**"
+      ],
+      "requirement_domains": [
+        "TEST"
+      ],
+      "write_rule": "exclusive lease; exact packet OWNED_PATHS required",
+      "read_only_dependencies": [
+        "all paths outside explicit packet ownership"
+      ],
+      "requirement_ids": [
+        "BROAUTH-TEST-001",
+        "BROAUTH-TEST-002",
+        "BROAUTH-TEST-003",
+        "BROAUTH-TEST-004",
+        "BROAUTH-TEST-005",
+        "BROAUTH-TEST-006",
+        "BROAUTH-TEST-007"
+      ],
+      "decision_ids": []
+    },
+    {
+      "subsystem_id": "server_fuzz",
+      "name": "coordinator fuzz targets",
+      "path_patterns": [
+        "crates/broauth-server/fuzz/**"
+      ],
+      "requirement_domains": [
+        "TEST",
+        "OIDC"
+      ],
+      "write_rule": "exclusive lease; exact packet OWNED_PATHS required",
+      "read_only_dependencies": [
+        "all paths outside explicit packet ownership"
+      ],
+      "requirement_ids": [
+        "BROAUTH-OIDC-001",
+        "BROAUTH-OIDC-002",
+        "BROAUTH-OIDC-003",
+        "BROAUTH-OIDC-004",
+        "BROAUTH-OIDC-005",
+        "BROAUTH-OIDC-006",
+        "BROAUTH-OIDC-007",
+        "BROAUTH-OIDC-008",
+        "BROAUTH-OIDC-009",
+        "BROAUTH-OIDC-010",
+        "BROAUTH-OIDC-011",
+        "BROAUTH-OIDC-012",
+        "BROAUTH-OIDC-013",
+        "BROAUTH-TEST-001",
+        "BROAUTH-TEST-002",
+        "BROAUTH-TEST-003",
+        "BROAUTH-TEST-004",
+        "BROAUTH-TEST-005",
+        "BROAUTH-TEST-006",
+        "BROAUTH-TEST-007"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-016",
+        "BROAUTH-ADR-017"
+      ]
+    },
+    {
+      "subsystem_id": "server_core",
+      "name": "coordinator core, configuration and remaining routes",
+      "path_patterns": [
+        "crates/broauth-server/**"
+      ],
+      "requirement_domains": [
+        "AUTHN",
+        "OIDC",
+        "OPS"
+      ],
+      "write_rule": "exclusive lease; exact packet OWNED_PATHS required",
+      "read_only_dependencies": [
+        "all paths outside explicit packet ownership"
+      ],
+      "requirement_ids": [
+        "BROAUTH-AUTHN-001",
+        "BROAUTH-AUTHN-002",
+        "BROAUTH-AUTHN-003",
+        "BROAUTH-AUTHN-004",
+        "BROAUTH-AUTHN-005",
+        "BROAUTH-AUTHN-006",
+        "BROAUTH-AUTHN-007",
+        "BROAUTH-AUTHN-008",
+        "BROAUTH-OIDC-001",
+        "BROAUTH-OIDC-002",
+        "BROAUTH-OIDC-003",
+        "BROAUTH-OIDC-004",
+        "BROAUTH-OIDC-005",
+        "BROAUTH-OIDC-006",
+        "BROAUTH-OIDC-007",
+        "BROAUTH-OIDC-008",
+        "BROAUTH-OIDC-009",
+        "BROAUTH-OIDC-010",
+        "BROAUTH-OIDC-011",
+        "BROAUTH-OIDC-012",
+        "BROAUTH-OIDC-013",
+        "BROAUTH-OPS-001",
+        "BROAUTH-OPS-002",
+        "BROAUTH-OPS-003",
+        "BROAUTH-OPS-004",
+        "BROAUTH-OPS-005",
+        "BROAUTH-OPS-006",
+        "BROAUTH-OPS-007",
+        "BROAUTH-OPS-008",
+        "BROAUTH-OPS-009"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-016",
+        "BROAUTH-ADR-017",
+        "BROAUTH-ADR-019",
+        "BROAUTH-ADR-024"
+      ]
+    }
+  ],
+  "conflict_rule": "Any intersecting path patterns or exact paths require integration-controller serialization; no implicit shared write."
+}

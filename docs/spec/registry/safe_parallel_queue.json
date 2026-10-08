@@ -1,0 +1,182 @@
+{
+  "schema_version": 1,
+  "execution_authorized": false,
+  "tasks": [
+    {
+      "id": "RESEARCH-STANDARDS",
+      "title": "Authoritative standards section extraction and applicability",
+      "concurrency_class": "READ_ONLY_RESEARCH",
+      "requirement_ids": [
+        "BROAUTH-OIDC-013"
+      ],
+      "owned_paths": [],
+      "forbidden_actions": [
+        "repository writes",
+        "runtime mutation",
+        "GitHub mutation",
+        "architectural decision by inference"
+      ],
+      "output": "evidence, conflicts, unknowns and falsification plan"
+    },
+    {
+      "id": "RESEARCH-CONFORMANCE",
+      "title": "Official OpenID harness preparation, no certification claim",
+      "concurrency_class": "READ_ONLY_RESEARCH",
+      "requirement_ids": [
+        "BROAUTH-OIDC-013"
+      ],
+      "owned_paths": [],
+      "forbidden_actions": [
+        "repository writes",
+        "runtime mutation",
+        "GitHub mutation",
+        "architectural decision by inference"
+      ],
+      "output": "evidence, conflicts, unknowns and falsification plan"
+    },
+    {
+      "id": "RESEARCH-CLIENTS",
+      "title": "Independent client-library matrix and test design",
+      "concurrency_class": "READ_ONLY_RESEARCH",
+      "requirement_ids": [
+        "BROAUTH-DX-003"
+      ],
+      "owned_paths": [],
+      "forbidden_actions": [
+        "repository writes",
+        "runtime mutation",
+        "GitHub mutation",
+        "architectural decision by inference"
+      ],
+      "output": "evidence, conflicts, unknowns and falsification plan"
+    },
+    {
+      "id": "RESEARCH-FIXTURES",
+      "title": "Adversarial test-fixture inventory only",
+      "concurrency_class": "READ_ONLY_RESEARCH",
+      "requirement_ids": [
+        "BROAUTH-TEST-002"
+      ],
+      "owned_paths": [],
+      "forbidden_actions": [
+        "repository writes",
+        "runtime mutation",
+        "GitHub mutation",
+        "architectural decision by inference"
+      ],
+      "output": "evidence, conflicts, unknowns and falsification plan"
+    },
+    {
+      "id": "RESEARCH-OBS",
+      "title": "Observability/SLO inventory",
+      "concurrency_class": "READ_ONLY_RESEARCH",
+      "requirement_ids": [
+        "BROAUTH-OPS-005"
+      ],
+      "owned_paths": [],
+      "forbidden_actions": [
+        "repository writes",
+        "runtime mutation",
+        "GitHub mutation",
+        "architectural decision by inference"
+      ],
+      "output": "evidence, conflicts, unknowns and falsification plan"
+    },
+    {
+      "id": "RESEARCH-PERF",
+      "title": "Representative performance methodology",
+      "concurrency_class": "READ_ONLY_RESEARCH",
+      "requirement_ids": [
+        "BROAUTH-PERF-003"
+      ],
+      "owned_paths": [],
+      "forbidden_actions": [
+        "repository writes",
+        "runtime mutation",
+        "GitHub mutation",
+        "architectural decision by inference"
+      ],
+      "output": "evidence, conflicts, unknowns and falsification plan"
+    },
+    {
+      "id": "RESEARCH-SDK",
+      "title": "Framework integration research",
+      "concurrency_class": "READ_ONLY_RESEARCH",
+      "requirement_ids": [
+        "BROAUTH-DX-003"
+      ],
+      "owned_paths": [],
+      "forbidden_actions": [
+        "repository writes",
+        "runtime mutation",
+        "GitHub mutation",
+        "architectural decision by inference"
+      ],
+      "output": "evidence, conflicts, unknowns and falsification plan"
+    },
+    {
+      "id": "RESEARCH-MIGRATION",
+      "title": "IdP migration research",
+      "concurrency_class": "READ_ONLY_RESEARCH",
+      "requirement_ids": [
+        "BROAUTH-DX-004"
+      ],
+      "owned_paths": [],
+      "forbidden_actions": [
+        "repository writes",
+        "runtime mutation",
+        "GitHub mutation",
+        "architectural decision by inference"
+      ],
+      "output": "evidence, conflicts, unknowns and falsification plan"
+    },
+    {
+      "id": "RESEARCH-COMPETITORS",
+      "title": "Factual capability/integration inventory",
+      "concurrency_class": "READ_ONLY_RESEARCH",
+      "requirement_ids": [
+        "BROAUTH-PROD-006"
+      ],
+      "owned_paths": [],
+      "forbidden_actions": [
+        "repository writes",
+        "runtime mutation",
+        "GitHub mutation",
+        "architectural decision by inference"
+      ],
+      "output": "evidence, conflicts, unknowns and falsification plan"
+    },
+    {
+      "id": "RESEARCH-ACCESSIBILITY",
+      "title": "Accessibility test framework",
+      "concurrency_class": "READ_ONLY_RESEARCH",
+      "requirement_ids": [
+        "BROAUTH-DX-006"
+      ],
+      "owned_paths": [],
+      "forbidden_actions": [
+        "repository writes",
+        "runtime mutation",
+        "GitHub mutation",
+        "architectural decision by inference"
+      ],
+      "output": "evidence, conflicts, unknowns and falsification plan"
+    },
+    {
+      "id": "RESEARCH-THREAT",
+      "title": "Authority and crypto threat-model counterexamples",
+      "concurrency_class": "READ_ONLY_RESEARCH",
+      "requirement_ids": [
+        "BROAUTH-TENANT-001"
+      ],
+      "owned_paths": [],
+      "forbidden_actions": [
+        "repository writes",
+        "runtime mutation",
+        "GitHub mutation",
+        "architectural decision by inference"
+      ],
+      "output": "evidence, conflicts, unknowns and falsification plan"
+    }
+  ]
+}

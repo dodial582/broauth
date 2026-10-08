@@ -1,0 +1,168 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BroAuth agent result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "FACTS",
+    "BASE",
+    "REQUIREMENTS",
+    "CHANGE",
+    "INVARIANTS",
+    "FALSIFICATION",
+    "TESTS",
+    "RUNTIME_EVIDENCE",
+    "EXTERNAL_EVIDENCE",
+    "DEPENDENCIES",
+    "RISKS",
+    "UNKNOWN",
+    "NEXT"
+  ],
+  "properties": {
+    "FACTS": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "BASE": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "TASK_ID",
+        "CANONICAL_BASE_SHA",
+        "CANONICAL_TREE",
+        "SPEC_VERSION",
+        "SPEC_SHA256",
+        "REGISTRY_BUNDLE_SHA256"
+      ],
+      "properties": {
+        "TASK_ID": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[A-Z0-9][A-Z0-9_-]+$"
+        },
+        "CANONICAL_BASE_SHA": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "CANONICAL_TREE": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "SPEC_VERSION": {
+          "type": "string",
+          "minLength": 1
+        },
+        "SPEC_SHA256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "REGISTRY_BUNDLE_SHA256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "REQUIREMENTS": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "CHANGE": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "patch_sha256",
+        "requirement_ids",
+        "decision_ids",
+        "owned_paths"
+      ],
+      "properties": {
+        "patch_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "requirement_ids": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "decision_ids": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "owned_paths": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "INVARIANTS": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "FALSIFICATION": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "TESTS": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "RUNTIME_EVIDENCE": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "EXTERNAL_EVIDENCE": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "DEPENDENCIES": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "RISKS": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "UNKNOWN": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "NEXT": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

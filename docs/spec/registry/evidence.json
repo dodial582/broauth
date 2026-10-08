@@ -1,0 +1,174 @@
+{
+  "schema_version": 1,
+  "canonical_source_sha": "11dab01a999a0e8746de3b96702a3f963adf1ebe",
+  "evidence_types": [
+    "FACT",
+    "SOURCE_EVIDENCE",
+    "TEST_EVIDENCE",
+    "LIVE_EVIDENCE",
+    "EXTERNAL_STANDARD",
+    "INFERENCE",
+    "DESIGN_PROPOSAL",
+    "DECISION",
+    "UNKNOWN"
+  ],
+  "entries": [
+    {
+      "evidence_id": "SRC-MAIN-TREE",
+      "kind": "SOURCE_EVIDENCE",
+      "source_sha": "11dab01a999a0e8746de3b96702a3f963adf1ebe",
+      "observation": "git ls-tree -r 11dab01a999a0e8746de3b96702a3f963adf1ebe",
+      "conclusion_and_limit": "Main tree includes 519 tracked files; source behavior needs review.",
+      "observed_utc": "2026-09-27T22:58:34Z",
+      "native_exit": 0,
+      "immutable_artifact_sha256": null,
+      "requirement_ids": []
+    },
+    {
+      "evidence_id": "LIVE-MAIN-REF-2026-09-27",
+      "kind": "LIVE_EVIDENCE",
+      "source_sha": "11dab01a999a0e8746de3b96702a3f963adf1ebe",
+      "observation": "git ls-remote and GET /git/ref/heads/main",
+      "conclusion_and_limit": "SHA/tree matched at observation.",
+      "observed_utc": "2026-09-27T22:58:34Z",
+      "native_exit": 0,
+      "immutable_artifact_sha256": null,
+      "requirement_ids": []
+    },
+    {
+      "evidence_id": "LIVE-MAIN-CI-2026-09-27",
+      "kind": "LIVE_EVIDENCE",
+      "source_sha": "11dab01a999a0e8746de3b96702a3f963adf1ebe",
+      "observation": "GET /actions/runs/36331154605/jobs",
+      "conclusion_and_limit": "14/14 native job conclusions success; not release/conformance.",
+      "observed_utc": "2026-09-27T22:58:34Z",
+      "native_exit": 0,
+      "immutable_artifact_sha256": null,
+      "requirement_ids": []
+    },
+    {
+      "evidence_id": "LIVE-GH-CONTROLS-2026-09-27",
+      "kind": "LIVE_EVIDENCE",
+      "source_sha": "11dab01a999a0e8746de3b96702a3f963adf1ebe",
+      "observation": "GET /actions/permissions; /actions/permissions/workflow; /branches/main/protection",
+      "conclusion_and_limit": "Configured controls only; enforcement unknown.",
+      "observed_utc": "2026-09-27T22:58:34Z",
+      "native_exit": 0,
+      "immutable_artifact_sha256": null,
+      "requirement_ids": []
+    },
+    {
+      "evidence_id": "LIVE-RELEASE-2026-09-27",
+      "kind": "LIVE_EVIDENCE",
+      "source_sha": "1ed72913a712f94c0cfbfda598466e4420fcf7e7",
+      "observation": "GET /actions/runs/36150628486",
+      "conclusion_and_limit": "Historical failed release; no complete signed main release established.",
+      "observed_utc": "2026-09-27T22:58:34Z",
+      "native_exit": null,
+      "immutable_artifact_sha256": null,
+      "requirement_ids": []
+    },
+    {
+      "evidence_id": "HELD-T020-SOURCE",
+      "kind": "SOURCE_EVIDENCE",
+      "source_sha": "a56b4ec4508423f678de1ce50bb574a9e7f425be",
+      "observation": "git rev-parse hardening/durable-release-set^{tree}; git status --short",
+      "conclusion_and_limit": "Two held commits on clean branch; no main integration.",
+      "observed_utc": "2026-09-27T22:58:34Z",
+      "native_exit": 0,
+      "immutable_artifact_sha256": null,
+      "requirement_ids": []
+    },
+    {
+      "evidence_id": "LIVE-DOCKER-2026-09-27",
+      "kind": "LIVE_EVIDENCE",
+      "source_sha": "UNKNOWN",
+      "observation": "docker ps -a; docker volume ls",
+      "conclusion_and_limit": "Old Compose containers and named volumes; source/applied schema not proved.",
+      "observed_utc": "2026-09-27T22:58:34Z",
+      "native_exit": null,
+      "immutable_artifact_sha256": null,
+      "requirement_ids": []
+    },
+    {
+      "evidence_id": "SRC-STANDARDS-2026-09-27",
+      "kind": "EXTERNAL_STANDARD",
+      "source_sha": "N/A",
+      "observation": "RFC Editor and OpenID Foundation primary specification pages",
+      "conclusion_and_limit": "Requirements/applicability only; no BroAuth conformance claim.",
+      "observed_utc": "2026-09-27T22:58:34Z",
+      "native_exit": 0,
+      "immutable_artifact_sha256": null,
+      "requirement_ids": []
+    },
+    {
+      "evidence_id": "LIVE-SPEC-PRESERVATION-T021",
+      "kind": "LIVE_EVIDENCE",
+      "source_sha": "11dab01a999a0e8746de3b96702a3f963adf1ebe",
+      "observation": "Read-only worktree/index/tracked-byte and Docker Id/image/mount/start comparisons",
+      "conclusion_and_limit": "All six preserved worktrees match checkpoint; 8 full Docker IDs and image/mount/start metadata unchanged. Initial short/full ID comparison bug is explicitly recorded; runtime source provenance remains unknown.",
+      "observed_utc": "2026-09-27T23:18:40.510805+00:00",
+      "native_exit": 0,
+      "immutable_artifact_sha256": null,
+      "requirement_ids": [
+        "BROAUTH-EVIDENCE-001",
+        "BROAUTH-AGENT-003"
+      ],
+      "artifact_path": "docs/spec/registry/preservation_report.json"
+    },
+    {
+      "evidence_id": "HISTORICAL-MASTER-INPUT",
+      "kind": "FACT",
+      "source_sha": "11dab01a999a0e8746de3b96702a3f963adf1ebe",
+      "observation": "Input handoff SHA-256 before Task021 copy",
+      "conclusion_and_limit": "Prior handoff is research input, not automatically current accepted specification. Essential source/remote facts retained and revalidated; local statuses converted conservatively.",
+      "observed_utc": "2026-09-27T22:35:40Z",
+      "native_exit": 0,
+      "immutable_artifact_sha256": "0fe5b04c5eac4c0f3b6c4d548d8f519cf861a6fb45740ef9dd6a4ee7ef86d9ad",
+      "requirement_ids": [
+        "BROAUTH-EVIDENCE-002"
+      ]
+    },
+    {
+      "evidence_id": "LIVE-TASK022-PREFLIGHT",
+      "kind": "LIVE_EVIDENCE",
+      "source_sha": "11dab01a999a0e8746de3b96702a3f963adf1ebe",
+      "observation": "git ls-remote main plus read-only GET repository/main-ref/Actions permissions/protection/PRs/runs/releases/tags/deployments/package versions and exact-main jobs",
+      "conclusion_and_limit": "Remote main unchanged; exact-main prior CI still 14 success; controls unchanged; six packages still historical; no exact-main release demonstrated. See current_state.json. No external mutation performed.",
+      "observed_utc": "2026-09-28T01:24:11Z",
+      "native_exit": 0,
+      "immutable_artifact_sha256": null,
+      "requirement_ids": []
+    },
+    {
+      "evidence_id": "EXTERNAL-STANDARDS-TASK022",
+      "kind": "EXTERNAL_STANDARD",
+      "source_sha": "N/A",
+      "observation": "Read current authoritative RFC Editor/OIDF/W3C publications, including dated WebAuthn Level3 Recommendation. URLs and verification timestamps in standards_matrix.json.",
+      "conclusion_and_limit": "Nineteen rows; current source/profile requirements distinct from optional future WebAuthn/SCIM/FAPI. Not BroAuth conformance evidence.",
+      "observed_utc": "2026-09-28T01:24:11Z",
+      "native_exit": 0,
+      "immutable_artifact_sha256": null,
+      "requirement_ids": []
+    }
+  ],
+  "accepted_result_record_contract": {
+    "required": [
+      "task_id",
+      "source_sha",
+      "source_tree",
+      "command",
+      "native_exit",
+      "artifact_digest",
+      "environment",
+      "timestamp_utc",
+      "requirement_ids",
+      "known_bad_falsification",
+      "external_result",
+      "evidence_class"
+    ],
+    "append_only": true,
+    "historical_never_current_by_inference": true
+  },
+  "satisfied_rule": "Acceptance evidence must explicitly mark accepted=true, acceptance_for containing requirement ID, exact canonical source_sha, native_exit=0, TEST_EVIDENCE/LIVE_EVIDENCE/DECISION kind and nonempty immutable artifact SHA-256. Source-only evidence cannot satisfy correctness/acceptance."
+}

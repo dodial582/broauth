@@ -1,0 +1,187 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dodial582/broauth/blob/main/docs/spec/registry/agent_task_packet.schema.json",
+  "title": "BroAuth immutable agent task packet",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "TASK_ID",
+    "CANONICAL_BASE_SHA",
+    "CANONICAL_TREE",
+    "SPEC_VERSION",
+    "SPEC_SHA256",
+    "REGISTRY_BUNDLE_SHA256",
+    "REQUIREMENT_IDS",
+    "DECISION_IDS",
+    "OWNED_PATHS",
+    "READ_ONLY_DEPENDENCIES",
+    "PRECONDITIONS",
+    "INVARIANTS",
+    "ALLOWED_ACTIONS",
+    "FORBIDDEN_ACTIONS",
+    "TESTS",
+    "FALSIFICATION",
+    "RUNTIME_TESTS",
+    "EXTERNAL_EVIDENCE",
+    "ROLLBACK",
+    "DEFINITION_OF_DONE",
+    "OUTPUT_FORMAT"
+  ],
+  "properties": {
+    "TASK_ID": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Z0-9][A-Z0-9_-]+$"
+    },
+    "CANONICAL_BASE_SHA": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "CANONICAL_TREE": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "SPEC_VERSION": {
+      "type": "string",
+      "minLength": 1
+    },
+    "SPEC_SHA256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "REQUIREMENT_IDS": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true,
+      "minItems": 1
+    },
+    "DECISION_IDS": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "OWNED_PATHS": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "READ_ONLY_DEPENDENCIES": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "PRECONDITIONS": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "INVARIANTS": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true,
+      "minItems": 1
+    },
+    "ALLOWED_ACTIONS": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "FORBIDDEN_ACTIONS": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "TESTS": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "FALSIFICATION": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "RUNTIME_TESTS": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "EXTERNAL_EVIDENCE": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "ROLLBACK": {
+      "type": "string",
+      "minLength": 1
+    },
+    "DEFINITION_OF_DONE": {
+      "type": "string",
+      "minLength": 1
+    },
+    "OUTPUT_FORMAT": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true,
+      "const": [
+        "FACTS",
+        "BASE",
+        "REQUIREMENTS",
+        "CHANGE",
+        "INVARIANTS",
+        "FALSIFICATION",
+        "TESTS",
+        "RUNTIME_EVIDENCE",
+        "EXTERNAL_EVIDENCE",
+        "DEPENDENCIES",
+        "RISKS",
+        "UNKNOWN",
+        "NEXT"
+      ]
+    },
+    "REGISTRY_BUNDLE_SHA256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  },
+  "description": "This packet is immutable after assignment. Controller verifies base SHA/tree, spec digest, requirement/decision IDs, exact ownership lease, and all preconditions before any action. A schema-valid packet does not grant external-state authority."
+}

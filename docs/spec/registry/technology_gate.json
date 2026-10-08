@@ -1,0 +1,149 @@
+{
+  "schema_version": 1,
+  "technologies": [
+    {
+      "id": "TECH-REDIS",
+      "technology": "Redis",
+      "decision": "OPEN",
+      "problem": "Must be stated with workload and failure evidence",
+      "current_limitation": "Unproved until measured",
+      "expected_gain": "Hypothesis only",
+      "new_failure_modes": "Must be analyzed",
+      "cost": "Must be measured",
+      "operational_complexity": "Must be measured",
+      "measurement_proving_need": "Required before adoption",
+      "requirement_ids": [
+        "BROAUTH-HA-002",
+        "BROAUTH-PERF-003"
+      ]
+    },
+    {
+      "id": "TECH-KAFKA",
+      "technology": "Kafka",
+      "decision": "OPEN",
+      "problem": "Must be stated with workload and failure evidence",
+      "current_limitation": "Unproved until measured",
+      "expected_gain": "Hypothesis only",
+      "new_failure_modes": "Must be analyzed",
+      "cost": "Must be measured",
+      "operational_complexity": "Must be measured",
+      "measurement_proving_need": "Required before adoption",
+      "requirement_ids": [
+        "BROAUTH-HA-002",
+        "BROAUTH-PERF-003"
+      ]
+    },
+    {
+      "id": "TECH-KUBERNETES",
+      "technology": "Kubernetes",
+      "decision": "OPEN",
+      "problem": "Must be stated with workload and failure evidence",
+      "current_limitation": "Unproved until measured",
+      "expected_gain": "Hypothesis only",
+      "new_failure_modes": "Must be analyzed",
+      "cost": "Must be measured",
+      "operational_complexity": "Must be measured",
+      "measurement_proving_need": "Required before adoption",
+      "requirement_ids": [
+        "BROAUTH-HA-002",
+        "BROAUTH-PERF-003"
+      ]
+    },
+    {
+      "id": "TECH-SERVICE-MESH",
+      "technology": "service mesh",
+      "decision": "OPEN",
+      "problem": "Must be stated with workload and failure evidence",
+      "current_limitation": "Unproved until measured",
+      "expected_gain": "Hypothesis only",
+      "new_failure_modes": "Must be analyzed",
+      "cost": "Must be measured",
+      "operational_complexity": "Must be measured",
+      "measurement_proving_need": "Required before adoption",
+      "requirement_ids": [
+        "BROAUTH-HA-002",
+        "BROAUTH-PERF-003"
+      ]
+    },
+    {
+      "id": "TECH-MULTI-REGION-DB",
+      "technology": "multi-region DB",
+      "decision": "OPEN",
+      "problem": "Must be stated with workload and failure evidence",
+      "current_limitation": "Unproved until measured",
+      "expected_gain": "Hypothesis only",
+      "new_failure_modes": "Must be analyzed",
+      "cost": "Must be measured",
+      "operational_complexity": "Must be measured",
+      "measurement_proving_need": "Required before adoption",
+      "requirement_ids": [
+        "BROAUTH-HA-002",
+        "BROAUTH-PERF-003"
+      ]
+    },
+    {
+      "id": "TECH-HSM-KMS",
+      "technology": "HSM/KMS",
+      "decision": "OPEN",
+      "problem": "Must be stated with workload and failure evidence",
+      "current_limitation": "Unproved until measured",
+      "expected_gain": "Hypothesis only",
+      "new_failure_modes": "Must be analyzed",
+      "cost": "Must be measured",
+      "operational_complexity": "Must be measured",
+      "measurement_proving_need": "Required before adoption",
+      "requirement_ids": [
+        "BROAUTH-HA-002",
+        "BROAUTH-PERF-003"
+      ]
+    },
+    {
+      "id": "TECH-QUEUE",
+      "technology": "queue",
+      "decision": "OPEN",
+      "problem": "Must be stated with workload and failure evidence",
+      "current_limitation": "Unproved until measured",
+      "expected_gain": "Hypothesis only",
+      "new_failure_modes": "Must be analyzed",
+      "cost": "Must be measured",
+      "operational_complexity": "Must be measured",
+      "measurement_proving_need": "Required before adoption",
+      "requirement_ids": [
+        "BROAUTH-HA-002",
+        "BROAUTH-PERF-003"
+      ]
+    },
+    {
+      "id": "TECH-CACHE",
+      "technology": "cache",
+      "decision": "OPEN",
+      "problem": "Must be stated with workload and failure evidence",
+      "current_limitation": "Unproved until measured",
+      "expected_gain": "Hypothesis only",
+      "new_failure_modes": "Must be analyzed",
+      "cost": "Must be measured",
+      "operational_complexity": "Must be measured",
+      "measurement_proving_need": "Required before adoption",
+      "requirement_ids": [
+        "BROAUTH-HA-002",
+        "BROAUTH-PERF-003"
+      ]
+    },
+    {
+      "id": "TECH-EVENT-BUS",
+      "technology": "event bus",
+      "decision": "OPEN",
+      "problem": "Must be stated with workload and failure evidence",
+      "current_limitation": "Unproved until measured",
+      "expected_gain": "Hypothesis only",
+      "new_failure_modes": "Must be analyzed",
+      "cost": "Must be measured",
+      "operational_complexity": "Must be measured",
+      "measurement_proving_need": "Required before adoption",
+      "requirement_ids": [
+        "BROAUTH-HA-002",
+        "BROAUTH-PERF-003"
+      ]
+    }
+  ]
+}

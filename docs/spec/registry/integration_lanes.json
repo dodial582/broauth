@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "principle": "standard OIDC client first; BroAuth SDK optional",
+  "minimum_contract": [
+    "issuer/discovery URL",
+    "client ID",
+    "redirect URI",
+    "client authentication where applicable",
+    "framework standard OIDC configuration"
+  ],
+  "lanes": [
+    {
+      "id": "LANE-01",
+      "name": "Node",
+      "state": "CURRENT_EXAMPLE_ONLY",
+      "requirement_ids": [
+        "BROAUTH-DX-003"
+      ],
+      "acceptance": "secure unrelated-library flow and negative cases on chosen supported profile"
+    },
+    {
+      "id": "LANE-02",
+      "name": "Next.js",
+      "state": "PROPOSED",
+      "requirement_ids": [
+        "BROAUTH-DX-003"
+      ],
+      "acceptance": "secure unrelated-library flow and negative cases on chosen supported profile"
+    },
+    {
+      "id": "LANE-03",
+      "name": "React",
+      "state": "PROPOSED",
+      "requirement_ids": [
+        "BROAUTH-DX-003"
+      ],
+      "acceptance": "secure unrelated-library flow and negative cases on chosen supported profile"
+    },
+    {
+      "id": "LANE-04",
+      "name": "BFF",
+      "state": "PROPOSED",
+      "requirement_ids": [
+        "BROAUTH-DX-003"
+      ],
+      "acceptance": "secure unrelated-library flow and negative cases on chosen supported profile"
+    },
+    {
+      "id": "LANE-05",
+      "name": "Python",
+      "state": "PROPOSED",
+      "requirement_ids": [
+        "BROAUTH-DX-003"
+      ],
+      "acceptance": "secure unrelated-library flow and negative cases on chosen supported profile"
+    },
+    {
+      "id": "LANE-06",
+      "name": "Go",
+      "state": "PROPOSED",
+      "requirement_ids": [
+        "BROAUTH-DX-003"
+      ],
+      "acceptance": "secure unrelated-library flow and negative cases on chosen supported profile"
+    },
+    {
+      "id": "LANE-07",
+      "name": "Java/Spring",
+      "state": "PROPOSED",
+      "requirement_ids": [
+        "BROAUTH-DX-003"
+      ],
+      "acceptance": "secure unrelated-library flow and negative cases on chosen supported profile"
+    },
+    {
+      "id": "LANE-08",
+      "name": ".NET",
+      "state": "PROPOSED",
+      "requirement_ids": [
+        "BROAUTH-DX-003"
+      ],
+      "acceptance": "secure unrelated-library flow and negative cases on chosen supported profile"
+    },
+    {
+      "id": "LANE-09",
+      "name": "mobile",
+      "state": "PROPOSED",
+      "requirement_ids": [
+        "BROAUTH-DX-003"
+      ],
+      "acceptance": "secure unrelated-library flow and negative cases on chosen supported profile"
+    },
+    {
+      "id": "LANE-10",
+      "name": "CLI",
+      "state": "CURRENT_EXAMPLE_ONLY",
+      "requirement_ids": [
+        "BROAUTH-DX-003"
+      ],
+      "acceptance": "secure unrelated-library flow and negative cases on chosen supported profile"
+    },
+    {
+      "id": "LANE-11",
+      "name": "Terraform/IaC",
+      "state": "PROPOSED",
+      "requirement_ids": [
+        "BROAUTH-DX-003"
+      ],
+      "acceptance": "secure unrelated-library flow and negative cases on chosen supported profile"
+    }
+  ]
+}

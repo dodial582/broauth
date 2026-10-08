@@ -1,0 +1,3410 @@
+{
+  "schema_version": 1,
+  "pass": "B \u2014 requirement to implementation/evidence and roadmap",
+  "canonical_source_sha": "11dab01a999a0e8746de3b96702a3f963adf1ebe",
+  "counts": {
+    "requirements": 136,
+    "without_acceptance_evidence": 136,
+    "current_without_live_evidence": 35,
+    "unmapped_work_packages": 0,
+    "satisfied_claims": 0
+  },
+  "limits": [
+    "Source/gap anchors are not correctness proof",
+    "Tests named as source paths are not claims of native execution",
+    "Historical main CI covers named jobs only; it is not acceptance for every requirement"
+  ],
+  "entries": [
+    {
+      "requirement_id": "BROAUTH-EVIDENCE-001",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "Cargo.toml",
+        ".github/workflows/ci.yml"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP01"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-EVIDENCE-002",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "Cargo.toml",
+        ".github/workflows/ci.yml"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP01"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-EVIDENCE-003",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "Cargo.toml",
+        ".github/workflows/ci.yml"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP01"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-EVIDENCE-004",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "Cargo.toml",
+        ".github/workflows/ci.yml"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP01"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-PROD-001",
+      "state": "REQUIRED",
+      "implementation_status": "NOT_IMPLEMENTED",
+      "source_or_gap_anchors": [
+        "README.md",
+        "docs/PRODUCT_READINESS.md"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP09",
+        "WP10"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-PROD-002",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "README.md",
+        "docs/PRODUCT_READINESS.md"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP09",
+        "WP10"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-PROD-003",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "README.md",
+        "docs/PRODUCT_READINESS.md"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP09",
+        "WP10"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-PROD-004",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "README.md",
+        "docs/PRODUCT_READINESS.md"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP09",
+        "WP10"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-PROD-005",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "README.md",
+        "docs/PRODUCT_READINESS.md"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP09",
+        "WP10"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-PROD-006",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "README.md",
+        "docs/PRODUCT_READINESS.md"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP09",
+        "WP10"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-SUPPLY-001",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        ".github/workflows/ci.yml",
+        ".github/workflows/release.yml",
+        "release/components.json",
+        "scripts/release_gate.py",
+        "scripts/release_verify.py"
+      ],
+      "current_implementation_paths": [
+        ".github/workflows/ci.yml",
+        ".github/workflows/release.yml",
+        "release/components.json",
+        "scripts/release_gate.py",
+        "scripts/release_verify.py"
+      ],
+      "test_source_paths": [],
+      "live_evidence_ids": [
+        "LIVE-MAIN-CI-2026-09-27"
+      ],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP01",
+        "WP08"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-SUPPLY-002",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        ".github/workflows/ci.yml",
+        ".github/workflows/release.yml",
+        "release/components.json",
+        "scripts/release_gate.py",
+        "scripts/release_verify.py"
+      ],
+      "current_implementation_paths": [
+        ".github/workflows/ci.yml",
+        ".github/workflows/release.yml",
+        "release/components.json",
+        "scripts/release_gate.py",
+        "scripts/release_verify.py"
+      ],
+      "test_source_paths": [],
+      "live_evidence_ids": [
+        "LIVE-MAIN-CI-2026-09-27"
+      ],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP01",
+        "WP08"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-SUPPLY-003",
+      "state": "CURRENT",
+      "implementation_status": "IMPLEMENTED_UNPROVED",
+      "source_or_gap_anchors": [
+        ".github/workflows/ci.yml",
+        ".github/workflows/release.yml",
+        "release/components.json",
+        "scripts/release_gate.py",
+        "scripts/release_verify.py"
+      ],
+      "current_implementation_paths": [
+        ".github/workflows/ci.yml",
+        ".github/workflows/release.yml",
+        "release/components.json",
+        "scripts/release_gate.py",
+        "scripts/release_verify.py"
+      ],
+      "test_source_paths": [],
+      "live_evidence_ids": [
+        "LIVE-MAIN-CI-2026-09-27"
+      ],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP01",
+        "WP08"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-SUPPLY-004",
+      "state": "HELD",
+      "implementation_status": "BLOCKED",
+      "source_or_gap_anchors": [
+        ".github/workflows/ci.yml",
+        ".github/workflows/release.yml",
+        "release/components.json",
+        "scripts/release_gate.py",
+        "scripts/release_verify.py"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP01",
+        "WP08"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-SUPPLY-005",
+      "state": "CURRENT",
+      "implementation_status": "IMPLEMENTED_UNPROVED",
+      "source_or_gap_anchors": [
+        ".github/workflows/ci.yml",
+        ".github/workflows/release.yml",
+        "release/components.json",
+        "scripts/release_gate.py",
+        "scripts/release_verify.py"
+      ],
+      "current_implementation_paths": [
+        ".github/workflows/ci.yml",
+        ".github/workflows/release.yml",
+        "release/components.json",
+        "scripts/release_gate.py",
+        "scripts/release_verify.py"
+      ],
+      "test_source_paths": [],
+      "live_evidence_ids": [
+        "LIVE-MAIN-CI-2026-09-27"
+      ],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP01",
+        "WP08"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-SUPPLY-006",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        ".github/workflows/ci.yml",
+        ".github/workflows/release.yml",
+        "release/components.json",
+        "scripts/release_gate.py",
+        "scripts/release_verify.py"
+      ],
+      "current_implementation_paths": [
+        ".github/workflows/ci.yml",
+        ".github/workflows/release.yml",
+        "release/components.json",
+        "scripts/release_gate.py",
+        "scripts/release_verify.py"
+      ],
+      "test_source_paths": [],
+      "live_evidence_ids": [
+        "LIVE-MAIN-CI-2026-09-27"
+      ],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP01",
+        "WP08"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-SUPPLY-007",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        ".github/workflows/ci.yml",
+        ".github/workflows/release.yml",
+        "release/components.json",
+        "scripts/release_gate.py",
+        "scripts/release_verify.py"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP01",
+        "WP08"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-SUPPLY-008",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        ".github/workflows/ci.yml",
+        ".github/workflows/release.yml",
+        "release/components.json",
+        "scripts/release_gate.py",
+        "scripts/release_verify.py"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP01",
+        "WP08"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-SUPPLY-009",
+      "state": "REQUIRED",
+      "implementation_status": "BLOCKED",
+      "source_or_gap_anchors": [
+        ".github/workflows/ci.yml",
+        ".github/workflows/release.yml",
+        "release/components.json",
+        "scripts/release_gate.py",
+        "scripts/release_verify.py"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP01",
+        "WP08"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-SUPPLY-010",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        ".github/workflows/ci.yml",
+        ".github/workflows/release.yml",
+        "release/components.json",
+        "scripts/release_gate.py",
+        "scripts/release_verify.py"
+      ],
+      "current_implementation_paths": [
+        ".github/workflows/ci.yml",
+        ".github/workflows/release.yml",
+        "release/components.json",
+        "scripts/release_gate.py",
+        "scripts/release_verify.py"
+      ],
+      "test_source_paths": [],
+      "live_evidence_ids": [
+        "LIVE-MAIN-CI-2026-09-27"
+      ],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP01",
+        "WP08"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-TENANT-001",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/migrations",
+        "crates/broauth-server/src/state.rs",
+        "crates/broauth-server/src/repository"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP03",
+        "WP09"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-TENANT-002",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/migrations",
+        "crates/broauth-server/src/state.rs",
+        "crates/broauth-server/src/repository"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP03",
+        "WP09"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-TENANT-003",
+      "state": "REQUIRED",
+      "implementation_status": "NOT_IMPLEMENTED",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/migrations",
+        "crates/broauth-server/src/state.rs",
+        "crates/broauth-server/src/repository"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP03",
+        "WP09"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-TENANT-004",
+      "state": "REQUIRED",
+      "implementation_status": "NOT_IMPLEMENTED",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/migrations",
+        "crates/broauth-server/src/state.rs",
+        "crates/broauth-server/src/repository"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP03",
+        "WP09"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-TENANT-005",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/migrations",
+        "crates/broauth-server/src/state.rs",
+        "crates/broauth-server/src/repository"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP03",
+        "WP09"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-TENANT-006",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/migrations",
+        "crates/broauth-server/src/state.rs",
+        "crates/broauth-server/src/repository"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP03",
+        "WP09"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-TENANT-007",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/migrations",
+        "crates/broauth-server/src/state.rs",
+        "crates/broauth-server/src/repository"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP03",
+        "WP09"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-TENANT-008",
+      "state": "REQUIRED",
+      "implementation_status": "NOT_IMPLEMENTED",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/migrations",
+        "crates/broauth-server/src/state.rs",
+        "crates/broauth-server/src/repository"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP03",
+        "WP09"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-TENANT-009",
+      "state": "REQUIRED",
+      "implementation_status": "NOT_IMPLEMENTED",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/migrations",
+        "crates/broauth-server/src/state.rs",
+        "crates/broauth-server/src/repository"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP03",
+        "WP09"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-TENANT-010",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/migrations",
+        "crates/broauth-server/src/state.rs",
+        "crates/broauth-server/src/repository"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP03",
+        "WP09"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-TENANT-011",
+      "state": "REQUIRED",
+      "implementation_status": "NOT_IMPLEMENTED",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/migrations",
+        "crates/broauth-server/src/state.rs",
+        "crates/broauth-server/src/repository"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP03",
+        "WP09"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-AUTHZ-001",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/policy.rs",
+        "crates/broauth-policy-host/src/lib.rs",
+        "crates/policies/default-policy/src/lib.rs",
+        "crates/broauth-server/tests/policy_gate_tests.rs"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [
+        "crates/broauth-server/tests/policy_gate_tests.rs"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP11"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-AUTHZ-002",
+      "state": "REQUIRED",
+      "implementation_status": "NOT_IMPLEMENTED",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/policy.rs",
+        "crates/broauth-policy-host/src/lib.rs",
+        "crates/policies/default-policy/src/lib.rs",
+        "crates/broauth-server/tests/policy_gate_tests.rs"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [
+        "crates/broauth-server/tests/policy_gate_tests.rs"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP11"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-AUTHZ-003",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/policy.rs",
+        "crates/broauth-policy-host/src/lib.rs",
+        "crates/policies/default-policy/src/lib.rs",
+        "crates/broauth-server/tests/policy_gate_tests.rs"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [
+        "crates/broauth-server/tests/policy_gate_tests.rs"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP11"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-AUTHZ-004",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/policy.rs",
+        "crates/broauth-policy-host/src/lib.rs",
+        "crates/policies/default-policy/src/lib.rs",
+        "crates/broauth-server/tests/policy_gate_tests.rs"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [
+        "crates/broauth-server/tests/policy_gate_tests.rs"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP11"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-AUTHZ-005",
+      "state": "REQUIRED",
+      "implementation_status": "NOT_IMPLEMENTED",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/policy.rs",
+        "crates/broauth-policy-host/src/lib.rs",
+        "crates/policies/default-policy/src/lib.rs",
+        "crates/broauth-server/tests/policy_gate_tests.rs"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [
+        "crates/broauth-server/tests/policy_gate_tests.rs"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP11"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-AUTHZ-006",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/policy.rs",
+        "crates/broauth-policy-host/src/lib.rs",
+        "crates/policies/default-policy/src/lib.rs",
+        "crates/broauth-server/tests/policy_gate_tests.rs"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [
+        "crates/broauth-server/tests/policy_gate_tests.rs"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP11"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-AUTHZ-007",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/policy.rs",
+        "crates/broauth-policy-host/src/lib.rs",
+        "crates/policies/default-policy/src/lib.rs",
+        "crates/broauth-server/tests/policy_gate_tests.rs"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-server/src/policy.rs",
+        "crates/broauth-policy-host/src/lib.rs",
+        "crates/policies/default-policy/src/lib.rs",
+        "crates/broauth-server/tests/policy_gate_tests.rs"
+      ],
+      "test_source_paths": [
+        "crates/broauth-server/tests/policy_gate_tests.rs"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP11"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-AUTHZ-008",
+      "state": "REQUIRED",
+      "implementation_status": "NOT_IMPLEMENTED",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/policy.rs",
+        "crates/broauth-policy-host/src/lib.rs",
+        "crates/policies/default-policy/src/lib.rs",
+        "crates/broauth-server/tests/policy_gate_tests.rs"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [
+        "crates/broauth-server/tests/policy_gate_tests.rs"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP11"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-AUTHZ-009",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/policy.rs",
+        "crates/broauth-policy-host/src/lib.rs",
+        "crates/policies/default-policy/src/lib.rs",
+        "crates/broauth-server/tests/policy_gate_tests.rs"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [
+        "crates/broauth-server/tests/policy_gate_tests.rs"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP11"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-AUTHZ-010",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/policy.rs",
+        "crates/broauth-policy-host/src/lib.rs",
+        "crates/policies/default-policy/src/lib.rs",
+        "crates/broauth-server/tests/policy_gate_tests.rs"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [
+        "crates/broauth-server/tests/policy_gate_tests.rs"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP11"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-AUTHZ-011",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/policy.rs",
+        "crates/broauth-policy-host/src/lib.rs",
+        "crates/policies/default-policy/src/lib.rs",
+        "crates/broauth-server/tests/policy_gate_tests.rs"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [
+        "crates/broauth-server/tests/policy_gate_tests.rs"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP11"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-AUTHN-001",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/routes/login.rs",
+        "crates/broauth-server/src/routes/register.rs",
+        "crates/broauth-server/src/routes/totp.rs",
+        "crates/broauth-server/src/routes/recovery.rs",
+        "crates/broauth-server/src/routes/session.rs"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-server/src/routes/login.rs",
+        "crates/broauth-server/src/routes/register.rs",
+        "crates/broauth-server/src/routes/totp.rs",
+        "crates/broauth-server/src/routes/recovery.rs",
+        "crates/broauth-server/src/routes/session.rs"
+      ],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP06"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-AUTHN-002",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/routes/login.rs",
+        "crates/broauth-server/src/routes/register.rs",
+        "crates/broauth-server/src/routes/totp.rs",
+        "crates/broauth-server/src/routes/recovery.rs",
+        "crates/broauth-server/src/routes/session.rs"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP06"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-AUTHN-003",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/routes/login.rs",
+        "crates/broauth-server/src/routes/register.rs",
+        "crates/broauth-server/src/routes/totp.rs",
+        "crates/broauth-server/src/routes/recovery.rs",
+        "crates/broauth-server/src/routes/session.rs"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP06"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-AUTHN-004",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/routes/login.rs",
+        "crates/broauth-server/src/routes/register.rs",
+        "crates/broauth-server/src/routes/totp.rs",
+        "crates/broauth-server/src/routes/recovery.rs",
+        "crates/broauth-server/src/routes/session.rs"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP06"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-AUTHN-005",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/routes/login.rs",
+        "crates/broauth-server/src/routes/register.rs",
+        "crates/broauth-server/src/routes/totp.rs",
+        "crates/broauth-server/src/routes/recovery.rs",
+        "crates/broauth-server/src/routes/session.rs"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP06"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-AUTHN-006",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/routes/login.rs",
+        "crates/broauth-server/src/routes/register.rs",
+        "crates/broauth-server/src/routes/totp.rs",
+        "crates/broauth-server/src/routes/recovery.rs",
+        "crates/broauth-server/src/routes/session.rs"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP06"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-AUTHN-007",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/routes/login.rs",
+        "crates/broauth-server/src/routes/register.rs",
+        "crates/broauth-server/src/routes/totp.rs",
+        "crates/broauth-server/src/routes/recovery.rs",
+        "crates/broauth-server/src/routes/session.rs"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-server/src/routes/login.rs",
+        "crates/broauth-server/src/routes/register.rs",
+        "crates/broauth-server/src/routes/totp.rs",
+        "crates/broauth-server/src/routes/recovery.rs",
+        "crates/broauth-server/src/routes/session.rs"
+      ],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP06"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-AUTHN-008",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/routes/login.rs",
+        "crates/broauth-server/src/routes/register.rs",
+        "crates/broauth-server/src/routes/totp.rs",
+        "crates/broauth-server/src/routes/recovery.rs",
+        "crates/broauth-server/src/routes/session.rs"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP06"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-OIDC-001",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/routes/oidc",
+        "crates/broauth-server/src/id_token.rs",
+        "crates/broauth-server/tests/oidc_tests.rs",
+        "examples/rp-app"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-server/src/routes/oidc",
+        "crates/broauth-server/src/id_token.rs",
+        "crates/broauth-server/tests/oidc_tests.rs",
+        "examples/rp-app"
+      ],
+      "test_source_paths": [
+        "crates/broauth-server/tests/oidc_tests.rs"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP06"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-OIDC-002",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/routes/oidc",
+        "crates/broauth-server/src/id_token.rs",
+        "crates/broauth-server/tests/oidc_tests.rs",
+        "examples/rp-app"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-server/src/routes/oidc",
+        "crates/broauth-server/src/id_token.rs",
+        "crates/broauth-server/tests/oidc_tests.rs",
+        "examples/rp-app"
+      ],
+      "test_source_paths": [
+        "crates/broauth-server/tests/oidc_tests.rs"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP06"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-OIDC-003",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/routes/oidc",
+        "crates/broauth-server/src/id_token.rs",
+        "crates/broauth-server/tests/oidc_tests.rs",
+        "examples/rp-app"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-server/src/routes/oidc",
+        "crates/broauth-server/src/id_token.rs",
+        "crates/broauth-server/tests/oidc_tests.rs",
+        "examples/rp-app"
+      ],
+      "test_source_paths": [
+        "crates/broauth-server/tests/oidc_tests.rs"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP06"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-OIDC-004",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/routes/oidc",
+        "crates/broauth-server/src/id_token.rs",
+        "crates/broauth-server/tests/oidc_tests.rs",
+        "examples/rp-app"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-server/src/routes/oidc",
+        "crates/broauth-server/src/id_token.rs",
+        "crates/broauth-server/tests/oidc_tests.rs",
+        "examples/rp-app"
+      ],
+      "test_source_paths": [
+        "crates/broauth-server/tests/oidc_tests.rs"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP06"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-OIDC-005",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/routes/oidc",
+        "crates/broauth-server/src/id_token.rs",
+        "crates/broauth-server/tests/oidc_tests.rs",
+        "examples/rp-app"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-server/src/routes/oidc",
+        "crates/broauth-server/src/id_token.rs",
+        "crates/broauth-server/tests/oidc_tests.rs",
+        "examples/rp-app"
+      ],
+      "test_source_paths": [
+        "crates/broauth-server/tests/oidc_tests.rs"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP06"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-OIDC-006",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/routes/oidc",
+        "crates/broauth-server/src/id_token.rs",
+        "crates/broauth-server/tests/oidc_tests.rs",
+        "examples/rp-app"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [
+        "crates/broauth-server/tests/oidc_tests.rs"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP06"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-OIDC-007",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/routes/oidc",
+        "crates/broauth-server/src/id_token.rs",
+        "crates/broauth-server/tests/oidc_tests.rs",
+        "examples/rp-app"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-server/src/routes/oidc",
+        "crates/broauth-server/src/id_token.rs",
+        "crates/broauth-server/tests/oidc_tests.rs",
+        "examples/rp-app"
+      ],
+      "test_source_paths": [
+        "crates/broauth-server/tests/oidc_tests.rs"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP06"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-OIDC-008",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/routes/oidc",
+        "crates/broauth-server/src/id_token.rs",
+        "crates/broauth-server/tests/oidc_tests.rs",
+        "examples/rp-app"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-server/src/routes/oidc",
+        "crates/broauth-server/src/id_token.rs",
+        "crates/broauth-server/tests/oidc_tests.rs",
+        "examples/rp-app"
+      ],
+      "test_source_paths": [
+        "crates/broauth-server/tests/oidc_tests.rs"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP06"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-OIDC-009",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/routes/oidc",
+        "crates/broauth-server/src/id_token.rs",
+        "crates/broauth-server/tests/oidc_tests.rs",
+        "examples/rp-app"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-server/src/routes/oidc",
+        "crates/broauth-server/src/id_token.rs",
+        "crates/broauth-server/tests/oidc_tests.rs",
+        "examples/rp-app"
+      ],
+      "test_source_paths": [
+        "crates/broauth-server/tests/oidc_tests.rs"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP06"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-OIDC-010",
+      "state": "REQUIRED",
+      "implementation_status": "NOT_IMPLEMENTED",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/routes/oidc",
+        "crates/broauth-server/src/id_token.rs",
+        "crates/broauth-server/tests/oidc_tests.rs",
+        "examples/rp-app"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [
+        "crates/broauth-server/tests/oidc_tests.rs"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP06"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-OIDC-011",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/routes/oidc",
+        "crates/broauth-server/src/id_token.rs",
+        "crates/broauth-server/tests/oidc_tests.rs",
+        "examples/rp-app"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-server/src/routes/oidc",
+        "crates/broauth-server/src/id_token.rs",
+        "crates/broauth-server/tests/oidc_tests.rs",
+        "examples/rp-app"
+      ],
+      "test_source_paths": [
+        "crates/broauth-server/tests/oidc_tests.rs"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP06"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-OIDC-012",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/routes/oidc",
+        "crates/broauth-server/src/id_token.rs",
+        "crates/broauth-server/tests/oidc_tests.rs",
+        "examples/rp-app"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [
+        "crates/broauth-server/tests/oidc_tests.rs"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP06"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-OIDC-013",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/routes/oidc",
+        "crates/broauth-server/src/id_token.rs",
+        "crates/broauth-server/tests/oidc_tests.rs",
+        "examples/rp-app"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [
+        "crates/broauth-server/tests/oidc_tests.rs"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP06"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-DPOP-001",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-token/src/dpop.rs",
+        "crates/broauth-server/src/dpop.rs",
+        "tests/fixtures/dpop-contract.json",
+        "examples/protected-api"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-token/src/dpop.rs",
+        "crates/broauth-server/src/dpop.rs",
+        "tests/fixtures/dpop-contract.json",
+        "examples/protected-api"
+      ],
+      "test_source_paths": [
+        "tests/fixtures/dpop-contract.json"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP06"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-DPOP-002",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-token/src/dpop.rs",
+        "crates/broauth-server/src/dpop.rs",
+        "tests/fixtures/dpop-contract.json",
+        "examples/protected-api"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-token/src/dpop.rs",
+        "crates/broauth-server/src/dpop.rs",
+        "tests/fixtures/dpop-contract.json",
+        "examples/protected-api"
+      ],
+      "test_source_paths": [
+        "tests/fixtures/dpop-contract.json"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP06"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-DPOP-003",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-token/src/dpop.rs",
+        "crates/broauth-server/src/dpop.rs",
+        "tests/fixtures/dpop-contract.json",
+        "examples/protected-api"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-token/src/dpop.rs",
+        "crates/broauth-server/src/dpop.rs",
+        "tests/fixtures/dpop-contract.json",
+        "examples/protected-api"
+      ],
+      "test_source_paths": [
+        "tests/fixtures/dpop-contract.json"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP06"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-DPOP-004",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-token/src/dpop.rs",
+        "crates/broauth-server/src/dpop.rs",
+        "tests/fixtures/dpop-contract.json",
+        "examples/protected-api"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-token/src/dpop.rs",
+        "crates/broauth-server/src/dpop.rs",
+        "tests/fixtures/dpop-contract.json",
+        "examples/protected-api"
+      ],
+      "test_source_paths": [
+        "tests/fixtures/dpop-contract.json"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP06"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-DPOP-005",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-token/src/dpop.rs",
+        "crates/broauth-server/src/dpop.rs",
+        "tests/fixtures/dpop-contract.json",
+        "examples/protected-api"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [
+        "tests/fixtures/dpop-contract.json"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP06"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-DPOP-006",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-token/src/dpop.rs",
+        "crates/broauth-server/src/dpop.rs",
+        "tests/fixtures/dpop-contract.json",
+        "examples/protected-api"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [
+        "tests/fixtures/dpop-contract.json"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP06"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-CRYPTO-001",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-opaque",
+        "crates/broauth-frost",
+        "crates/broauth-signing-input",
+        "crates/broauth-server/src/credential.rs",
+        "crates/broauth-server/src/dkg_setup.rs",
+        "crates/broauth-server/src/rsa_signing.rs",
+        "crates/broauth-signer"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-opaque",
+        "crates/broauth-frost",
+        "crates/broauth-signing-input",
+        "crates/broauth-server/src/credential.rs",
+        "crates/broauth-server/src/dkg_setup.rs",
+        "crates/broauth-server/src/rsa_signing.rs",
+        "crates/broauth-signer"
+      ],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP04",
+        "WP05"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-CRYPTO-002",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-opaque",
+        "crates/broauth-frost",
+        "crates/broauth-signing-input",
+        "crates/broauth-server/src/credential.rs",
+        "crates/broauth-server/src/dkg_setup.rs",
+        "crates/broauth-server/src/rsa_signing.rs",
+        "crates/broauth-signer"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP04",
+        "WP05"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-CRYPTO-003",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-opaque",
+        "crates/broauth-frost",
+        "crates/broauth-signing-input",
+        "crates/broauth-server/src/credential.rs",
+        "crates/broauth-server/src/dkg_setup.rs",
+        "crates/broauth-server/src/rsa_signing.rs",
+        "crates/broauth-signer"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-opaque",
+        "crates/broauth-frost",
+        "crates/broauth-signing-input",
+        "crates/broauth-server/src/credential.rs",
+        "crates/broauth-server/src/dkg_setup.rs",
+        "crates/broauth-server/src/rsa_signing.rs",
+        "crates/broauth-signer"
+      ],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP04",
+        "WP05"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-CRYPTO-004",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-opaque",
+        "crates/broauth-frost",
+        "crates/broauth-signing-input",
+        "crates/broauth-server/src/credential.rs",
+        "crates/broauth-server/src/dkg_setup.rs",
+        "crates/broauth-server/src/rsa_signing.rs",
+        "crates/broauth-signer"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-opaque",
+        "crates/broauth-frost",
+        "crates/broauth-signing-input",
+        "crates/broauth-server/src/credential.rs",
+        "crates/broauth-server/src/dkg_setup.rs",
+        "crates/broauth-server/src/rsa_signing.rs",
+        "crates/broauth-signer"
+      ],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP04",
+        "WP05"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-CRYPTO-005",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-opaque",
+        "crates/broauth-frost",
+        "crates/broauth-signing-input",
+        "crates/broauth-server/src/credential.rs",
+        "crates/broauth-server/src/dkg_setup.rs",
+        "crates/broauth-server/src/rsa_signing.rs",
+        "crates/broauth-signer"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-opaque",
+        "crates/broauth-frost",
+        "crates/broauth-signing-input",
+        "crates/broauth-server/src/credential.rs",
+        "crates/broauth-server/src/dkg_setup.rs",
+        "crates/broauth-server/src/rsa_signing.rs",
+        "crates/broauth-signer"
+      ],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP04",
+        "WP05"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-CRYPTO-006",
+      "state": "REQUIRED",
+      "implementation_status": "NOT_IMPLEMENTED",
+      "source_or_gap_anchors": [
+        "crates/broauth-opaque",
+        "crates/broauth-frost",
+        "crates/broauth-signing-input",
+        "crates/broauth-server/src/credential.rs",
+        "crates/broauth-server/src/dkg_setup.rs",
+        "crates/broauth-server/src/rsa_signing.rs",
+        "crates/broauth-signer"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP04",
+        "WP05"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-CRYPTO-007",
+      "state": "REQUIRED",
+      "implementation_status": "NOT_IMPLEMENTED",
+      "source_or_gap_anchors": [
+        "crates/broauth-opaque",
+        "crates/broauth-frost",
+        "crates/broauth-signing-input",
+        "crates/broauth-server/src/credential.rs",
+        "crates/broauth-server/src/dkg_setup.rs",
+        "crates/broauth-server/src/rsa_signing.rs",
+        "crates/broauth-signer"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP04",
+        "WP05"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-CRYPTO-008",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-opaque",
+        "crates/broauth-frost",
+        "crates/broauth-signing-input",
+        "crates/broauth-server/src/credential.rs",
+        "crates/broauth-server/src/dkg_setup.rs",
+        "crates/broauth-server/src/rsa_signing.rs",
+        "crates/broauth-signer"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-opaque",
+        "crates/broauth-frost",
+        "crates/broauth-signing-input",
+        "crates/broauth-server/src/credential.rs",
+        "crates/broauth-server/src/dkg_setup.rs",
+        "crates/broauth-server/src/rsa_signing.rs",
+        "crates/broauth-signer"
+      ],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP04",
+        "WP05"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-CRYPTO-009",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-opaque",
+        "crates/broauth-frost",
+        "crates/broauth-signing-input",
+        "crates/broauth-server/src/credential.rs",
+        "crates/broauth-server/src/dkg_setup.rs",
+        "crates/broauth-server/src/rsa_signing.rs",
+        "crates/broauth-signer"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP04",
+        "WP05"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-CRYPTO-010",
+      "state": "REQUIRED",
+      "implementation_status": "NOT_IMPLEMENTED",
+      "source_or_gap_anchors": [
+        "crates/broauth-opaque",
+        "crates/broauth-frost",
+        "crates/broauth-signing-input",
+        "crates/broauth-server/src/credential.rs",
+        "crates/broauth-server/src/dkg_setup.rs",
+        "crates/broauth-server/src/rsa_signing.rs",
+        "crates/broauth-signer"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP04",
+        "WP05"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-CRYPTO-011",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-opaque",
+        "crates/broauth-frost",
+        "crates/broauth-signing-input",
+        "crates/broauth-server/src/credential.rs",
+        "crates/broauth-server/src/dkg_setup.rs",
+        "crates/broauth-server/src/rsa_signing.rs",
+        "crates/broauth-signer"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP04",
+        "WP05"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-CRYPTO-012",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-opaque",
+        "crates/broauth-frost",
+        "crates/broauth-signing-input",
+        "crates/broauth-server/src/credential.rs",
+        "crates/broauth-server/src/dkg_setup.rs",
+        "crates/broauth-server/src/rsa_signing.rs",
+        "crates/broauth-signer"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-opaque",
+        "crates/broauth-frost",
+        "crates/broauth-signing-input",
+        "crates/broauth-server/src/credential.rs",
+        "crates/broauth-server/src/dkg_setup.rs",
+        "crates/broauth-server/src/rsa_signing.rs",
+        "crates/broauth-signer"
+      ],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP04",
+        "WP05"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-CRYPTO-013",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "crates/broauth-opaque",
+        "crates/broauth-frost",
+        "crates/broauth-signing-input",
+        "crates/broauth-server/src/credential.rs",
+        "crates/broauth-server/src/dkg_setup.rs",
+        "crates/broauth-server/src/rsa_signing.rs",
+        "crates/broauth-signer"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP04",
+        "WP05"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-DATA-001",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/migrations",
+        "crates/broauth-server/src/repository",
+        "crates/broauth-server/src/prune.rs"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-server/migrations",
+        "crates/broauth-server/src/repository",
+        "crates/broauth-server/src/prune.rs"
+      ],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP03",
+        "WP07"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-DATA-002",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/migrations",
+        "crates/broauth-server/src/repository",
+        "crates/broauth-server/src/prune.rs"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-server/migrations",
+        "crates/broauth-server/src/repository",
+        "crates/broauth-server/src/prune.rs"
+      ],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP03",
+        "WP07"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-DATA-003",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/migrations",
+        "crates/broauth-server/src/repository",
+        "crates/broauth-server/src/prune.rs"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-server/migrations",
+        "crates/broauth-server/src/repository",
+        "crates/broauth-server/src/prune.rs"
+      ],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP03",
+        "WP07"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-DATA-004",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/migrations",
+        "crates/broauth-server/src/repository",
+        "crates/broauth-server/src/prune.rs"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-server/migrations",
+        "crates/broauth-server/src/repository",
+        "crates/broauth-server/src/prune.rs"
+      ],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP03",
+        "WP07"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-DATA-005",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/migrations",
+        "crates/broauth-server/src/repository",
+        "crates/broauth-server/src/prune.rs"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP03",
+        "WP07"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-DATA-006",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/migrations",
+        "crates/broauth-server/src/repository",
+        "crates/broauth-server/src/prune.rs"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP03",
+        "WP07"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-DATA-007",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/migrations",
+        "crates/broauth-server/src/repository",
+        "crates/broauth-server/src/prune.rs"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP03",
+        "WP07"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-HA-001",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "docker-compose.ha.yml",
+        "docker-compose.pg-ha.yml",
+        "deploy/kubernetes",
+        "docs/OPERATIONS.md",
+        "docs/RUNBOOK.md"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP07"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-HA-002",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "docker-compose.ha.yml",
+        "docker-compose.pg-ha.yml",
+        "deploy/kubernetes",
+        "docs/OPERATIONS.md",
+        "docs/RUNBOOK.md"
+      ],
+      "current_implementation_paths": [
+        "docker-compose.ha.yml",
+        "docker-compose.pg-ha.yml",
+        "deploy/kubernetes",
+        "docs/OPERATIONS.md",
+        "docs/RUNBOOK.md"
+      ],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP07"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-HA-003",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "docker-compose.ha.yml",
+        "docker-compose.pg-ha.yml",
+        "deploy/kubernetes",
+        "docs/OPERATIONS.md",
+        "docs/RUNBOOK.md"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP07"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-HA-004",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "docker-compose.ha.yml",
+        "docker-compose.pg-ha.yml",
+        "deploy/kubernetes",
+        "docs/OPERATIONS.md",
+        "docs/RUNBOOK.md"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP07"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-HA-005",
+      "state": "REQUIRED",
+      "implementation_status": "NOT_IMPLEMENTED",
+      "source_or_gap_anchors": [
+        "docker-compose.ha.yml",
+        "docker-compose.pg-ha.yml",
+        "deploy/kubernetes",
+        "docs/OPERATIONS.md",
+        "docs/RUNBOOK.md"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP07"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-HA-006",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "docker-compose.ha.yml",
+        "docker-compose.pg-ha.yml",
+        "deploy/kubernetes",
+        "docs/OPERATIONS.md",
+        "docs/RUNBOOK.md"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP07"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-HA-007",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "docker-compose.ha.yml",
+        "docker-compose.pg-ha.yml",
+        "deploy/kubernetes",
+        "docs/OPERATIONS.md",
+        "docs/RUNBOOK.md"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP07"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-OPS-001",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/main.rs",
+        "crates/broauth-server/src/rate_limit.rs",
+        "crates/broauth-serve/src/lib.rs",
+        "deploy",
+        "docs/OPERATIONS.md",
+        "docs/RUNBOOK.md"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-server/src/main.rs",
+        "crates/broauth-server/src/rate_limit.rs",
+        "crates/broauth-serve/src/lib.rs",
+        "deploy",
+        "docs/OPERATIONS.md",
+        "docs/RUNBOOK.md"
+      ],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP07"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-OPS-002",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/main.rs",
+        "crates/broauth-server/src/rate_limit.rs",
+        "crates/broauth-serve/src/lib.rs",
+        "deploy",
+        "docs/OPERATIONS.md",
+        "docs/RUNBOOK.md"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP07"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-OPS-003",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/main.rs",
+        "crates/broauth-server/src/rate_limit.rs",
+        "crates/broauth-serve/src/lib.rs",
+        "deploy",
+        "docs/OPERATIONS.md",
+        "docs/RUNBOOK.md"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-server/src/main.rs",
+        "crates/broauth-server/src/rate_limit.rs",
+        "crates/broauth-serve/src/lib.rs",
+        "deploy",
+        "docs/OPERATIONS.md",
+        "docs/RUNBOOK.md"
+      ],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP07"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-OPS-004",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/main.rs",
+        "crates/broauth-server/src/rate_limit.rs",
+        "crates/broauth-serve/src/lib.rs",
+        "deploy",
+        "docs/OPERATIONS.md",
+        "docs/RUNBOOK.md"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-server/src/main.rs",
+        "crates/broauth-server/src/rate_limit.rs",
+        "crates/broauth-serve/src/lib.rs",
+        "deploy",
+        "docs/OPERATIONS.md",
+        "docs/RUNBOOK.md"
+      ],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP07"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-OPS-005",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/main.rs",
+        "crates/broauth-server/src/rate_limit.rs",
+        "crates/broauth-serve/src/lib.rs",
+        "deploy",
+        "docs/OPERATIONS.md",
+        "docs/RUNBOOK.md"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-server/src/main.rs",
+        "crates/broauth-server/src/rate_limit.rs",
+        "crates/broauth-serve/src/lib.rs",
+        "deploy",
+        "docs/OPERATIONS.md",
+        "docs/RUNBOOK.md"
+      ],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP07"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-OPS-006",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/main.rs",
+        "crates/broauth-server/src/rate_limit.rs",
+        "crates/broauth-serve/src/lib.rs",
+        "deploy",
+        "docs/OPERATIONS.md",
+        "docs/RUNBOOK.md"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP07"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-OPS-007",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/main.rs",
+        "crates/broauth-server/src/rate_limit.rs",
+        "crates/broauth-serve/src/lib.rs",
+        "deploy",
+        "docs/OPERATIONS.md",
+        "docs/RUNBOOK.md"
+      ],
+      "current_implementation_paths": [
+        "crates/broauth-server/src/main.rs",
+        "crates/broauth-server/src/rate_limit.rs",
+        "crates/broauth-serve/src/lib.rs",
+        "deploy",
+        "docs/OPERATIONS.md",
+        "docs/RUNBOOK.md"
+      ],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP07"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-OPS-008",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/main.rs",
+        "crates/broauth-server/src/rate_limit.rs",
+        "crates/broauth-serve/src/lib.rs",
+        "deploy",
+        "docs/OPERATIONS.md",
+        "docs/RUNBOOK.md"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP07"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-OPS-009",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "crates/broauth-server/src/main.rs",
+        "crates/broauth-server/src/rate_limit.rs",
+        "crates/broauth-serve/src/lib.rs",
+        "deploy",
+        "docs/OPERATIONS.md",
+        "docs/RUNBOOK.md"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP07"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-PRIV-001",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "SECURITY.md",
+        "crates/broauth-server/src/repository/audit_log.rs",
+        "crates/broauth-server/src/routes/session.rs",
+        "docs/OPERATIONS.md"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP07",
+        "WP10"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-PRIV-002",
+      "state": "REQUIRED",
+      "implementation_status": "NOT_IMPLEMENTED",
+      "source_or_gap_anchors": [
+        "SECURITY.md",
+        "crates/broauth-server/src/repository/audit_log.rs",
+        "crates/broauth-server/src/routes/session.rs",
+        "docs/OPERATIONS.md"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP07",
+        "WP10"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-PRIV-003",
+      "state": "CURRENT",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "SECURITY.md",
+        "crates/broauth-server/src/repository/audit_log.rs",
+        "crates/broauth-server/src/routes/session.rs",
+        "docs/OPERATIONS.md"
+      ],
+      "current_implementation_paths": [
+        "SECURITY.md",
+        "crates/broauth-server/src/repository/audit_log.rs",
+        "crates/broauth-server/src/routes/session.rs",
+        "docs/OPERATIONS.md"
+      ],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP07",
+        "WP10"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-PRIV-004",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "SECURITY.md",
+        "crates/broauth-server/src/repository/audit_log.rs",
+        "crates/broauth-server/src/routes/session.rs",
+        "docs/OPERATIONS.md"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP07",
+        "WP10"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-PRIV-005",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "SECURITY.md",
+        "crates/broauth-server/src/repository/audit_log.rs",
+        "crates/broauth-server/src/routes/session.rs",
+        "docs/OPERATIONS.md"
+      ],
+      "current_implementation_paths": [
+        "SECURITY.md",
+        "crates/broauth-server/src/repository/audit_log.rs",
+        "crates/broauth-server/src/routes/session.rs",
+        "docs/OPERATIONS.md"
+      ],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP02",
+        "WP07",
+        "WP10"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-PERF-001",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "docs/PERFORMANCE_REPORT.md",
+        "docs/FROST_SCALE_REPORT.md",
+        "docs/RATE_LIMITING_FALSIFICATION_RESULTS.md",
+        "docs/ACCESS_TOKEN_FORMAT.md",
+        "tools/rate_limit_falsification"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP08"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-PERF-002",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "docs/PERFORMANCE_REPORT.md",
+        "docs/FROST_SCALE_REPORT.md",
+        "docs/RATE_LIMITING_FALSIFICATION_RESULTS.md",
+        "docs/ACCESS_TOKEN_FORMAT.md",
+        "tools/rate_limit_falsification"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP08"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-PERF-003",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "docs/PERFORMANCE_REPORT.md",
+        "docs/FROST_SCALE_REPORT.md",
+        "docs/RATE_LIMITING_FALSIFICATION_RESULTS.md",
+        "docs/ACCESS_TOKEN_FORMAT.md",
+        "tools/rate_limit_falsification"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP08"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-PERF-004",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "docs/PERFORMANCE_REPORT.md",
+        "docs/FROST_SCALE_REPORT.md",
+        "docs/RATE_LIMITING_FALSIFICATION_RESULTS.md",
+        "docs/ACCESS_TOKEN_FORMAT.md",
+        "tools/rate_limit_falsification"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP08"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-PERF-005",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "docs/PERFORMANCE_REPORT.md",
+        "docs/FROST_SCALE_REPORT.md",
+        "docs/RATE_LIMITING_FALSIFICATION_RESULTS.md",
+        "docs/ACCESS_TOKEN_FORMAT.md",
+        "tools/rate_limit_falsification"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP08"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-DX-001",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "sdk/broauth-client",
+        "crates/broauth-web",
+        "examples/rp-app",
+        "examples/protected-api",
+        "crates/broauth-cli",
+        "crates/broauth-web/static"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP09"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-DX-002",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "sdk/broauth-client",
+        "crates/broauth-web",
+        "examples/rp-app",
+        "examples/protected-api",
+        "crates/broauth-cli",
+        "crates/broauth-web/static"
+      ],
+      "current_implementation_paths": [
+        "sdk/broauth-client",
+        "crates/broauth-web",
+        "examples/rp-app",
+        "examples/protected-api",
+        "crates/broauth-cli",
+        "crates/broauth-web/static"
+      ],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP09"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-DX-003",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "sdk/broauth-client",
+        "crates/broauth-web",
+        "examples/rp-app",
+        "examples/protected-api",
+        "crates/broauth-cli",
+        "crates/broauth-web/static"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP09"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-DX-004",
+      "state": "REQUIRED",
+      "implementation_status": "NOT_IMPLEMENTED",
+      "source_or_gap_anchors": [
+        "sdk/broauth-client",
+        "crates/broauth-web",
+        "examples/rp-app",
+        "examples/protected-api",
+        "crates/broauth-cli",
+        "crates/broauth-web/static"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP09"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-DX-005",
+      "state": "REQUIRED",
+      "implementation_status": "NOT_IMPLEMENTED",
+      "source_or_gap_anchors": [
+        "sdk/broauth-client",
+        "crates/broauth-web",
+        "examples/rp-app",
+        "examples/protected-api",
+        "crates/broauth-cli",
+        "crates/broauth-web/static"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP09"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-DX-006",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "sdk/broauth-client",
+        "crates/broauth-web",
+        "examples/rp-app",
+        "examples/protected-api",
+        "crates/broauth-cli",
+        "crates/broauth-web/static"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP09"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-DX-007",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "sdk/broauth-client",
+        "crates/broauth-web",
+        "examples/rp-app",
+        "examples/protected-api",
+        "crates/broauth-cli",
+        "crates/broauth-web/static"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP09"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-DX-008",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "sdk/broauth-client",
+        "crates/broauth-web",
+        "examples/rp-app",
+        "examples/protected-api",
+        "crates/broauth-cli",
+        "crates/broauth-web/static"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP09"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-DX-009",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "sdk/broauth-client",
+        "crates/broauth-web",
+        "examples/rp-app",
+        "examples/protected-api",
+        "crates/broauth-cli",
+        "crates/broauth-web/static"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP09"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-TEST-001",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        ".github/workflows/ci.yml",
+        "scripts",
+        "crates/broauth-server/tests",
+        "tests/e2e-browser",
+        "tests/fixtures",
+        "crates/broauth-policy-host/tests"
+      ],
+      "current_implementation_paths": [
+        ".github/workflows/ci.yml",
+        "scripts",
+        "crates/broauth-server/tests",
+        "tests/e2e-browser",
+        "tests/fixtures",
+        "crates/broauth-policy-host/tests"
+      ],
+      "test_source_paths": [
+        "crates/broauth-server/tests",
+        "tests/e2e-browser",
+        "tests/fixtures",
+        "crates/broauth-policy-host/tests"
+      ],
+      "live_evidence_ids": [
+        "LIVE-MAIN-CI-2026-09-27"
+      ],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP10"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-TEST-002",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        ".github/workflows/ci.yml",
+        "scripts",
+        "crates/broauth-server/tests",
+        "tests/e2e-browser",
+        "tests/fixtures",
+        "crates/broauth-policy-host/tests"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [
+        "crates/broauth-server/tests",
+        "tests/e2e-browser",
+        "tests/fixtures",
+        "crates/broauth-policy-host/tests"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP10"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-TEST-003",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        ".github/workflows/ci.yml",
+        "scripts",
+        "crates/broauth-server/tests",
+        "tests/e2e-browser",
+        "tests/fixtures",
+        "crates/broauth-policy-host/tests"
+      ],
+      "current_implementation_paths": [
+        ".github/workflows/ci.yml",
+        "scripts",
+        "crates/broauth-server/tests",
+        "tests/e2e-browser",
+        "tests/fixtures",
+        "crates/broauth-policy-host/tests"
+      ],
+      "test_source_paths": [
+        "crates/broauth-server/tests",
+        "tests/e2e-browser",
+        "tests/fixtures",
+        "crates/broauth-policy-host/tests"
+      ],
+      "live_evidence_ids": [
+        "LIVE-MAIN-CI-2026-09-27"
+      ],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP10"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-TEST-004",
+      "state": "CURRENT",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        ".github/workflows/ci.yml",
+        "scripts",
+        "crates/broauth-server/tests",
+        "tests/e2e-browser",
+        "tests/fixtures",
+        "crates/broauth-policy-host/tests"
+      ],
+      "current_implementation_paths": [
+        ".github/workflows/ci.yml",
+        "scripts",
+        "crates/broauth-server/tests",
+        "tests/e2e-browser",
+        "tests/fixtures",
+        "crates/broauth-policy-host/tests"
+      ],
+      "test_source_paths": [
+        "crates/broauth-server/tests",
+        "tests/e2e-browser",
+        "tests/fixtures",
+        "crates/broauth-policy-host/tests"
+      ],
+      "live_evidence_ids": [
+        "LIVE-MAIN-CI-2026-09-27"
+      ],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP10"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "CURRENT"
+    },
+    {
+      "requirement_id": "BROAUTH-TEST-005",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        ".github/workflows/ci.yml",
+        "scripts",
+        "crates/broauth-server/tests",
+        "tests/e2e-browser",
+        "tests/fixtures",
+        "crates/broauth-policy-host/tests"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [
+        "crates/broauth-server/tests",
+        "tests/e2e-browser",
+        "tests/fixtures",
+        "crates/broauth-policy-host/tests"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP10"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-TEST-006",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        ".github/workflows/ci.yml",
+        "scripts",
+        "crates/broauth-server/tests",
+        "tests/e2e-browser",
+        "tests/fixtures",
+        "crates/broauth-policy-host/tests"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [
+        "crates/broauth-server/tests",
+        "tests/e2e-browser",
+        "tests/fixtures",
+        "crates/broauth-policy-host/tests"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP10"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-TEST-007",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        ".github/workflows/ci.yml",
+        "scripts",
+        "crates/broauth-server/tests",
+        "tests/e2e-browser",
+        "tests/fixtures",
+        "crates/broauth-policy-host/tests"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [
+        "crates/broauth-server/tests",
+        "tests/e2e-browser",
+        "tests/fixtures",
+        "crates/broauth-policy-host/tests"
+      ],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP10"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-AGENT-001",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "Cargo.toml",
+        ".github/workflows/ci.yml",
+        "docs/RELEASE_CONTROL_PLANE.md"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP01"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-AGENT-002",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "Cargo.toml",
+        ".github/workflows/ci.yml",
+        "docs/RELEASE_CONTROL_PLANE.md"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP01"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-AGENT-003",
+      "state": "REQUIRED",
+      "implementation_status": "PARTIAL",
+      "source_or_gap_anchors": [
+        "Cargo.toml",
+        ".github/workflows/ci.yml",
+        "docs/RELEASE_CONTROL_PLANE.md"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP01"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-AGENT-004",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "Cargo.toml",
+        ".github/workflows/ci.yml",
+        "docs/RELEASE_CONTROL_PLANE.md"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP01"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    },
+    {
+      "requirement_id": "BROAUTH-AGENT-005",
+      "state": "REQUIRED",
+      "implementation_status": "UNKNOWN",
+      "source_or_gap_anchors": [
+        "Cargo.toml",
+        ".github/workflows/ci.yml",
+        "docs/RELEASE_CONTROL_PLANE.md"
+      ],
+      "current_implementation_paths": [],
+      "test_source_paths": [],
+      "live_evidence_ids": [],
+      "external_evidence_ids": [],
+      "acceptance_evidence_ids": [],
+      "work_package_ids": [
+        "WP01"
+      ],
+      "acceptance_gap": "Acceptance criteria lack durable acceptance evidence.",
+      "scope": "TARGET"
+    }
+  ]
+}

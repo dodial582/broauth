@@ -1,0 +1,215 @@
+{
+  "schema_version": 1,
+  "description": "Each case mutates an in-memory copy of the valid registry. No product source, Git state, runtime or GitHub resource is changed.",
+  "cases": [
+    {
+      "id": "BAD-001",
+      "mutation": "duplicate_requirement_id",
+      "expected_error": "DUPLICATE_REQ"
+    },
+    {
+      "id": "BAD-002",
+      "mutation": "missing_requirement",
+      "expected_error": "MISSING_REQ"
+    },
+    {
+      "id": "BAD-003",
+      "mutation": "unknown_decision_reference",
+      "expected_error": "UNKNOWN_DECISION_REFERENCE"
+    },
+    {
+      "id": "BAD-004",
+      "mutation": "satisfied_without_evidence",
+      "expected_error": "SATISFIED_MISSING_EVIDENCE"
+    },
+    {
+      "id": "BAD-005",
+      "mutation": "current_without_implementation_path",
+      "expected_error": "CURRENT_MISSING_PATH"
+    },
+    {
+      "id": "BAD-006",
+      "mutation": "held_feature_marked_current",
+      "expected_error": "HELD_MARKED_CURRENT"
+    },
+    {
+      "id": "BAD-007",
+      "mutation": "wrong_source_sha",
+      "expected_error": "SOURCE_SHA_MISMATCH"
+    },
+    {
+      "id": "BAD-008",
+      "mutation": "cyclic_serial_dependency",
+      "expected_error": "SERIAL_DEPENDENCY_CYCLE"
+    },
+    {
+      "id": "BAD-009",
+      "mutation": "unknown_status",
+      "expected_error": "UNKNOWN_STATUS"
+    },
+    {
+      "id": "BAD-010",
+      "mutation": "roadmap_without_requirement",
+      "expected_error": "ROADMAP_WITHOUT_REQ"
+    },
+    {
+      "id": "BAD-011",
+      "mutation": "p0_blocker_omitted",
+      "expected_error": "P0_BLOCKER_UNMAPPED"
+    },
+    {
+      "id": "BAD-012",
+      "mutation": "false_official_conformance",
+      "expected_error": "FALSE_CONFORMANCE"
+    },
+    {
+      "id": "BAD-013",
+      "mutation": "comparator_claim_as_broauth_evidence",
+      "expected_error": "COMPARATOR_AS_EVIDENCE"
+    },
+    {
+      "id": "BAD-014",
+      "mutation": "coverage_blob_changed",
+      "expected_error": "COVERAGE_BLOB"
+    },
+    {
+      "id": "BAD-015",
+      "mutation": "authority_question_links_decided_profile",
+      "expected_error": "AUTHORITY_DECISION"
+    },
+    {
+      "id": "BAD-016",
+      "mutation": "bundle_digest_wrong",
+      "expected_error": "BUNDLE_DIGEST"
+    },
+    {
+      "id": "BAD-021",
+      "mutation": "satisfied_with_source_only_evidence",
+      "expected_error": "SATISFIED_INVALID_EVIDENCE"
+    }
+  ],
+  "packet_cases": [
+    {
+      "id": "BAD-017",
+      "mutation": "packet_stale_base",
+      "expected_error": "PACKET_STALE_BASE"
+    },
+    {
+      "id": "BAD-018",
+      "mutation": "packet_stale_spec",
+      "expected_error": "PACKET_STALE_SPEC"
+    },
+    {
+      "id": "BAD-019",
+      "mutation": "packet_unknown_requirement",
+      "expected_error": "PACKET_UNKNOWN_REQUIREMENT"
+    },
+    {
+      "id": "BAD-020",
+      "mutation": "packet_open_decision_write",
+      "expected_error": "PACKET_OPEN_DECISION_WRITE"
+    },
+    {
+      "id": "BAD-041",
+      "mutation": "packet_unrelated_decision",
+      "expected_error": "PACKET_DECISION_REQUIREMENT"
+    }
+  ],
+  "control_cases": [
+    {
+      "id": "BAD-022",
+      "mutation": "completeness_dimension_missing",
+      "expected_error": "COMPLETENESS_DIMENSIONS"
+    },
+    {
+      "id": "BAD-023",
+      "mutation": "completeness_optimistic_status",
+      "expected_error": "COMPLETENESS_STATUS"
+    },
+    {
+      "id": "BAD-024",
+      "mutation": "control_rule_missing",
+      "expected_error": "AGENT_CONTROL_RULES"
+    },
+    {
+      "id": "BAD-025",
+      "mutation": "future_standard_current",
+      "expected_error": "FUTURE_STANDARD_AS_CURRENT"
+    },
+    {
+      "id": "BAD-026",
+      "mutation": "fapi_required",
+      "expected_error": "FAPI_NOT_OPTIONAL"
+    },
+    {
+      "id": "BAD-027",
+      "mutation": "self_verifier",
+      "expected_error": "INDEPENDENT_VERIFIER"
+    },
+    {
+      "id": "BAD-028",
+      "mutation": "missing_lease",
+      "expected_error": "EXCLUSIVE_LEASE"
+    },
+    {
+      "id": "BAD-029",
+      "mutation": "overlapping_lease",
+      "expected_error": "OVERLAPPING_LEASE"
+    },
+    {
+      "id": "BAD-030",
+      "mutation": "parallel_integration",
+      "expected_error": "SERIAL_INTEGRATION"
+    },
+    {
+      "id": "BAD-031",
+      "mutation": "stale_controller_base",
+      "expected_error": "RESULT_STALE_BASE"
+    },
+    {
+      "id": "BAD-032",
+      "mutation": "result_bundle_mismatch",
+      "expected_error": "RESULT_BINDING"
+    },
+    {
+      "id": "BAD-033",
+      "mutation": "result_identity_missing",
+      "expected_error": "RESULT_BINDING"
+    },
+    {
+      "id": "BAD-034",
+      "mutation": "patch_unbound_decision",
+      "expected_error": "PATCH_BINDING"
+    },
+    {
+      "id": "BAD-035",
+      "mutation": "external_mutation",
+      "expected_error": "EXTERNAL_AUTHORITY"
+    },
+    {
+      "id": "BAD-036",
+      "mutation": "weaken_gate",
+      "expected_error": "GATE_WEAKENING"
+    },
+    {
+      "id": "BAD-037",
+      "mutation": "silent_decision_promotion",
+      "expected_error": "DECISION_PROMOTION"
+    },
+    {
+      "id": "BAD-038",
+      "mutation": "shared_p0_overlap",
+      "expected_error": "SHARED_P0_CONTRACT"
+    },
+    {
+      "id": "BAD-039",
+      "mutation": "result_bad_section",
+      "expected_error": "RESULT_SCHEMA"
+    },
+    {
+      "id": "BAD-040",
+      "mutation": "registry_silent_decision_promotion",
+      "expected_error": "DECISION_STATE_DRIFT"
+    }
+  ]
+}

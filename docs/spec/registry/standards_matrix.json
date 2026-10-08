@@ -1,0 +1,397 @@
+{
+  "schema_version": 1,
+  "researched_utc": "2026-09-27T22:58:34Z",
+  "source_kind": "authoritative primary standard/profile pages",
+  "normative_items": [
+    {
+      "id": "STD-01",
+      "standard": "OIDC Core 1.0",
+      "section": "3.1.2.1, 3.1.3.3",
+      "requirement": "Code flow, client/redirect/nonce/token/ID-token checks",
+      "applicable": "YES",
+      "implementation": "crates/broauth-server/src/routes/oidc",
+      "test": "crates/broauth-server/tests/oidc_tests.rs",
+      "live_evidence": [],
+      "official_conformance": null,
+      "status": "PARTIAL",
+      "source_url": "https://openid.net/specs/openid-connect-core-1_0.html",
+      "requirement_ids": [
+        "BROAUTH-OIDC-003"
+      ],
+      "scope": "CURRENT",
+      "feature_state": "CURRENT_PARTIAL",
+      "verified_utc": "2026-09-28T01:20:09Z",
+      "publication_status": "Final 1.0 incorporating errata set 2, 2023-12-15"
+    },
+    {
+      "id": "STD-02",
+      "standard": "OIDC Discovery 1.0",
+      "section": "4",
+      "requirement": "Publish issuer/endpoints/algorithms/JWKS metadata consistently",
+      "applicable": "YES",
+      "implementation": "crates/broauth-server/src/routes/oidc",
+      "test": "crates/broauth-server/tests/oidc_tests.rs",
+      "live_evidence": [],
+      "official_conformance": null,
+      "status": "PARTIAL",
+      "source_url": "https://openid.net/specs/openid-connect-discovery-1_0.html",
+      "requirement_ids": [
+        "BROAUTH-OIDC-001"
+      ],
+      "scope": "CURRENT",
+      "feature_state": "CURRENT_PARTIAL",
+      "verified_utc": "2026-09-28T01:20:09Z",
+      "publication_status": "Final 1.0 incorporating errata set 2"
+    },
+    {
+      "id": "STD-03",
+      "standard": "RFC 9700",
+      "section": "2.1",
+      "requirement": "Exact registered redirect comparison; CSRF and mix-up defenses",
+      "applicable": "YES",
+      "implementation": "crates/broauth-server/src/routes/oidc",
+      "test": "crates/broauth-server/tests/oidc_tests.rs",
+      "live_evidence": [],
+      "official_conformance": null,
+      "status": "PARTIAL",
+      "source_url": "https://www.rfc-editor.org/rfc/rfc9700.html",
+      "requirement_ids": [
+        "BROAUTH-OIDC-003"
+      ],
+      "scope": "CURRENT",
+      "feature_state": "CURRENT_PARTIAL",
+      "verified_utc": "2026-09-28T01:20:09Z",
+      "publication_status": "Published authoritative specification; see source_url"
+    },
+    {
+      "id": "STD-04",
+      "standard": "RFC 9700",
+      "section": "2.1.1, 4.5.3.1, 4.8",
+      "requirement": "PKCE and public-client protection profile",
+      "applicable": "YES",
+      "implementation": "crates/broauth-server/src/routes/oidc",
+      "test": "crates/broauth-server/tests/oidc_tests.rs",
+      "live_evidence": [],
+      "official_conformance": null,
+      "status": "PARTIAL",
+      "source_url": "https://www.rfc-editor.org/rfc/rfc9700.html",
+      "requirement_ids": [
+        "BROAUTH-OIDC-004"
+      ],
+      "scope": "CURRENT",
+      "feature_state": "CURRENT_PARTIAL",
+      "verified_utc": "2026-09-28T01:20:09Z",
+      "publication_status": "Published authoritative specification; see source_url"
+    },
+    {
+      "id": "STD-05",
+      "standard": "RFC 9449",
+      "section": "4-7",
+      "requirement": "DPoP proof signature, htm/htu/iat/jti/ath and token binding",
+      "applicable": "YES",
+      "implementation": "crates/broauth-server/src/dpop.rs",
+      "test": "crates/broauth-server/tests/dpop_boundary_adversarial_tests.rs",
+      "live_evidence": [],
+      "official_conformance": null,
+      "status": "PARTIAL",
+      "source_url": "https://www.rfc-editor.org/rfc/rfc9449.html",
+      "requirement_ids": [
+        "BROAUTH-DPOP-002"
+      ],
+      "scope": "CURRENT",
+      "feature_state": "CURRENT_PARTIAL",
+      "verified_utc": "2026-09-28T01:20:09Z",
+      "publication_status": "Published authoritative specification; see source_url"
+    },
+    {
+      "id": "STD-06",
+      "standard": "RFC 9449",
+      "section": "8-9",
+      "requirement": "DPoP nonce/error and resource-server validation profile",
+      "applicable": "YES",
+      "implementation": "crates/broauth-token/src/dpop.rs",
+      "test": "crates/broauth-token/tests",
+      "live_evidence": [],
+      "official_conformance": null,
+      "status": "PARTIAL",
+      "source_url": "https://www.rfc-editor.org/rfc/rfc9449.html",
+      "requirement_ids": [
+        "BROAUTH-DPOP-005"
+      ],
+      "scope": "CURRENT",
+      "feature_state": "CURRENT_PARTIAL",
+      "verified_utc": "2026-09-28T01:20:09Z",
+      "publication_status": "Published authoritative specification; see source_url"
+    },
+    {
+      "id": "STD-07",
+      "standard": "RFC 9807",
+      "section": "3, 5-7",
+      "requirement": "OPAQUE suite, identities, registration/login serialization/profile",
+      "applicable": "YES",
+      "implementation": "crates/broauth-opaque/src",
+      "test": "crates/broauth-opaque/tests",
+      "live_evidence": [],
+      "official_conformance": null,
+      "status": "PARTIAL",
+      "source_url": "https://www.rfc-editor.org/rfc/rfc9807.html",
+      "requirement_ids": [
+        "BROAUTH-CRYPTO-001"
+      ],
+      "scope": "CURRENT",
+      "feature_state": "CURRENT_PARTIAL",
+      "verified_utc": "2026-09-28T01:20:09Z",
+      "publication_status": "Published authoritative specification; see source_url"
+    },
+    {
+      "id": "STD-08",
+      "standard": "RFC 9591",
+      "section": "4.1, 5, 7.3",
+      "requirement": "FROST nonce commitments, two-round signing and share validation",
+      "applicable": "YES",
+      "implementation": "crates/broauth-frost/src",
+      "test": "crates/broauth-frost/tests",
+      "live_evidence": [],
+      "official_conformance": null,
+      "status": "PARTIAL",
+      "source_url": "https://www.rfc-editor.org/rfc/rfc9591.html",
+      "requirement_ids": [
+        "BROAUTH-CRYPTO-007"
+      ],
+      "scope": "CURRENT",
+      "feature_state": "CURRENT_PARTIAL",
+      "verified_utc": "2026-09-28T01:20:09Z",
+      "publication_status": "Published authoritative specification; see source_url"
+    },
+    {
+      "id": "STD-09",
+      "standard": "RFC 7636",
+      "section": "4",
+      "requirement": "S256 verifier/challenge format and binding",
+      "applicable": "YES",
+      "implementation": "crates/broauth-server/src/routes/oidc",
+      "test": "crates/broauth-server/tests/oidc_tests.rs",
+      "live_evidence": [],
+      "official_conformance": null,
+      "status": "PARTIAL",
+      "source_url": "https://www.rfc-editor.org/rfc/rfc7636.html",
+      "requirement_ids": [
+        "BROAUTH-OIDC-004"
+      ],
+      "scope": "CURRENT",
+      "feature_state": "CURRENT_PARTIAL",
+      "verified_utc": "2026-09-28T01:20:09Z",
+      "publication_status": "Published authoritative specification; see source_url"
+    },
+    {
+      "id": "STD-10",
+      "standard": "RFC 7591",
+      "section": "2-3",
+      "requirement": "Client metadata validation and registration response semantics",
+      "applicable": "YES",
+      "implementation": "crates/broauth-server/src/routes/oidc",
+      "test": "crates/broauth-server/tests/oidc_tests.rs",
+      "live_evidence": [],
+      "official_conformance": null,
+      "status": "PARTIAL",
+      "source_url": "https://www.rfc-editor.org/rfc/rfc7591.html",
+      "requirement_ids": [
+        "BROAUTH-OIDC-011"
+      ],
+      "scope": "CURRENT",
+      "feature_state": "CURRENT_PARTIAL",
+      "verified_utc": "2026-09-28T01:20:09Z",
+      "publication_status": "Published authoritative specification; see source_url"
+    },
+    {
+      "id": "STD-11",
+      "standard": "RFC 10017",
+      "section": "5, 6.1, 6.2, 6.3, 7-9",
+      "requirement": "Treat BFF, token-mediating backend and direct browser client as separate profiles; assess malicious JavaScript, token storage, CSRF and refresh/DPoP tradeoffs.",
+      "applicable": "YES",
+      "implementation": "crates/broauth-web/src",
+      "test": "tests/e2e-browser",
+      "live_evidence": [],
+      "official_conformance": null,
+      "status": "UNKNOWN",
+      "source_url": "https://www.rfc-editor.org/rfc/rfc10017.html",
+      "requirement_ids": [
+        "BROAUTH-OIDC-012"
+      ],
+      "scope": "TARGET",
+      "feature_state": "REQUIRED",
+      "verified_utc": "2026-09-28T01:20:09Z",
+      "publication_status": "BCP 212, published August 2026"
+    },
+    {
+      "id": "STD-12",
+      "standard": "RFC 8252",
+      "section": "7-8",
+      "requirement": "External user agent and native redirect/PKCE choices",
+      "applicable": "YES",
+      "implementation": "examples/rp-app",
+      "test": "tests/e2e-browser",
+      "live_evidence": [],
+      "official_conformance": null,
+      "status": "UNKNOWN",
+      "source_url": "https://www.rfc-editor.org/rfc/rfc8252.html",
+      "requirement_ids": [
+        "BROAUTH-OIDC-012"
+      ],
+      "scope": "TARGET",
+      "feature_state": "REQUIRED",
+      "verified_utc": "2026-09-28T01:20:09Z",
+      "publication_status": "Published authoritative specification; see source_url"
+    },
+    {
+      "id": "STD-13",
+      "standard": "OIDC RP-Initiated Logout 1.0",
+      "section": "2",
+      "requirement": "Validated OP logout request and post-logout redirect if adopted",
+      "applicable": "OPEN_PROFILE_DECISION",
+      "implementation": "crates/broauth-server/src/routes/oidc",
+      "test": "crates/broauth-server/tests/oidc_tests.rs",
+      "live_evidence": [],
+      "official_conformance": null,
+      "status": "NOT_IMPLEMENTED",
+      "source_url": "https://openid.net/specs/openid-connect-rpinitiated-1_0.html",
+      "requirement_ids": [
+        "BROAUTH-OIDC-010"
+      ],
+      "scope": "TARGET",
+      "feature_state": "UNKNOWN",
+      "verified_utc": "2026-09-28T01:20:09Z",
+      "publication_status": "Published authoritative specification; see source_url"
+    },
+    {
+      "id": "STD-14",
+      "standard": "OIDC Session Management 1.0",
+      "section": "3-5",
+      "requirement": "Session status/logout semantics if profile selected",
+      "applicable": "OPEN_PROFILE_DECISION",
+      "implementation": "crates/broauth-server/src/routes/session.rs",
+      "test": "crates/broauth-server/tests",
+      "live_evidence": [],
+      "official_conformance": null,
+      "status": "UNKNOWN",
+      "source_url": "https://openid.net/specs/openid-connect-session-1_0.html",
+      "requirement_ids": [
+        "BROAUTH-AUTHN-006"
+      ],
+      "scope": "TARGET",
+      "feature_state": "UNKNOWN",
+      "verified_utc": "2026-09-28T01:20:09Z",
+      "publication_status": "Published authoritative specification; see source_url"
+    },
+    {
+      "id": "STD-15",
+      "standard": "OpenID Foundation OP certification",
+      "section": "Current OP guidance: Basic, Config, Dynamic; response-type-dependent Implicit/Hybrid, Form Post, logout and third-party initiated login profiles",
+      "requirement": "Select profiles according to actually supported response types/features; retain official plan IDs, failures, warnings/skips and certification submission separately from internal tests.",
+      "applicable": "YES",
+      "implementation": "crates/broauth-server/src/routes/oidc",
+      "test": "crates/broauth-server/tests/oidc_tests.rs",
+      "live_evidence": [],
+      "official_conformance": null,
+      "status": "NOT_IMPLEMENTED",
+      "source_url": "https://openid.net/certification/connect_op_testing/",
+      "requirement_ids": [
+        "BROAUTH-OIDC-013"
+      ],
+      "scope": "TARGET",
+      "feature_state": "REQUIRED",
+      "verified_utc": "2026-09-28T01:20:09Z",
+      "publication_status": "Current OIDF OP guidance links published conformance profiles and the Java conformance suite",
+      "additional_sources": [
+        "https://openid.net/wordpress-content/uploads/2018/06/OpenID-Connect-Conformance-Profiles.pdf",
+        "https://openid.net/certification/"
+      ]
+    },
+    {
+      "id": "STD-16",
+      "standard": "WebAuthn Level 3",
+      "section": "6-7, 13-14",
+      "requirement": "Optional passkey factor/recovery proposal requires RP-ID/origin/user-verification/credential/counter/attestation/privacy lifecycle analysis.",
+      "applicable": "FUTURE_PRODUCT_DECISION",
+      "implementation": "NONE_CURRENT",
+      "test": "NONE_CURRENT; future harness requires approved profile",
+      "live_evidence": [],
+      "official_conformance": null,
+      "status": "NOT_IMPLEMENTED",
+      "source_url": "https://www.w3.org/TR/2026/REC-webauthn-3-20260825/",
+      "requirement_ids": [
+        "BROAUTH-AUTHN-008",
+        "BROAUTH-DX-008"
+      ],
+      "scope": "TARGET",
+      "feature_state": "PROPOSED",
+      "publication_status": "W3C Recommendation 2026-08-25",
+      "verified_utc": "2026-09-28T01:20:09Z"
+    },
+    {
+      "id": "STD-17",
+      "standard": "RFC 7643",
+      "section": "2-4, 7-10",
+      "requirement": "Future enterprise provisioning needs explicit identity/group schemas, uniqueness and Authority ownership mapping.",
+      "applicable": "FUTURE_PRODUCT_DECISION",
+      "implementation": "NONE_CURRENT",
+      "test": "NONE_CURRENT; future harness requires approved profile",
+      "live_evidence": [],
+      "official_conformance": null,
+      "status": "NOT_IMPLEMENTED",
+      "source_url": "https://www.rfc-editor.org/rfc/rfc7643.html",
+      "requirement_ids": [
+        "BROAUTH-DX-008",
+        "BROAUTH-TENANT-003"
+      ],
+      "scope": "TARGET",
+      "feature_state": "PROPOSED",
+      "publication_status": "Standards Track, September 2015",
+      "verified_utc": "2026-09-28T01:20:09Z"
+    },
+    {
+      "id": "STD-18",
+      "standard": "RFC 7644",
+      "section": "3, 5-7",
+      "requirement": "Future SCIM provisioning requires authenticated CRUD/filter/PATCH/bulk/versioning/deletion semantics and tenant isolation.",
+      "applicable": "FUTURE_PRODUCT_DECISION",
+      "implementation": "NONE_CURRENT",
+      "test": "NONE_CURRENT; future harness requires approved profile",
+      "live_evidence": [],
+      "official_conformance": null,
+      "status": "NOT_IMPLEMENTED",
+      "source_url": "https://www.rfc-editor.org/rfc/rfc7644.html",
+      "requirement_ids": [
+        "BROAUTH-DX-008",
+        "BROAUTH-DATA-001"
+      ],
+      "scope": "TARGET",
+      "feature_state": "PROPOSED",
+      "publication_status": "Standards Track, September 2015",
+      "verified_utc": "2026-09-28T01:20:09Z"
+    },
+    {
+      "id": "STD-19",
+      "standard": "FAPI 2.0 Security Profile",
+      "section": "5-7",
+      "requirement": "Optional high-assurance profile requires a separate product decision and profile-specific authorization/client/token/transport threat-model evidence.",
+      "applicable": "OPTIONAL_FUTURE_PROFILE",
+      "implementation": "NONE_CURRENT",
+      "test": "NONE_CURRENT; future harness requires approved profile",
+      "live_evidence": [],
+      "official_conformance": null,
+      "status": "NOT_IMPLEMENTED",
+      "source_url": "https://openid.net/specs/fapi-security-profile-2_0-final.html",
+      "requirement_ids": [
+        "BROAUTH-OIDC-013",
+        "BROAUTH-PROD-003"
+      ],
+      "scope": "TARGET",
+      "feature_state": "PROPOSED",
+      "publication_status": "OIDF Final, 2025-02-22",
+      "verified_utc": "2026-09-28T01:20:09Z"
+    }
+  ],
+  "verified_utc": "2026-09-28T01:20:09Z",
+  "verification_method": "Read authoritative RFC Editor, OpenID Foundation and W3C publications at Task022 execution; not an implementation or official-conformance audit."
+}

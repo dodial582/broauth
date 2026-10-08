@@ -1,0 +1,630 @@
+{
+  "schema_version": 1,
+  "canonical_source_sha": "11dab01a999a0e8746de3b96702a3f963adf1ebe",
+  "critical_blockers": [
+    {
+      "requirement_id": "BROAUTH-SUPPLY-004",
+      "reason": "Durable signed release completion absent on main"
+    },
+    {
+      "requirement_id": "BROAUTH-SUPPLY-009",
+      "reason": "Deployment OCI owner and digest reconciliation"
+    },
+    {
+      "requirement_id": "BROAUTH-TENANT-001",
+      "reason": "Authority isolation decision absent"
+    },
+    {
+      "requirement_id": "BROAUTH-TENANT-003",
+      "reason": "Authority scoping across state absent"
+    },
+    {
+      "requirement_id": "BROAUTH-CRYPTO-006",
+      "reason": "Independent signer intent absent"
+    },
+    {
+      "requirement_id": "BROAUTH-CRYPTO-007",
+      "reason": "Crash/restore/clone nonce safety unproved"
+    },
+    {
+      "requirement_id": "BROAUTH-CRYPTO-010",
+      "reason": "Key activation/overlap/lifecycle incomplete"
+    },
+    {
+      "requirement_id": "BROAUTH-CRYPTO-011",
+      "reason": "RS256 custody/lifecycle incomplete"
+    },
+    {
+      "requirement_id": "BROAUTH-OPS-001",
+      "reason": "Real trusted-proxy/DPoP ingress unproved"
+    },
+    {
+      "requirement_id": "BROAUTH-CRYPTO-001",
+      "reason": "OPAQUE RFC9807 profile unproved"
+    },
+    {
+      "requirement_id": "BROAUTH-OIDC-013",
+      "reason": "Official OpenID conformance absent"
+    },
+    {
+      "requirement_id": "BROAUTH-DX-003",
+      "reason": "Independent-client breadth unproved"
+    },
+    {
+      "requirement_id": "BROAUTH-HA-004",
+      "reason": "Database HA/fencing unproved"
+    },
+    {
+      "requirement_id": "BROAUTH-HA-003",
+      "reason": "Signer HA/quorum failure domains unproved"
+    },
+    {
+      "requirement_id": "BROAUTH-HA-005",
+      "reason": "PITR and complete restore unproved"
+    },
+    {
+      "requirement_id": "BROAUTH-HA-006",
+      "reason": "Measured recovery objectives absent"
+    },
+    {
+      "requirement_id": "BROAUTH-PERF-003",
+      "reason": "Current safe capacity envelope unproved"
+    },
+    {
+      "requirement_id": "BROAUTH-TEST-007",
+      "reason": "Independent external security review absent"
+    }
+  ],
+  "work_packages": [
+    {
+      "id": "WP01",
+      "title": "Canonical source, gates and held durable-release review",
+      "depends_on": [],
+      "concurrency_class": "SERIAL_P0",
+      "requirement_ids": [
+        "BROAUTH-EVIDENCE-001",
+        "BROAUTH-EVIDENCE-002",
+        "BROAUTH-EVIDENCE-003",
+        "BROAUTH-EVIDENCE-004",
+        "BROAUTH-SUPPLY-001",
+        "BROAUTH-SUPPLY-002",
+        "BROAUTH-SUPPLY-003",
+        "BROAUTH-SUPPLY-004",
+        "BROAUTH-SUPPLY-005",
+        "BROAUTH-SUPPLY-006",
+        "BROAUTH-SUPPLY-007",
+        "BROAUTH-SUPPLY-008",
+        "BROAUTH-SUPPLY-009",
+        "BROAUTH-SUPPLY-010",
+        "BROAUTH-AGENT-001",
+        "BROAUTH-AGENT-002",
+        "BROAUTH-AGENT-003",
+        "BROAUTH-AGENT-004",
+        "BROAUTH-AGENT-005"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-025",
+        "BROAUTH-ADR-026",
+        "BROAUTH-ADR-029",
+        "BROAUTH-ADR-030"
+      ],
+      "owned_paths_policy": ".github/workflows; release; scripts/release*; scripts/check-release*; scripts/test-release*; docs/RELEASE_CONTROL_PLANE.md",
+      "read_only_dependencies": [
+        "All non-owned repository paths; GitHub/runtime state unless separately authorized"
+      ],
+      "preconditions": "Reverify main/tree/settings; read exact held Task020 diff and local evidence; no publication authority",
+      "invariants": "No automatic publication; exact source/job/permissions; all-component final truth",
+      "implementation_scope": "Review/reconstruct held patch on newest base; close durable-set/negative gate and per-component evidence contracts",
+      "tests": "Native guards/attack mutations/local OCI; then separately authorized remote CI/keyless validation",
+      "falsification": "Wrong repository/source/run/subject/policy/signature, expired/partial/tampered completion must reject",
+      "rollback": "Leave held patch unintegrated if failing; partial uploads never become release; no hidden tag rewrite",
+      "definition_of_done": "Review record and current-base CI/falsification; durable design accepted; external publication remains separately authorized",
+      "execution_authorized": false
+    },
+    {
+      "id": "WP02",
+      "title": "Authority, product and access-control security contract",
+      "depends_on": [
+        "WP01"
+      ],
+      "concurrency_class": "SERIAL_P0",
+      "requirement_ids": [
+        "BROAUTH-PROD-001",
+        "BROAUTH-PROD-002",
+        "BROAUTH-PROD-003",
+        "BROAUTH-PROD-004",
+        "BROAUTH-PROD-005",
+        "BROAUTH-PROD-006",
+        "BROAUTH-TENANT-001",
+        "BROAUTH-TENANT-002",
+        "BROAUTH-TENANT-003",
+        "BROAUTH-TENANT-004",
+        "BROAUTH-TENANT-005",
+        "BROAUTH-TENANT-006",
+        "BROAUTH-TENANT-007",
+        "BROAUTH-TENANT-008",
+        "BROAUTH-TENANT-009",
+        "BROAUTH-TENANT-010",
+        "BROAUTH-TENANT-011",
+        "BROAUTH-AUTHZ-001",
+        "BROAUTH-AUTHZ-002",
+        "BROAUTH-AUTHZ-003",
+        "BROAUTH-AUTHZ-004",
+        "BROAUTH-AUTHZ-005",
+        "BROAUTH-AUTHZ-006",
+        "BROAUTH-AUTHZ-007",
+        "BROAUTH-AUTHZ-008",
+        "BROAUTH-AUTHZ-009",
+        "BROAUTH-AUTHZ-010",
+        "BROAUTH-AUTHZ-011",
+        "BROAUTH-PRIV-001",
+        "BROAUTH-PRIV-002",
+        "BROAUTH-PRIV-003",
+        "BROAUTH-PRIV-004",
+        "BROAUTH-PRIV-005"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-001",
+        "BROAUTH-ADR-005",
+        "BROAUTH-ADR-006",
+        "BROAUTH-ADR-007",
+        "BROAUTH-ADR-008",
+        "BROAUTH-ADR-009",
+        "BROAUTH-ADR-010",
+        "BROAUTH-ADR-020",
+        "BROAUTH-ADR-021",
+        "BROAUTH-ADR-022",
+        "BROAUTH-ADR-027",
+        "BROAUTH-ADR-028"
+      ],
+      "owned_paths_policy": "docs; no schema or authentication write authority until decisions approved",
+      "read_only_dependencies": [
+        "All non-owned repository paths; GitHub/runtime state unless separately authorized"
+      ],
+      "preconditions": "Source trust established; collect SaaS use cases and security/privacy boundaries",
+      "invariants": "Customer/Authority/issuer/SigningDomain independent; future models never described as current",
+      "implementation_scope": "Approve boundary/issuer/identifier/setup/key/admin/residency/quota and minimum permissions contract; authorization engine remains open until workload",
+      "tests": "Model review, abuse-case tables, independent client/namespace prototypes if separately authorized",
+      "falsification": "Counterexamples: same callback, issuer alias, foreign row/admin/cache/key, domain reassignment",
+      "rollback": "Reject incompatible model; no migration or production data to revert",
+      "definition_of_done": "Recorded ADRs and measurable requirements with owner decisions; no unresolved identity/key ownership essential to implementation",
+      "execution_authorized": false
+    },
+    {
+      "id": "WP03",
+      "title": "Authority-scoped state and customer administration",
+      "depends_on": [
+        "WP02"
+      ],
+      "concurrency_class": "SERIAL_P0",
+      "requirement_ids": [
+        "BROAUTH-TENANT-001",
+        "BROAUTH-TENANT-002",
+        "BROAUTH-TENANT-003",
+        "BROAUTH-TENANT-004",
+        "BROAUTH-TENANT-005",
+        "BROAUTH-TENANT-006",
+        "BROAUTH-TENANT-007",
+        "BROAUTH-TENANT-008",
+        "BROAUTH-TENANT-009",
+        "BROAUTH-TENANT-010",
+        "BROAUTH-TENANT-011",
+        "BROAUTH-DATA-001",
+        "BROAUTH-DATA-002",
+        "BROAUTH-DATA-003",
+        "BROAUTH-DATA-004",
+        "BROAUTH-DATA-005",
+        "BROAUTH-DATA-006",
+        "BROAUTH-DATA-007"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-003",
+        "BROAUTH-ADR-005",
+        "BROAUTH-ADR-006",
+        "BROAUTH-ADR-007",
+        "BROAUTH-ADR-008",
+        "BROAUTH-ADR-009",
+        "BROAUTH-ADR-010"
+      ],
+      "owned_paths_policy": "crates/broauth-server/migrations; repository; state; scoped admin/routes/tests",
+      "read_only_dependencies": [
+        "All non-owned repository paths; GitHub/runtime state unless separately authorized"
+      ],
+      "preconditions": "Approved ownership and identifier/issuer migration contract",
+      "invariants": "Every durable/ephemeral/admin/cleanup path is ownership-bound; no foreign rows/grants/exports",
+      "implementation_scope": "Implement scoped model/FKs/queries/cache namespaces and authorized client/Authority admin lifecycle",
+      "tests": "Unit/property/DB race/multi-instance/cleanup/export/upgrade tests",
+      "falsification": "Cross-owner IDs, cache/cursors, duplicate identifiers and unauthorized admin under races must fail",
+      "rollback": "Forward compatible migration and snapshot/full-state restore plan without revocation rollback",
+      "definition_of_done": "Complete mechanical query/schema/route ownership inventory and negative evidence; no tenant claim substitution",
+      "execution_authorized": false
+    },
+    {
+      "id": "WP04",
+      "title": "Independent signer intent and authenticated DKG",
+      "depends_on": [
+        "WP02"
+      ],
+      "concurrency_class": "SERIAL_P0",
+      "requirement_ids": [
+        "BROAUTH-CRYPTO-001",
+        "BROAUTH-CRYPTO-002",
+        "BROAUTH-CRYPTO-003",
+        "BROAUTH-CRYPTO-004",
+        "BROAUTH-CRYPTO-005",
+        "BROAUTH-CRYPTO-006",
+        "BROAUTH-CRYPTO-007",
+        "BROAUTH-CRYPTO-008",
+        "BROAUTH-CRYPTO-009",
+        "BROAUTH-CRYPTO-010",
+        "BROAUTH-CRYPTO-011",
+        "BROAUTH-CRYPTO-012",
+        "BROAUTH-CRYPTO-013"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-004",
+        "BROAUTH-ADR-011",
+        "BROAUTH-ADR-012",
+        "BROAUTH-ADR-013",
+        "BROAUTH-ADR-014",
+        "BROAUTH-ADR-015"
+      ],
+      "owned_paths_policy": "crates/broauth-server/src/credential.rs; dkg_setup.rs; broauth-signer auth/state/routes; signing-input; tests",
+      "read_only_dependencies": [
+        "All non-owned repository paths; GitHub/runtime state unless separately authorized"
+      ],
+      "preconditions": "Approved SigningDomain/purpose/Authority and coordinator-compromise model",
+      "invariants": "Honest signer checks independently trustworthy intent; participants/transcripts cannot be substituted",
+      "implementation_scope": "Select/review minimal intent protocol and authenticated ceremony transcript; enforce exact allowed bytes/epochs",
+      "tests": "Known-bad coordinator/DKG relay attacks; unit/vector/real-process/network faults",
+      "falsification": "Authorized transport bearer requesting forbidden message/purpose/Authority and substituted participant keys must reject",
+      "rollback": "Fail closed or retain explicitly narrower old threat guarantee; no mixed-protocol rollout without compatibility",
+      "definition_of_done": "Independent review and native malicious-coordinator/DKG falsification on current base; explicit remaining compromise assumptions",
+      "execution_authorized": false
+    },
+    {
+      "id": "WP05",
+      "title": "Crash/restore-safe ceremony and key lifecycle",
+      "depends_on": [
+        "WP04"
+      ],
+      "concurrency_class": "SERIAL_P0",
+      "requirement_ids": [
+        "BROAUTH-CRYPTO-001",
+        "BROAUTH-CRYPTO-002",
+        "BROAUTH-CRYPTO-003",
+        "BROAUTH-CRYPTO-004",
+        "BROAUTH-CRYPTO-005",
+        "BROAUTH-CRYPTO-006",
+        "BROAUTH-CRYPTO-007",
+        "BROAUTH-CRYPTO-008",
+        "BROAUTH-CRYPTO-009",
+        "BROAUTH-CRYPTO-010",
+        "BROAUTH-CRYPTO-011",
+        "BROAUTH-CRYPTO-012",
+        "BROAUTH-CRYPTO-013"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-004",
+        "BROAUTH-ADR-011",
+        "BROAUTH-ADR-012",
+        "BROAUTH-ADR-013",
+        "BROAUTH-ADR-014",
+        "BROAUTH-ADR-015"
+      ],
+      "owned_paths_policy": "broauth-frost; broauth-signer state/storage/sign; server config/credential/rsa_signing/id_token; lifecycle tests",
+      "read_only_dependencies": [
+        "All non-owned repository paths; GitHub/runtime state unless separately authorized"
+      ],
+      "preconditions": "Reviewed signing bytes/intent and restore/clone fault model",
+      "invariants": "No nonce reuse; activation/overlap/retirement/revocation fenced; RSA custody explicit",
+      "implementation_scope": "Implement approved durable initialization/fencing/epoch transitions and distinct RSA lifecycle; separate OPAQUE setup errors",
+      "tests": "Crash every boundary, snapshot/clone/RNG/retry/overlap, rolling validators and full-key restore",
+      "falsification": "Reused nonce/different message, stale epoch, unreadable setup, concurrent init and restored revoked keys reject",
+      "rollback": "Stop signing uncertain epoch/state; retain safe validation history and coordinated recovery; never regenerate over old keys",
+      "definition_of_done": "Bound exact protocol/profile/storage compatibility, external vectors and cryptographic review plus RED/GREEN evidence",
+      "execution_authorized": false
+    },
+    {
+      "id": "WP06",
+      "title": "Account/grant lifecycle, trusted ingress and protocol profile",
+      "depends_on": [
+        "WP03",
+        "WP05"
+      ],
+      "concurrency_class": "SERIAL_P0",
+      "requirement_ids": [
+        "BROAUTH-AUTHN-001",
+        "BROAUTH-AUTHN-002",
+        "BROAUTH-AUTHN-003",
+        "BROAUTH-AUTHN-004",
+        "BROAUTH-AUTHN-005",
+        "BROAUTH-AUTHN-006",
+        "BROAUTH-AUTHN-007",
+        "BROAUTH-AUTHN-008",
+        "BROAUTH-OIDC-001",
+        "BROAUTH-OIDC-002",
+        "BROAUTH-OIDC-003",
+        "BROAUTH-OIDC-004",
+        "BROAUTH-OIDC-005",
+        "BROAUTH-OIDC-006",
+        "BROAUTH-OIDC-007",
+        "BROAUTH-OIDC-008",
+        "BROAUTH-OIDC-009",
+        "BROAUTH-OIDC-010",
+        "BROAUTH-OIDC-011",
+        "BROAUTH-OIDC-012",
+        "BROAUTH-OIDC-013",
+        "BROAUTH-DPOP-001",
+        "BROAUTH-DPOP-002",
+        "BROAUTH-DPOP-003",
+        "BROAUTH-DPOP-004",
+        "BROAUTH-DPOP-005",
+        "BROAUTH-DPOP-006"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-016",
+        "BROAUTH-ADR-017",
+        "BROAUTH-ADR-019"
+      ],
+      "owned_paths_policy": "server routes/repository/dpop/rate/security; token; SDK; web; protocol tests; proxy examples",
+      "read_only_dependencies": [
+        "All non-owned repository paths; GitHub/runtime state unless separately authorized"
+      ],
+      "preconditions": "Approved identity/key/issuer and factor/session/status linearization contract",
+      "invariants": "Disabled/revoked grants never bypass contract; factor replacement step-up; exact client/resource/DPoP/nonce binding",
+      "implementation_scope": "Close proved account/state/error/profile/SDK issues; define canonical proxy headers and supported OIDC/browser/native algorithms",
+      "tests": "DB races/faults, header/malformed/foreign grants, RP/BFF real browser, vector and official profile tests",
+      "falsification": "Pending TOTP removal, invalid exchange code burn, disable concurrent mint, duplicate proof headers, bad issuer/nonce/cached revocation fail",
+      "rollback": "Compatible grant transition; deny uncertain state; avoid fallback to insecure bearer/default credentials",
+      "definition_of_done": "Native affected suites + independent clients/official applicable outputs; unresolved risks explicitly owner-reviewed",
+      "execution_authorized": false
+    },
+    {
+      "id": "WP07",
+      "title": "Availability, complete recovery and observable operations",
+      "depends_on": [
+        "WP06"
+      ],
+      "concurrency_class": "EXCLUSIVE_WRITE",
+      "requirement_ids": [
+        "BROAUTH-DATA-001",
+        "BROAUTH-DATA-002",
+        "BROAUTH-DATA-003",
+        "BROAUTH-DATA-004",
+        "BROAUTH-DATA-005",
+        "BROAUTH-DATA-006",
+        "BROAUTH-DATA-007",
+        "BROAUTH-HA-001",
+        "BROAUTH-HA-002",
+        "BROAUTH-HA-003",
+        "BROAUTH-HA-004",
+        "BROAUTH-HA-005",
+        "BROAUTH-HA-006",
+        "BROAUTH-HA-007",
+        "BROAUTH-OPS-001",
+        "BROAUTH-OPS-002",
+        "BROAUTH-OPS-003",
+        "BROAUTH-OPS-004",
+        "BROAUTH-OPS-005",
+        "BROAUTH-OPS-006",
+        "BROAUTH-OPS-007",
+        "BROAUTH-OPS-008",
+        "BROAUTH-OPS-009",
+        "BROAUTH-PRIV-001",
+        "BROAUTH-PRIV-002",
+        "BROAUTH-PRIV-003",
+        "BROAUTH-PRIV-004",
+        "BROAUTH-PRIV-005"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-003",
+        "BROAUTH-ADR-023",
+        "BROAUTH-ADR-024",
+        "BROAUTH-ADR-028"
+      ],
+      "owned_paths_policy": "Compose/DBHA/deploy; server serve/main/prune/observability; backup/runbooks/tests",
+      "read_only_dependencies": [
+        "All non-owned repository paths; GitHub/runtime state unless separately authorized"
+      ],
+      "preconditions": "Accepted lifecycle/key/DB migration contracts; approved SLO/DR scope",
+      "invariants": "Quorum/key-ready distinct from reachability; no split brain or revoked-state resurrection",
+      "implementation_scope": "Prove/tune existing topology, budgets/metrics/log privacy; add only measured necessary HA/PITR/offsite mechanisms",
+      "tests": "Host/zone/DB/peer loss, burst/overload, restoration, rolling migration/upgrade/rollback and alert drills",
+      "falsification": "Remove one promised failure domain, corrupt archive/config and overload hot bucket; accepted-state and time bounds must hold",
+      "rollback": "Document safe failover/fencing/roll-back-compatible images/keys; fail closed if restored truth uncertain",
+      "definition_of_done": "Measured approved RTO/RPO/SLO behavior, useful alerts and full-state/key recovery artifacts for current source",
+      "execution_authorized": false
+    },
+    {
+      "id": "WP08",
+      "title": "Release/deployment truth and representative capacity/cost",
+      "depends_on": [
+        "WP01",
+        "WP07"
+      ],
+      "concurrency_class": "SERIAL_P0",
+      "requirement_ids": [
+        "BROAUTH-SUPPLY-001",
+        "BROAUTH-SUPPLY-002",
+        "BROAUTH-SUPPLY-003",
+        "BROAUTH-SUPPLY-004",
+        "BROAUTH-SUPPLY-005",
+        "BROAUTH-SUPPLY-006",
+        "BROAUTH-SUPPLY-007",
+        "BROAUTH-SUPPLY-008",
+        "BROAUTH-SUPPLY-009",
+        "BROAUTH-SUPPLY-010",
+        "BROAUTH-PERF-001",
+        "BROAUTH-PERF-002",
+        "BROAUTH-PERF-003",
+        "BROAUTH-PERF-004",
+        "BROAUTH-PERF-005"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-025",
+        "BROAUTH-ADR-026"
+      ],
+      "owned_paths_policy": "release verification; deployment digests; benchmark/load drivers; capacity/economics docs",
+      "read_only_dependencies": [
+        "All non-owned repository paths; GitHub/runtime state unless separately authorized"
+      ],
+      "preconditions": "Complete source/gate/lifecycle/HA proof; explicit isolated staging/release authority separate",
+      "invariants": "Only verified complete set deployed; safe operating envelope measured, not highest passing point",
+      "implementation_scope": "Under explicit future authority verify end-to-end release-set/all components/architectures and reconcile manifests; measure flows/mixed load/cost",
+      "tests": "Registry byte/signature/subject/manifest negatives; smoke versus dedicated HA; repeated independent load/soak/failure",
+      "falsification": "Partial set, wrong owner/digest/platform, signature metadata only and expired evidence reject; overload cannot silently accept",
+      "rollback": "Retain previous verified compatible set; no data/key rollback; staging proof does not automatically publish",
+      "definition_of_done": "Exact deployment digest provenance plus current-source representative capacity margin/error/cost records and limitations",
+      "execution_authorized": false
+    },
+    {
+      "id": "WP09",
+      "title": "Managed control plane, supported SaaS integrations and DX",
+      "depends_on": [
+        "WP03",
+        "WP06",
+        "WP08"
+      ],
+      "concurrency_class": "EXCLUSIVE_WRITE",
+      "requirement_ids": [
+        "BROAUTH-PROD-001",
+        "BROAUTH-PROD-002",
+        "BROAUTH-PROD-003",
+        "BROAUTH-PROD-004",
+        "BROAUTH-PROD-005",
+        "BROAUTH-PROD-006",
+        "BROAUTH-TENANT-001",
+        "BROAUTH-TENANT-002",
+        "BROAUTH-TENANT-003",
+        "BROAUTH-TENANT-004",
+        "BROAUTH-TENANT-005",
+        "BROAUTH-TENANT-006",
+        "BROAUTH-TENANT-007",
+        "BROAUTH-TENANT-008",
+        "BROAUTH-TENANT-009",
+        "BROAUTH-TENANT-010",
+        "BROAUTH-TENANT-011",
+        "BROAUTH-DX-001",
+        "BROAUTH-DX-002",
+        "BROAUTH-DX-003",
+        "BROAUTH-DX-004",
+        "BROAUTH-DX-005",
+        "BROAUTH-DX-006",
+        "BROAUTH-DX-007",
+        "BROAUTH-DX-008",
+        "BROAUTH-DX-009"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-001",
+        "BROAUTH-ADR-002",
+        "BROAUTH-ADR-005",
+        "BROAUTH-ADR-006",
+        "BROAUTH-ADR-007",
+        "BROAUTH-ADR-008",
+        "BROAUTH-ADR-009",
+        "BROAUTH-ADR-010",
+        "BROAUTH-ADR-018",
+        "BROAUTH-ADR-027"
+      ],
+      "owned_paths_policy": "scoped admin/control API; SDK/web/examples/docs; domain lifecycle modules only after decisions",
+      "read_only_dependencies": [
+        "All non-owned repository paths; GitHub/runtime state unless separately authorized"
+      ],
+      "preconditions": "Authority isolation and standards contract accepted; quota/support/privacy boundaries approved",
+      "invariants": "No customer/operator privilege confusion; standard library optional SDK; domain reassignment safe",
+      "implementation_scope": "Implement only approved MVP scope; measure onboarding/errors/migration/accessibility; domains/IaC/events only when selected",
+      "tests": "Empty-app secure-login independent libraries/browser, customer admin isolation, migration/import/export/domain and accessibility tests",
+      "falsification": "Foreign admin/export/domain takeover, unvalidated JWT, forbidden-header browser path and insecure defaults reject",
+      "rollback": "Disable failed optional integration/domain feature without changing canonical issuer/grant history; preserve customer data",
+      "definition_of_done": "Approved supported framework/scope/docs with measured secure onboarding/support burden; no broad framework promises",
+      "execution_authorized": false
+    },
+    {
+      "id": "WP10",
+      "title": "Independent candidate audit and explicit launch gate",
+      "depends_on": [
+        "WP08",
+        "WP09"
+      ],
+      "concurrency_class": "EXTERNAL_VALIDATION",
+      "requirement_ids": [
+        "BROAUTH-PROD-001",
+        "BROAUTH-PROD-002",
+        "BROAUTH-PROD-003",
+        "BROAUTH-PROD-004",
+        "BROAUTH-PROD-005",
+        "BROAUTH-PROD-006",
+        "BROAUTH-PRIV-001",
+        "BROAUTH-PRIV-002",
+        "BROAUTH-PRIV-003",
+        "BROAUTH-PRIV-004",
+        "BROAUTH-PRIV-005",
+        "BROAUTH-TEST-001",
+        "BROAUTH-TEST-002",
+        "BROAUTH-TEST-003",
+        "BROAUTH-TEST-004",
+        "BROAUTH-TEST-005",
+        "BROAUTH-TEST-006",
+        "BROAUTH-TEST-007"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-001",
+        "BROAUTH-ADR-027",
+        "BROAUTH-ADR-028"
+      ],
+      "owned_paths_policy": "audit package; evidence records; scoped repairs owned by separate packets",
+      "read_only_dependencies": [
+        "All non-owned repository paths; GitHub/runtime state unless separately authorized"
+      ],
+      "preconditions": "Complete candidate identity, threat model, protocols/isolation/DR/release/economics; explicit audit scope",
+      "invariants": "Audit is independent/scoped; findings not silently accepted; no production-ready claim from CI alone",
+      "implementation_scope": "Independent assessment and findings closure; owner accepts bounded residual risks and approves exact launch scope",
+      "tests": "External cryptographic/security/conformance/client results; rerun each repaired invariant and full affected integration gates",
+      "falsification": "Auditor attack reproductions and regressions remain RED on bad/FIXED GREEN; no test weakening",
+      "rollback": "Keep candidate/launch held while critical gaps persist; rehearsed incident rollback preserves state",
+      "definition_of_done": "Signed-off scoped acceptance evidence and explicit owner launch authorization; this task performs no launch",
+      "execution_authorized": false
+    },
+    {
+      "id": "WP11",
+      "title": "Application access-control product after workload decision",
+      "depends_on": [
+        "WP02",
+        "WP03",
+        "WP06"
+      ],
+      "concurrency_class": "SERIAL_P0",
+      "requirement_ids": [
+        "BROAUTH-AUTHZ-001",
+        "BROAUTH-AUTHZ-002",
+        "BROAUTH-AUTHZ-003",
+        "BROAUTH-AUTHZ-004",
+        "BROAUTH-AUTHZ-005",
+        "BROAUTH-AUTHZ-006",
+        "BROAUTH-AUTHZ-007",
+        "BROAUTH-AUTHZ-008",
+        "BROAUTH-AUTHZ-009",
+        "BROAUTH-AUTHZ-010",
+        "BROAUTH-AUTHZ-011"
+      ],
+      "decision_ids": [
+        "BROAUTH-ADR-020",
+        "BROAUTH-ADR-021",
+        "BROAUTH-ADR-022"
+      ],
+      "owned_paths_policy": "future authorization model/API/policy distribution/SDK; current policy host via explicit packet",
+      "read_only_dependencies": [
+        "All non-owned repository paths; GitHub/runtime state unless separately authorized"
+      ],
+      "preconditions": "Customer resources/actions/consistency/workload/roles/attributes chosen; immutable decision contracts",
+      "invariants": "Identity not permission; all PEPs scoped and fail closed per policy; current WASM optional layer cannot hide missing enforcement",
+      "implementation_scope": "Implement smallest justified RBAC/ABAC/resource model; select engine/AuthZEN only if measured needs justify",
+      "tests": "Object/role/delegation/attribute/policy-version/revocation/decision consistency/load and independent PEP tests",
+      "falsification": "Unknown/foreign resource, stale policy, injected attributes, unsupported decision/trap and unauthorized delegation reject",
+      "rollback": "Versioned policy/model migration and known-safe enforcement; never silently remove gate",
+      "definition_of_done": "Approved workload acceptance, audit/economics/latency/revocation evidence; broader access-control launch separately authorized",
+      "execution_authorized": false
+    }
+  ]
+}

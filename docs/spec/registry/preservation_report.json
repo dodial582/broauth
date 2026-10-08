@@ -1,0 +1,133 @@
+{
+  "schema_version": 1,
+  "observed_utc": "2026-09-27T23:18:40.510805+00:00",
+  "comparison_scope": "Six preserved worktrees compared with prior source-research checkpoint; Task 021 initial identities/status also matched. This is a before/after preservation check, not proof of runtime source provenance.",
+  "worktrees": {
+    "/home/mrdf/Projects/broauth": {
+      "head": "b87023d6b0b75444dd4cdd411dfd1a71285c6487",
+      "tree": "1139cf66e22aec68085b243e20e9cc72e12f7107",
+      "branch": "main",
+      "matches_historical_preserved_checkpoint": {
+        "head": true,
+        "tree": true,
+        "branch": true,
+        "status": true,
+        "ignored": true,
+        "untracked": true,
+        "staged": true,
+        "tracked_hashes": true,
+        "index_sha256": true
+      },
+      "status_entry_count": 31,
+      "staged_entry_count": 1,
+      "tracked_file_count": 508
+    },
+    "/home/mrdf/Projects/broauth-action-pins-verified": {
+      "head": "fd838b601a44221e15fac62d9350e3b611fb183f",
+      "tree": "c1131651d10ce8d4304349e9301a839911aca36c",
+      "branch": "",
+      "matches_historical_preserved_checkpoint": {
+        "head": true,
+        "tree": true,
+        "branch": true,
+        "status": true,
+        "ignored": true,
+        "untracked": true,
+        "staged": true,
+        "tracked_hashes": true,
+        "index_sha256": true
+      },
+      "status_entry_count": 0,
+      "staged_entry_count": 0,
+      "tracked_file_count": 512
+    },
+    "/home/mrdf/Projects/broauth-durable-release-set": {
+      "head": "a56b4ec4508423f678de1ce50bb574a9e7f425be",
+      "tree": "9e394b4c806164cd1212e7f18616a8a1e87d9240",
+      "branch": "hardening/durable-release-set",
+      "matches_historical_preserved_checkpoint": {
+        "head": true,
+        "tree": true,
+        "branch": true,
+        "status": true,
+        "ignored": true,
+        "untracked": true,
+        "staged": true,
+        "tracked_hashes": true,
+        "index_sha256": true
+      },
+      "status_entry_count": 0,
+      "staged_entry_count": 0,
+      "tracked_file_count": 531
+    },
+    "/home/mrdf/Projects/broauth-main-clean": {
+      "head": "1ed72913a712f94c0cfbfda598466e4420fcf7e7",
+      "tree": "1ec8ba84704c242436e2b950b25ae33f9dd6b58c",
+      "branch": "",
+      "matches_historical_preserved_checkpoint": {
+        "head": true,
+        "tree": true,
+        "branch": true,
+        "status": true,
+        "ignored": true,
+        "untracked": true,
+        "staged": true,
+        "tracked_hashes": true,
+        "index_sha256": true
+      },
+      "status_entry_count": 0,
+      "staged_entry_count": 0,
+      "tracked_file_count": 509
+    },
+    "/home/mrdf/Projects/broauth-release-control": {
+      "head": "c5ffd270538e8294f0a406fb7472930d4d6a92c6",
+      "tree": "c15e1b06e414a1cb4fa9b6171baefa1ecd90e135",
+      "branch": "hardening/release-control-plane",
+      "matches_historical_preserved_checkpoint": {
+        "head": true,
+        "tree": true,
+        "branch": true,
+        "status": true,
+        "ignored": true,
+        "untracked": true,
+        "staged": true,
+        "tracked_hashes": true,
+        "index_sha256": true
+      },
+      "status_entry_count": 0,
+      "staged_entry_count": 0,
+      "tracked_file_count": 519
+    },
+    "/home/mrdf/Projects/broauth-task012-baseline": {
+      "head": "227d74d6f2eaaa2d449f980eb754b18445ce8566",
+      "tree": "1ec8ba84704c242436e2b950b25ae33f9dd6b58c",
+      "branch": "baseline/task-012-verified",
+      "matches_historical_preserved_checkpoint": {
+        "head": true,
+        "tree": true,
+        "branch": true,
+        "status": true,
+        "ignored": true,
+        "untracked": true,
+        "staged": true,
+        "tracked_hashes": true,
+        "index_sha256": true
+      },
+      "status_entry_count": 0,
+      "staged_entry_count": 0,
+      "tracked_file_count": 509
+    }
+  },
+  "docker_container_ids_same": true,
+  "docker_image_mount_start_changes": [],
+  "new_spec_worktree": "/home/mrdf/Projects/broauth-spec-canonical",
+  "new_tracked_source_changes": [],
+  "new_index_changes": [],
+  "read_only_commands_all_exit_zero": true,
+  "no_private_values_recorded": true,
+  "docker_id_comparison_correction": {
+    "initial_result": false,
+    "cause": "Initial comparison used docker ps short IDs versus full IDs from prior inspect. Normalized through read-only .Id projection; not a runtime change."
+  },
+  "docker_container_count": 8
+}

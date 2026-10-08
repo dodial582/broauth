@@ -1,0 +1,142 @@
+{
+  "schema_version": 1,
+  "status": "REQUIRED_CONTROL_CONTRACT_WITH_STRUCTURAL_VALIDATOR",
+  "execution_authorized": false,
+  "invariants": [
+    {
+      "id": "EXCLUSIVE_WRITE_LEASE",
+      "required": true,
+      "acceptance": "One controller-issued active exclusive lease per exact owned path set.",
+      "falsification": "Reject a writing task without exactly one matching lease.",
+      "enforcement_limit": "No authenticated lock store exists; controller issues and retains leases."
+    },
+    {
+      "id": "NO_OVERLAPPING_IMPLEMENTATION_OWNERSHIP",
+      "required": true,
+      "acceptance": "Reject equal and ancestor/descendant overlaps across active leases.",
+      "falsification": "Inject overlapping path sets, including directory/file overlap.",
+      "enforcement_limit": "Controller must enumerate actual write paths and inspect the patch."
+    },
+    {
+      "id": "INDEPENDENT_VERIFIER",
+      "required": true,
+      "acceptance": "Named verifier identity differs from named implementer.",
+      "falsification": "Inject verifier_id equal to implementer_id.",
+      "enforcement_limit": "String inequality is structural; independence/competence requires external review; Task022 has no second agent."
+    },
+    {
+      "id": "SERIAL_INTEGRATION",
+      "required": true,
+      "acceptance": "Exactly one identified task enters the integration queue.",
+      "falsification": "Inject two active integrating task IDs.",
+      "enforcement_limit": "Actual integration authority remains with the human/controller, not this script."
+    },
+    {
+      "id": "REJECT_STALE_BASE",
+      "required": true,
+      "acceptance": "Packet/result base and tree equal live controller-verified canonical source.",
+      "falsification": "Inject a changed controller base.",
+      "enforcement_limit": "Controller must reverify remote main at integration; a stale ledger is not a live query."
+    },
+    {
+      "id": "IMMUTABLE_RESULT_BINDING",
+      "required": true,
+      "acceptance": "Bind every result to task, base/tree, spec version/hash and bundle hash.",
+      "falsification": "Change any result identity or omit its bundle field.",
+      "enforcement_limit": "Hash equality establishes bytes/identity; Git review provides acceptance authority."
+    },
+    {
+      "id": "PATCH_REQUIREMENT_DECISION_BINDING",
+      "required": true,
+      "acceptance": "Bind content-hashed patch to packet requirement IDs, decision IDs and owned paths.",
+      "falsification": "Remove a writing patch decision/requirement binding.",
+      "enforcement_limit": "Actual diff needs independent scope/decision review; self-reported lists are not proof."
+    },
+    {
+      "id": "SEPARATE_EXTERNAL_AUTHORITY",
+      "required": true,
+      "acceptance": "External mutations need separate explicit human authority and a distinct reviewed task.",
+      "falsification": "Inject an external mutation into an ordinary implementation result.",
+      "enforcement_limit": "No API mutation mechanism or approval credential is implemented here."
+    },
+    {
+      "id": "NO_GATE_WEAKENING",
+      "required": true,
+      "acceptance": "Reject any weakening/removal of a failing gate to obtain green.",
+      "falsification": "Inject a recorded weakened failing gate.",
+      "enforcement_limit": "Independent reviewer compares actual gate diffs to the immutable reviewed baseline."
+    },
+    {
+      "id": "NO_SILENT_DECISION_PROMOTION",
+      "required": true,
+      "acceptance": "OPEN/PROPOSED cannot silently become DECIDED; separate decision approval is required.",
+      "falsification": "Inject a decision promotion into an ordinary implementation result.",
+      "enforcement_limit": "Humans approve a separate evidence-bound decision task before implementation."
+    },
+    {
+      "id": "SERIAL_SHARED_P0_CONTRACT",
+      "required": true,
+      "acceptance": "No concurrent cryptographic/schema/shared-protocol P0 tasks touching the same contract.",
+      "falsification": "Inject a second active task on the same P0 contract.",
+      "enforcement_limit": "Controller owns cross-path contract scheduling; path separation alone is insufficient."
+    }
+  ],
+  "integration_sequence": [
+    "ownership lease validation",
+    "live base/tree/spec/bundle freshness",
+    "independent verifier scope and decision review",
+    "reconstruct patch on newest canonical base",
+    "affected unit/security/falsification/integration tests",
+    "ordinary CI native job verification",
+    "durable evidence update",
+    "explicit human merge authority"
+  ],
+  "open_limits": [
+    "Authenticated lease issuance and distributed lock persistence are not implemented.",
+    "Independent implementation verification has not occurred in Task022; no subagents are authorized.",
+    "Acceptance records never confer external mutation authority."
+  ],
+  "approved_decision_states": {
+    "BROAUTH-ADR-001": "DECIDED",
+    "BROAUTH-ADR-002": "PROPOSED",
+    "BROAUTH-ADR-003": "DECIDED",
+    "BROAUTH-ADR-004": "DECIDED",
+    "BROAUTH-ADR-005": "OPEN",
+    "BROAUTH-ADR-006": "OPEN",
+    "BROAUTH-ADR-007": "OPEN",
+    "BROAUTH-ADR-008": "OPEN",
+    "BROAUTH-ADR-009": "OPEN",
+    "BROAUTH-ADR-010": "OPEN",
+    "BROAUTH-ADR-011": "OPEN",
+    "BROAUTH-ADR-012": "OPEN",
+    "BROAUTH-ADR-013": "OPEN",
+    "BROAUTH-ADR-014": "OPEN",
+    "BROAUTH-ADR-015": "OPEN",
+    "BROAUTH-ADR-016": "OPEN",
+    "BROAUTH-ADR-017": "OPEN",
+    "BROAUTH-ADR-018": "OPEN",
+    "BROAUTH-ADR-019": "OPEN",
+    "BROAUTH-ADR-020": "OPEN",
+    "BROAUTH-ADR-021": "OPEN",
+    "BROAUTH-ADR-022": "PROPOSED",
+    "BROAUTH-ADR-023": "OPEN",
+    "BROAUTH-ADR-024": "OPEN",
+    "BROAUTH-ADR-025": "PROPOSED",
+    "BROAUTH-ADR-026": "PROPOSED",
+    "BROAUTH-ADR-027": "OPEN",
+    "BROAUTH-ADR-028": "OPEN",
+    "BROAUTH-ADR-029": "PROPOSED",
+    "BROAUTH-ADR-030": "REJECTED"
+  },
+  "requirement_ids": [
+    "BROAUTH-AGENT-001",
+    "BROAUTH-AGENT-002",
+    "BROAUTH-AGENT-003",
+    "BROAUTH-AGENT-004",
+    "BROAUTH-AGENT-005"
+  ],
+  "decision_ids": [
+    "BROAUTH-ADR-029"
+  ],
+  "decision_status": "PROPOSED; Task022 authorizes spec/tooling review only, not implementation-agent execution or silent ADR promotion"
+}

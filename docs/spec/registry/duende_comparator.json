@@ -1,0 +1,175 @@
+{
+  "schema_version": 1,
+  "role": "completeness checklist only; no BroAuth implementation or conformance evidence",
+  "skill_package": "duende-skills 0.3.0",
+  "items": [
+    {
+      "id": "COMP-01",
+      "question": "configuration versus operational state",
+      "requirement_ids": [
+        "BROAUTH-DATA-006"
+      ],
+      "broauth_claim": "NONE_FROM_COMPARATOR"
+    },
+    {
+      "id": "COMP-02",
+      "question": "multi-instance shared state",
+      "requirement_ids": [
+        "BROAUTH-HA-002"
+      ],
+      "broauth_claim": "NONE_FROM_COMPARATOR"
+    },
+    {
+      "id": "COMP-03",
+      "question": "safe schema migration",
+      "requirement_ids": [
+        "BROAUTH-DATA-007"
+      ],
+      "broauth_claim": "NONE_FROM_COMPARATOR"
+    },
+    {
+      "id": "COMP-04",
+      "question": "server-side sessions and revocation",
+      "requirement_ids": [
+        "BROAUTH-AUTHN-006"
+      ],
+      "broauth_claim": "NONE_FROM_COMPARATOR"
+    },
+    {
+      "id": "COMP-05",
+      "question": "DCR authorization and persistence",
+      "requirement_ids": [
+        "BROAUTH-OIDC-011"
+      ],
+      "broauth_claim": "NONE_FROM_COMPARATOR"
+    },
+    {
+      "id": "COMP-06",
+      "question": "strict redirect validation",
+      "requirement_ids": [
+        "BROAUTH-OIDC-003"
+      ],
+      "broauth_claim": "NONE_FROM_COMPARATOR"
+    },
+    {
+      "id": "COMP-07",
+      "question": "PKCE",
+      "requirement_ids": [
+        "BROAUTH-OIDC-004"
+      ],
+      "broauth_claim": "NONE_FROM_COMPARATOR"
+    },
+    {
+      "id": "COMP-08",
+      "question": "client authentication methods",
+      "requirement_ids": [
+        "BROAUTH-OIDC-005"
+      ],
+      "broauth_claim": "NONE_FROM_COMPARATOR"
+    },
+    {
+      "id": "COMP-09",
+      "question": "token lifecycle",
+      "requirement_ids": [
+        "BROAUTH-OIDC-007"
+      ],
+      "broauth_claim": "NONE_FROM_COMPARATOR"
+    },
+    {
+      "id": "COMP-10",
+      "question": "refresh/replay policy",
+      "requirement_ids": [
+        "BROAUTH-DPOP-003"
+      ],
+      "broauth_claim": "NONE_FROM_COMPARATOR"
+    },
+    {
+      "id": "COMP-11",
+      "question": "DPoP",
+      "requirement_ids": [
+        "BROAUTH-DPOP-004"
+      ],
+      "broauth_claim": "NONE_FROM_COMPARATOR"
+    },
+    {
+      "id": "COMP-12",
+      "question": "proxy trust",
+      "requirement_ids": [
+        "BROAUTH-OPS-001"
+      ],
+      "broauth_claim": "NONE_FROM_COMPARATOR"
+    },
+    {
+      "id": "COMP-13",
+      "question": "BFF/browser option",
+      "requirement_ids": [
+        "BROAUTH-OIDC-012"
+      ],
+      "broauth_claim": "NONE_FROM_COMPARATOR"
+    },
+    {
+      "id": "COMP-14",
+      "question": "key announce/activate/retire/delete",
+      "requirement_ids": [
+        "BROAUTH-CRYPTO-010"
+      ],
+      "broauth_claim": "NONE_FROM_COMPARATOR"
+    },
+    {
+      "id": "COMP-15",
+      "question": "key overlap/propagation",
+      "requirement_ids": [
+        "BROAUTH-OIDC-002"
+      ],
+      "broauth_claim": "NONE_FROM_COMPARATOR"
+    },
+    {
+      "id": "COMP-16",
+      "question": "client/resource/audience isolation",
+      "requirement_ids": [
+        "BROAUTH-OIDC-009"
+      ],
+      "broauth_claim": "NONE_FROM_COMPARATOR"
+    },
+    {
+      "id": "COMP-17",
+      "question": "authorization policies",
+      "requirement_ids": [
+        "BROAUTH-AUTHZ-005"
+      ],
+      "broauth_claim": "NONE_FROM_COMPARATOR"
+    },
+    {
+      "id": "COMP-18",
+      "question": "resource-based authorization",
+      "requirement_ids": [
+        "BROAUTH-AUTHZ-002"
+      ],
+      "broauth_claim": "NONE_FROM_COMPARATOR"
+    },
+    {
+      "id": "COMP-19",
+      "question": "scopes are not permissions",
+      "requirement_ids": [
+        "BROAUTH-AUTHZ-001"
+      ],
+      "broauth_claim": "NONE_FROM_COMPARATOR"
+    },
+    {
+      "id": "COMP-20",
+      "question": "health/readiness",
+      "requirement_ids": [
+        "BROAUTH-HA-003"
+      ],
+      "broauth_claim": "NONE_FROM_COMPARATOR"
+    },
+    {
+      "id": "COMP-21",
+      "question": "observability",
+      "requirement_ids": [
+        "BROAUTH-OPS-005"
+      ],
+      "broauth_claim": "NONE_FROM_COMPARATOR"
+    }
+  ]
+}

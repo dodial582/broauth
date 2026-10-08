@@ -1,0 +1,191 @@
+{
+  "schema_version": 1,
+  "observed_utc": "2026-09-28T01:24:11Z",
+  "repository": "dodial582/broauth",
+  "private": true,
+  "canonical_main": {
+    "sha": "11dab01a999a0e8746de3b96702a3f963adf1ebe",
+    "tree": "c15e1b06e414a1cb4fa9b6171baefa1ecd90e135",
+    "remote_ref_verified_by": [
+      "git ls-remote origin refs/heads/main",
+      "GET /repos/dodial582/broauth/git/ref/heads/main"
+    ]
+  },
+  "spec_worktree": {
+    "path": "/home/mrdf/Projects/broauth-spec-canonical",
+    "branch": "docs/canonical-spec-control-plane",
+    "base_sha": "11dab01a999a0e8746de3b96702a3f963adf1ebe",
+    "status_scope": "Candidate source snapshot before Task022 commit/push; commit/PR identity is obtained from Git/GitHub, not a self-referential document field."
+  },
+  "held_task020": {
+    "branch": "hardening/durable-release-set",
+    "sha": "a56b4ec4508423f678de1ce50bb574a9e7f425be",
+    "tree": "9e394b4c806164cd1212e7f18616a8a1e87d9240",
+    "ahead_of_main_commits": 2,
+    "status": "HELD",
+    "worktree_clean": true,
+    "not_in_main": true
+  },
+  "preserved_dirty_worktree": {
+    "path": "/home/mrdf/Projects/broauth",
+    "branch": "main",
+    "head": "b87023d6b0b75444dd4cdd411dfd1a71285c6487",
+    "status_entries": 31,
+    "staged_paths": [
+      ".vscode/launch.json"
+    ],
+    "source_provenance_for_running_containers": "UNKNOWN"
+  },
+  "worktrees": [
+    {
+      "path": "/home/mrdf/Projects/broauth-action-pins-verified",
+      "head": "fd838b601a44221e15fac62d9350e3b611fb183f",
+      "clean": true
+    },
+    {
+      "path": "/home/mrdf/Projects/broauth-durable-release-set",
+      "head": "a56b4ec4508423f678de1ce50bb574a9e7f425be",
+      "clean": true
+    },
+    {
+      "path": "/home/mrdf/Projects/broauth-main-clean",
+      "head": "1ed72913a712f94c0cfbfda598466e4420fcf7e7",
+      "clean": true
+    },
+    {
+      "path": "/home/mrdf/Projects/broauth-release-control",
+      "head": "c5ffd270538e8294f0a406fb7472930d4d6a92c6",
+      "clean": true
+    },
+    {
+      "path": "/home/mrdf/Projects/broauth-task012-baseline",
+      "head": "227d74d6f2eaaa2d449f980eb754b18445ce8566",
+      "clean": true
+    }
+  ],
+  "github": {
+    "actions_default_permission": "read",
+    "actions_approve_pr": false,
+    "full_sha_pinning_required": true,
+    "main_protection": {
+      "pr_required": true,
+      "strict_up_to_date": true,
+      "required_ci_checks": 14,
+      "admins_enforced": true,
+      "force_pushes_allowed": false,
+      "deletions_allowed": false,
+      "plan_enforcement_tested": false
+    },
+    "open_prs": [
+      5
+    ],
+    "dependency_alerts_api": "HTTP 204 enabled",
+    "dependabot_security_updates": true,
+    "code_scanning_api": "HTTP 403 not enabled",
+    "merged_prs": [
+      {
+        "number": 7,
+        "merge_commit_sha": "11dab01a999a0e8746de3b96702a3f963adf1ebe",
+        "merged_at": "2026-09-27T15:52:32Z"
+      },
+      {
+        "number": 6,
+        "merge_commit_sha": "1ed72913a712f94c0cfbfda598466e4420fcf7e7",
+        "merged_at": "2026-09-25T14:17:01Z"
+      }
+    ],
+    "observed_utc": "2026-09-28T01:24:11Z"
+  },
+  "ci": {
+    "run_id": 36331154605,
+    "head_sha": "11dab01a999a0e8746de3b96702a3f963adf1ebe",
+    "event": "push",
+    "conclusion": "success",
+    "jobs": 14,
+    "job_conclusions": "14 success",
+    "evidence_scope": "GitHub API job list; not protocol conformance or release proof",
+    "observed_utc": "2026-09-28T01:24:11Z"
+  },
+  "release": {
+    "latest_run_id": 36150628486,
+    "source_sha": "1ed72913a712f94c0cfbfda598466e4420fcf7e7",
+    "conclusion": "failure",
+    "exact_main_release_run_in_latest_20": false,
+    "latest_tag": "v1.0.0-RC1",
+    "tag_sha": "db4d3424a65c9888339a5a0ef9ec846495a2dc09",
+    "current_main_complete_signed_release": "UNVERIFIED",
+    "durable_release_record_on_main": "MISSING",
+    "registry_query": "GET /users/dodial582/packages/container/{name}/versions?per_page=100; all six visible packages, one page each",
+    "latest_visible_component_versions": [
+      {
+        "component": "broauth-patroni",
+        "digest": "sha256:9cd5b1d14469538ac38b178318c5b8dfa8332c7f0aaf8eddeb0e6d28ff8246fb",
+        "created_at": "2026-09-25T14:55:29Z",
+        "visible_versions_in_page": 42
+      },
+      {
+        "component": "broauth-signer",
+        "digest": "sha256:2eb0b271ca4d0d5768a45db3f7e4ebb398e186cfb92b267925cdcc24140dc09a",
+        "created_at": "2026-09-25T14:56:56Z",
+        "visible_versions_in_page": 42
+      },
+      {
+        "component": "broauth-admin-setup",
+        "digest": "sha256:28aea4b68013af8d61ec9cf617bf856a1829489a5f648bcff9ce047b2a85ddb5",
+        "created_at": "2026-09-25T15:06:22Z",
+        "visible_versions_in_page": 42
+      },
+      {
+        "component": "broauth-admin-disable-user",
+        "digest": "sha256:2607d81885fbace387541785d7e5b0e82a710b455a8c6cc57e0bf934f5e76b2b",
+        "created_at": "2026-09-25T15:04:40Z",
+        "visible_versions_in_page": 42
+      },
+      {
+        "component": "broauth-server",
+        "digest": "sha256:474df898bc0047f643f1ddb03156b7d41f724be110e9897438dfd95b32409af9",
+        "created_at": "2026-09-25T15:10:27Z",
+        "visible_versions_in_page": 42
+      },
+      {
+        "component": "broauth-dkg-setup",
+        "digest": "sha256:f1a64da46821f9a3c4d3798e019e48c0af0e1ff61ba0e4362c037a426b85e7ce",
+        "created_at": "2026-09-25T15:06:16Z",
+        "visible_versions_in_page": 42
+      }
+    ],
+    "release_set_package": "HTTP 404 Package not found from user packages API; cannot prove no private/other-owner set exists",
+    "digest_caveat": "Version names are metadata. No signature, SBOM, provenance or exact-main source binding was verified in this query.",
+    "observed_utc": "2026-09-28T01:24:11Z"
+  },
+  "runtime": {
+    "docker_broauth_project_containers": [
+      "broauth-broauth-server-1",
+      "broauth-postgres-1",
+      "broauth-signer1-1",
+      "broauth-signer2-1",
+      "broauth-signer3-1",
+      "broauth-dkg-setup-1"
+    ],
+    "running_count": 5,
+    "stopped_dkg_count": 1,
+    "named_project_volumes": [
+      "broauth_coordinator-secrets",
+      "broauth_pgdata",
+      "broauth_signer1-data",
+      "broauth_signer2-data",
+      "broauth_signer3-data"
+    ],
+    "source_sha": "UNKNOWN",
+    "applied_schema": "UNKNOWN",
+    "production_deployment": "UNKNOWN",
+    "kubernetes_context": "UNKNOWN"
+  },
+  "limitations": [
+    "API pages are bounded; absence of other releases/events globally not proved",
+    "Protection settings are configured but plan enforcement was not adversarially tested",
+    "Docker health is not service availability; runtime source not bound to canonical main",
+    "No runtime mutation or secret-value read performed"
+  ],
+  "task021_observed_utc": "2026-09-27T22:58:34Z"
+}

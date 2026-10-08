@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BroAuth append-only evidence ledger record",
+  "type": "object",
+  "required": [
+    "task_id",
+    "source_sha",
+    "source_tree",
+    "command",
+    "native_exit",
+    "artifact_digest",
+    "environment",
+    "timestamp_utc",
+    "requirement_ids",
+    "known_bad_falsification",
+    "external_result",
+    "evidence_class"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "task_id": {
+      "type": "string"
+    },
+    "source_sha": {
+      "type": "string"
+    },
+    "source_tree": {
+      "type": "string"
+    },
+    "command": {
+      "type": "string"
+    },
+    "native_exit": {
+      "type": "integer"
+    },
+    "artifact_digest": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "environment": {
+      "type": "string"
+    },
+    "timestamp_utc": {
+      "type": "string"
+    },
+    "requirement_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1
+    },
+    "known_bad_falsification": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "external_result": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "evidence_class": {
+      "enum": [
+        "FACT",
+        "SOURCE_EVIDENCE",
+        "TEST_EVIDENCE",
+        "LIVE_EVIDENCE",
+        "EXTERNAL_STANDARD",
+        "INFERENCE",
+        "DESIGN_PROPOSAL",
+        "DECISION",
+        "UNKNOWN"
+      ]
+    }
+  }
+}

@@ -1,0 +1,798 @@
+{
+  "schema_version": 1,
+  "generated_utc": "2026-09-28T01:35:32Z",
+  "canonical_source_sha": "11dab01a999a0e8746de3b96702a3f963adf1ebe",
+  "canonical_source_tree": "c15e1b06e414a1cb4fa9b6171baefa1ecd90e135",
+  "test_command": "python3 -B scripts/spec/test_check_spec.py --report docs/spec/registry/validation_report.json",
+  "native_exit": 0,
+  "environment": {
+    "python": "3.14.7",
+    "platform": "Linux-7.1.5+kali-amd64-x86_64-with-glibc2.43"
+  },
+  "bundle_sha256": "9396160b8ac4c92e864fdfb57934cfc7c0576f7b00e95c728b5ad1f14aab9cc5",
+  "valid_registry_green": true,
+  "valid_registry_errors": [],
+  "valid_read_only_packet_green": true,
+  "packet_errors": [],
+  "valid_synthetic_admission_green": true,
+  "synthetic_admission_errors": [],
+  "no_task_or_lease_dispatched": true,
+  "held_source_inspected": true,
+  "known_bad_cases": [
+    {
+      "id": "BAD-001",
+      "mutation": "duplicate_requirement_id",
+      "expected_error": "DUPLICATE_REQ",
+      "observed_error_codes": [
+        "REQUIREMENT_COUNT",
+        "DUPLICATE_REQ",
+        "TRACEABILITY_IDS"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-002",
+      "mutation": "missing_requirement",
+      "expected_error": "MISSING_REQ",
+      "observed_error_codes": [
+        "COMPLETENESS_REQUIREMENTS",
+        "REQUIREMENT_COUNT",
+        "MISSING_REQ",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "UNKNOWN_REQ_REFERENCE",
+        "TRACEABILITY_IDS"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-003",
+      "mutation": "unknown_decision_reference",
+      "expected_error": "UNKNOWN_DECISION_REFERENCE",
+      "observed_error_codes": [
+        "UNKNOWN_DECISION_REFERENCE"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-004",
+      "mutation": "satisfied_without_evidence",
+      "expected_error": "SATISFIED_MISSING_EVIDENCE",
+      "observed_error_codes": [
+        "SATISFIED_MISSING_EVIDENCE",
+        "TRACEABILITY_DRIFT"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-005",
+      "mutation": "current_without_implementation_path",
+      "expected_error": "CURRENT_MISSING_PATH",
+      "observed_error_codes": [
+        "CURRENT_MISSING_PATH",
+        "TRACEABILITY_DRIFT"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-006",
+      "mutation": "held_feature_marked_current",
+      "expected_error": "HELD_MARKED_CURRENT",
+      "observed_error_codes": [
+        "SCOPE_MISMATCH",
+        "CURRENT_MISSING_PATH",
+        "HELD_MARKED_CURRENT",
+        "TRACEABILITY_DRIFT"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-007",
+      "mutation": "wrong_source_sha",
+      "expected_error": "SOURCE_SHA_MISMATCH",
+      "observed_error_codes": [
+        "SOURCE_SHA_MISMATCH"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-008",
+      "mutation": "cyclic_serial_dependency",
+      "expected_error": "SERIAL_DEPENDENCY_CYCLE",
+      "observed_error_codes": [
+        "SERIAL_DEPENDENCY_CYCLE"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-009",
+      "mutation": "unknown_status",
+      "expected_error": "UNKNOWN_STATUS",
+      "observed_error_codes": [
+        "UNKNOWN_STATUS",
+        "TRACEABILITY_DRIFT"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-010",
+      "mutation": "roadmap_without_requirement",
+      "expected_error": "ROADMAP_WITHOUT_REQ",
+      "observed_error_codes": [
+        "ROADMAP_WITHOUT_REQ",
+        "UNASSIGNED_REQ",
+        "TRACEABILITY_DRIFT",
+        "TRACEABILITY_DRIFT",
+        "TRACEABILITY_DRIFT",
+        "TRACEABILITY_DRIFT",
+        "TRACEABILITY_DRIFT",
+        "TRACEABILITY_DRIFT",
+        "TRACEABILITY_DRIFT",
+        "TRACEABILITY_DRIFT",
+        "TRACEABILITY_DRIFT",
+        "TRACEABILITY_DRIFT",
+        "TRACEABILITY_DRIFT",
+        "TRACEABILITY_DRIFT",
+        "TRACEABILITY_DRIFT",
+        "TRACEABILITY_DRIFT",
+        "TRACEABILITY_DRIFT",
+        "TRACEABILITY_DRIFT",
+        "TRACEABILITY_DRIFT",
+        "TRACEABILITY_DRIFT",
+        "TRACEABILITY_DRIFT"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-011",
+      "mutation": "p0_blocker_omitted",
+      "expected_error": "P0_BLOCKER_UNMAPPED",
+      "observed_error_codes": [
+        "P0_BLOCKER_UNMAPPED"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-012",
+      "mutation": "false_official_conformance",
+      "expected_error": "FALSE_CONFORMANCE",
+      "observed_error_codes": [
+        "FALSE_CONFORMANCE"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-013",
+      "mutation": "comparator_claim_as_broauth_evidence",
+      "expected_error": "COMPARATOR_AS_EVIDENCE",
+      "observed_error_codes": [
+        "COMPARATOR_AS_EVIDENCE"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-014",
+      "mutation": "coverage_blob_changed",
+      "expected_error": "COVERAGE_BLOB",
+      "observed_error_codes": [
+        "COVERAGE_BLOB"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-015",
+      "mutation": "authority_question_links_decided_profile",
+      "expected_error": "AUTHORITY_DECISION",
+      "observed_error_codes": [
+        "AUTHORITY_DECISION"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-016",
+      "mutation": "bundle_digest_wrong",
+      "expected_error": "BUNDLE_DIGEST",
+      "observed_error_codes": [
+        "BUNDLE_DIGEST"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-021",
+      "mutation": "satisfied_with_source_only_evidence",
+      "expected_error": "SATISFIED_INVALID_EVIDENCE",
+      "observed_error_codes": [
+        "SATISFIED_INVALID_EVIDENCE",
+        "TRACEABILITY_DRIFT"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-017",
+      "mutation": "packet_stale_base",
+      "expected_error": "PACKET_STALE_BASE",
+      "observed_error_codes": [
+        "PACKET_STALE_BASE"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-018",
+      "mutation": "packet_stale_spec",
+      "expected_error": "PACKET_STALE_SPEC",
+      "observed_error_codes": [
+        "PACKET_STALE_SPEC"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-019",
+      "mutation": "packet_unknown_requirement",
+      "expected_error": "PACKET_UNKNOWN_REQUIREMENT",
+      "observed_error_codes": [
+        "PACKET_UNKNOWN_REQUIREMENT"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-020",
+      "mutation": "packet_open_decision_write",
+      "expected_error": "PACKET_OPEN_DECISION_WRITE",
+      "observed_error_codes": [
+        "PACKET_OPEN_DECISION_WRITE",
+        "PACKET_DECISION_REQUIREMENT"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-041",
+      "mutation": "packet_unrelated_decision",
+      "expected_error": "PACKET_DECISION_REQUIREMENT",
+      "observed_error_codes": [
+        "PACKET_DECISION_REQUIREMENT"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-022",
+      "mutation": "completeness_dimension_missing",
+      "expected_error": "COMPLETENESS_DIMENSIONS",
+      "observed_error_codes": [
+        "COMPLETENESS_DIMENSIONS"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-023",
+      "mutation": "completeness_optimistic_status",
+      "expected_error": "COMPLETENESS_STATUS",
+      "observed_error_codes": [
+        "COMPLETENESS_STATUS"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-024",
+      "mutation": "control_rule_missing",
+      "expected_error": "AGENT_CONTROL_RULES",
+      "observed_error_codes": [
+        "AGENT_CONTROL_RULES"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-025",
+      "mutation": "future_standard_current",
+      "expected_error": "FUTURE_STANDARD_AS_CURRENT",
+      "observed_error_codes": [
+        "FAPI_NOT_OPTIONAL",
+        "FUTURE_STANDARD_AS_CURRENT"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-026",
+      "mutation": "fapi_required",
+      "expected_error": "FAPI_NOT_OPTIONAL",
+      "observed_error_codes": [
+        "FAPI_NOT_OPTIONAL"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-027",
+      "mutation": "self_verifier",
+      "expected_error": "INDEPENDENT_VERIFIER",
+      "observed_error_codes": [
+        "INDEPENDENT_VERIFIER"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-028",
+      "mutation": "missing_lease",
+      "expected_error": "EXCLUSIVE_LEASE",
+      "observed_error_codes": [
+        "EXCLUSIVE_LEASE"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-029",
+      "mutation": "overlapping_lease",
+      "expected_error": "OVERLAPPING_LEASE",
+      "observed_error_codes": [
+        "OVERLAPPING_LEASE"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-030",
+      "mutation": "parallel_integration",
+      "expected_error": "SERIAL_INTEGRATION",
+      "observed_error_codes": [
+        "SERIAL_INTEGRATION"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-031",
+      "mutation": "stale_controller_base",
+      "expected_error": "RESULT_STALE_BASE",
+      "observed_error_codes": [
+        "RESULT_STALE_BASE"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-032",
+      "mutation": "result_bundle_mismatch",
+      "expected_error": "RESULT_BINDING",
+      "observed_error_codes": [
+        "RESULT_BINDING"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-033",
+      "mutation": "result_identity_missing",
+      "expected_error": "RESULT_BINDING",
+      "observed_error_codes": [
+        "RESULT_BINDING"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-034",
+      "mutation": "patch_unbound_decision",
+      "expected_error": "PATCH_BINDING",
+      "observed_error_codes": [
+        "PATCH_BINDING"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-035",
+      "mutation": "external_mutation",
+      "expected_error": "EXTERNAL_AUTHORITY",
+      "observed_error_codes": [
+        "EXTERNAL_AUTHORITY"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-036",
+      "mutation": "weaken_gate",
+      "expected_error": "GATE_WEAKENING",
+      "observed_error_codes": [
+        "GATE_WEAKENING"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-037",
+      "mutation": "silent_decision_promotion",
+      "expected_error": "DECISION_PROMOTION",
+      "observed_error_codes": [
+        "DECISION_PROMOTION"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-038",
+      "mutation": "shared_p0_overlap",
+      "expected_error": "SHARED_P0_CONTRACT",
+      "observed_error_codes": [
+        "SHARED_P0_CONTRACT"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-039",
+      "mutation": "result_bad_section",
+      "expected_error": "RESULT_SCHEMA",
+      "observed_error_codes": [
+        "RESULT_SCHEMA"
+      ],
+      "known_bad_rejected": true
+    },
+    {
+      "id": "BAD-040",
+      "mutation": "registry_silent_decision_promotion",
+      "expected_error": "DECISION_STATE_DRIFT",
+      "observed_error_codes": [
+        "DECISION_STATE_DRIFT"
+      ],
+      "known_bad_rejected": true
+    }
+  ],
+  "known_bad_rejected": 41,
+  "known_bad_total": 41,
+  "pass_a_repository_to_spec": {
+    "tracked_files": 519,
+    "uncovered": 0,
+    "limit": "Path/blob/owner/appendix traceability; not semantic coverage or runtime proof."
+  },
+  "pass_b_requirements_to_evidence": {
+    "requirements": 136,
+    "status_vocabulary_closed": true,
+    "all_work_package_linked": true,
+    "acceptance_evidence_missing": 136,
+    "satisfied_claims": 0,
+    "limit": "Existing source anchors and registered current tests are not external conformance or acceptance."
+  },
+  "review_lenses": 15,
+  "unresolved_objections": "See Task 021 review table in BROAUTH_MASTER_SPEC.md.",
+  "production_readiness": "NOT_ESTABLISHED",
+  "result": "PASS",
+  "task": "TASK-022",
+  "final_gates": [
+    {
+      "command": [
+        "python3",
+        "-B",
+        "scripts/spec/check_spec.py",
+        "--ci",
+        "--check-remote",
+        "--json"
+      ],
+      "native_exit": 0,
+      "result": "PASS",
+      "full_log": "/tmp/broauth-task022-278s0m1l/closure-fresh-0.log",
+      "scope": "LOCAL_FRESH_CHECKOUT; not remote CI"
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "scripts/spec/test_check_spec.py",
+        "--ci"
+      ],
+      "native_exit": 0,
+      "result": "PASS",
+      "full_log": "/tmp/broauth-task022-278s0m1l/closure-fresh-1.log",
+      "scope": "LOCAL_FRESH_CHECKOUT; not remote CI"
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "scripts/spec/check_spec.py",
+        "--check-remote",
+        "--json"
+      ],
+      "native_exit": 0,
+      "result": "PASS",
+      "full_log": "/tmp/broauth-task022-278s0m1l/closure-2.log"
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "scripts/spec/update_bundle.py"
+      ],
+      "native_exit": 0,
+      "result": "PASS",
+      "full_log": "/tmp/broauth-task022-278s0m1l/closure-3.log"
+    },
+    {
+      "command": [
+        "bash",
+        "scripts/check-references.sh",
+        "--live-here"
+      ],
+      "native_exit": 0,
+      "result": "PASS",
+      "full_log": "/tmp/broauth-task022-278s0m1l/closure-4.log"
+    },
+    {
+      "command": [
+        "bash",
+        "scripts/check-no-secrets.sh"
+      ],
+      "native_exit": 0,
+      "result": "PASS",
+      "full_log": "/tmp/broauth-task022-278s0m1l/closure-5.log"
+    }
+  ],
+  "earlier_candidate_gates": [
+    {
+      "command": [
+        "python3",
+        "-B",
+        "scripts/spec/check_spec.py",
+        "--check-remote",
+        "--json"
+      ],
+      "native_exit": 0,
+      "full_log": "/tmp/broauth-task022-278s0m1l/gate-00.log"
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "scripts/spec/update_bundle.py"
+      ],
+      "native_exit": 0,
+      "full_log": "/tmp/broauth-task022-278s0m1l/gate-01.log"
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "scripts/spec/test_check_spec.py"
+      ],
+      "native_exit": 0,
+      "full_log": "/tmp/broauth-task022-278s0m1l/gate-02.log"
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "scripts/spec/check_spec.py",
+        "--ci",
+        "--json"
+      ],
+      "native_exit": 0,
+      "full_log": "/tmp/broauth-task022-278s0m1l/gate-03.log"
+    },
+    {
+      "command": [
+        "python3",
+        "-B",
+        "scripts/spec/test_check_spec.py",
+        "--ci"
+      ],
+      "native_exit": 0,
+      "full_log": "/tmp/broauth-task022-278s0m1l/gate-04.log"
+    },
+    {
+      "command": [
+        "bash",
+        "scripts/check-references.sh",
+        "--live-here"
+      ],
+      "native_exit": 0,
+      "full_log": "/tmp/broauth-task022-278s0m1l/gate-05.log",
+      "index": "ephemeral candidate file set"
+    },
+    {
+      "command": [
+        "bash",
+        "scripts/check-no-secrets.sh"
+      ],
+      "native_exit": 0,
+      "full_log": "/tmp/broauth-task022-278s0m1l/gate-06.log",
+      "index": "ephemeral candidate file set"
+    },
+    {
+      "command": [
+        "python3",
+        "scripts/check-action-pins.py"
+      ],
+      "native_exit": 0,
+      "full_log": "/tmp/broauth-task022-278s0m1l/gate-07.log",
+      "index": "ephemeral candidate file set"
+    },
+    {
+      "command": [
+        "python3",
+        "scripts/test-action-pins.py"
+      ],
+      "native_exit": 0,
+      "full_log": "/tmp/broauth-task022-278s0m1l/gate-08.log",
+      "index": "ephemeral candidate file set"
+    },
+    {
+      "command": [
+        "python3",
+        "scripts/check-release-workflow.py"
+      ],
+      "native_exit": 0,
+      "full_log": "/tmp/broauth-task022-278s0m1l/gate-09.log",
+      "index": "ephemeral candidate file set"
+    },
+    {
+      "command": [
+        "python3",
+        "scripts/test-release-control.py"
+      ],
+      "native_exit": 0,
+      "full_log": "/tmp/broauth-task022-278s0m1l/gate-10.log",
+      "index": "ephemeral candidate file set"
+    }
+  ],
+  "spec_sha256_normalized": "17b086450838ef53ed3b456f7edc6ce50361e4265797a1bf83bda70029473031",
+  "candidate_file_count": 38,
+  "bundle_bound_file_count": 36,
+  "external_completeness": {
+    "dimensions": 19,
+    "covered": 17,
+    "out_of_scope": 0,
+    "explicit_unknown": 2,
+    "silent_omissions": 0
+  },
+  "agent_invariants": 11,
+  "remote_validation_status": "BLOCKED_SCOPE_CONFLICT",
+  "blocker": "Current CI has no spec-validator hook; original Task022 permits only docs/spec/ and scripts/spec/. Narrow workflow extension requested; no answer received.",
+  "commits_created": 0,
+  "pushes": 0,
+  "remote_pr": null,
+  "product_source_changes": 0,
+  "real_index_changes": 0,
+  "held_task020_unchanged": true,
+  "runtime_mutation": false,
+  "no_agents_launched": true,
+  "historical_spec_hash_recomputed": "4132047d21f878dddaedad555a557f7da3adce369f598c287d54e3c415c0ce7d",
+  "evidence_reference_limits": "Earlier-candidate logs remain historical with their original bundle hashes; final-gate logs and this final 41-case report bind the amended candidate. Structured controls are not authenticated independent review.",
+  "task_requirement_ids": [
+    "BROAUTH-AGENT-001",
+    "BROAUTH-AGENT-002",
+    "BROAUTH-AGENT-003",
+    "BROAUTH-AGENT-004",
+    "BROAUTH-AGENT-005",
+    "BROAUTH-EVIDENCE-001",
+    "BROAUTH-EVIDENCE-003",
+    "BROAUTH-OIDC-013",
+    "BROAUTH-TEST-002"
+  ],
+  "task_decision_ids": [
+    "BROAUTH-ADR-029",
+    "BROAUTH-ADR-030"
+  ],
+  "decision_promotion": "NONE; explicit user scope allows spec/tooling review only",
+  "final_worktree_status": "## docs/canonical-spec-control-plane\n?? docs/spec/\n?? scripts/spec/\n",
+  "full_logs_directory": "/tmp/broauth-task022-278s0m1l"
+}

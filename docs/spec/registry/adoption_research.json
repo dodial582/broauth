@@ -1,0 +1,122 @@
+{
+  "schema_version": 1,
+  "researched_utc": "2026-09-27T23:12:12Z",
+  "classification": "descriptive primary-source research plus unapproved proposals",
+  "provider_baselines": [
+    {
+      "id": "BASELINE-AUTH0",
+      "provider": "Auth0",
+      "fact": "Official documentation describes OIDC and automatic client configuration through discovery.",
+      "source": "https://auth0.com/docs/authenticate/protocols/openid-connect-protocol",
+      "limit": "Capability documentation, not independently measured integration/security/price."
+    },
+    {
+      "id": "BASELINE-CLERK",
+      "provider": "Clerk",
+      "fact": "Official Next.js SDK documentation offers prebuilt components, React hooks, middleware and server helpers.",
+      "source": "https://clerk.com/docs/reference/nextjs/overview",
+      "limit": "Documented Next.js integration; no comparative speed or safety claim."
+    },
+    {
+      "id": "BASELINE-COGNITO",
+      "provider": "Amazon Cognito",
+      "fact": "Official integration guide describes managed login with OIDC clients, SDK APIs and Amplify integration tools.",
+      "source": "https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-integrate-apps.html",
+      "limit": "Documented integration choices; no BroAuth conformance or economics inference."
+    },
+    {
+      "id": "BASELINE-SUPABASE",
+      "provider": "Supabase Auth",
+      "fact": "Official documentation describes enterprise SAML 2.0 SSO for projects.",
+      "source": "https://supabase.com/docs/guides/auth/enterprise-sso/auth-sso-saml",
+      "limit": "Feature availability document; tier/price and independent assurance not assessed."
+    }
+  ],
+  "ideas": [
+    {
+      "id": "ADOPT-001",
+      "state": "PROPOSED",
+      "user_problem": "SaaS developer needs secure login without repository knowledge",
+      "competitor_baseline_ids": [
+        "BASELINE-AUTH0",
+        "BASELINE-COGNITO"
+      ],
+      "broauth_proposal": "Standard OIDC first and optional BroAuth SDK",
+      "measurable_advantage": "Fewer measured setup/debug steps if measured on matched empty apps; advantage unproved",
+      "engineering_cost": "UNKNOWN; estimate implementation, test and maintenance effort before approval",
+      "operational_cost": "UNKNOWN; measure hosting, support, incidents and long-term compatibility",
+      "security_tradeoff": "No convenience may weaken issuer/client/redirect/DPoP/tenant/key boundaries; test selected profile",
+      "test": "Unrelated-library secure flows, matched usability study and negative protocol/isolation cases",
+      "adoption_metric": "Consented onboarding success, completed migration, retention and support tickets per integration",
+      "requirement_ids": [
+        "BROAUTH-DX-001"
+      ],
+      "decision_status": "OPEN_OWNER_SCOPE"
+    },
+    {
+      "id": "ADOPT-002",
+      "state": "PROPOSED",
+      "user_problem": "Framework developer needs convenient UI and actionable errors",
+      "competitor_baseline_ids": [
+        "BASELINE-CLERK"
+      ],
+      "broauth_proposal": "Supported framework examples/helpers without mandatory protocol wrapper",
+      "measurable_advantage": "Secure onboarding success and support burden in matched cohorts; advantage unproved",
+      "engineering_cost": "UNKNOWN; estimate implementation, test and maintenance effort before approval",
+      "operational_cost": "UNKNOWN; measure hosting, support, incidents and long-term compatibility",
+      "security_tradeoff": "No convenience may weaken issuer/client/redirect/DPoP/tenant/key boundaries; test selected profile",
+      "test": "Unrelated-library secure flows, matched usability study and negative protocol/isolation cases",
+      "adoption_metric": "Consented onboarding success, completed migration, retention and support tickets per integration",
+      "requirement_ids": [
+        "BROAUTH-DX-003"
+      ],
+      "decision_status": "OPEN_OWNER_SCOPE"
+    },
+    {
+      "id": "ADOPT-003",
+      "state": "PROPOSED",
+      "user_problem": "Existing customer needs safe user/client migration",
+      "competitor_baseline_ids": [
+        "BASELINE-AUTH0",
+        "BASELINE-COGNITO"
+      ],
+      "broauth_proposal": "Scoped migration/import/export plan including OPAQUE credential limitations",
+      "measurable_advantage": "Measured completed migration time, data loss and account recovery; advantage unproved",
+      "engineering_cost": "UNKNOWN; estimate implementation, test and maintenance effort before approval",
+      "operational_cost": "UNKNOWN; measure hosting, support, incidents and long-term compatibility",
+      "security_tradeoff": "No convenience may weaken issuer/client/redirect/DPoP/tenant/key boundaries; test selected profile",
+      "test": "Unrelated-library secure flows, matched usability study and negative protocol/isolation cases",
+      "adoption_metric": "Consented onboarding success, completed migration, retention and support tickets per integration",
+      "requirement_ids": [
+        "BROAUTH-DX-006"
+      ],
+      "decision_status": "OPEN_OWNER_SCOPE"
+    },
+    {
+      "id": "ADOPT-004",
+      "state": "PROPOSED",
+      "user_problem": "Enterprise customer may need federation beyond password login",
+      "competitor_baseline_ids": [
+        "BASELINE-SUPABASE"
+      ],
+      "broauth_proposal": "Evaluate SAML/SCIM/federation only after initial scope/customer demand",
+      "measurable_advantage": "Measured qualified customer demand and secure interop; no MVP choice made",
+      "engineering_cost": "UNKNOWN; estimate implementation, test and maintenance effort before approval",
+      "operational_cost": "UNKNOWN; measure hosting, support, incidents and long-term compatibility",
+      "security_tradeoff": "No convenience may weaken issuer/client/redirect/DPoP/tenant/key boundaries; test selected profile",
+      "test": "Unrelated-library secure flows, matched usability study and negative protocol/isolation cases",
+      "adoption_metric": "Consented onboarding success, completed migration, retention and support tickets per integration",
+      "requirement_ids": [
+        "BROAUTH-PROD-003"
+      ],
+      "decision_status": "OPEN_OWNER_SCOPE"
+    }
+  ],
+  "unknown": [
+    "pricing/tier eligibility",
+    "measured comparative performance",
+    "security superiority",
+    "customer adoption",
+    "migration compatibility for concrete incumbent datasets"
+  ]
+}

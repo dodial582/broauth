@@ -1,0 +1,107 @@
+{
+  "schema_version": 1,
+  "classification": "TARGET_PROPOSAL",
+  "current_main": "Optional WASM policy on three first-party routes; no general application permission service",
+  "oauth_scope_definition": "Client delegation capability, not automatically user/resource permission",
+  "future_concepts": [
+    {
+      "id": "AUTHZ-RESOURCE",
+      "name": "Resource",
+      "status": "OPEN",
+      "requirement_ids": [
+        "BROAUTH-AUTHZ-001",
+        "BROAUTH-AUTHZ-002"
+      ]
+    },
+    {
+      "id": "AUTHZ-ACTION",
+      "name": "Action",
+      "status": "OPEN",
+      "requirement_ids": [
+        "BROAUTH-AUTHZ-001",
+        "BROAUTH-AUTHZ-002"
+      ]
+    },
+    {
+      "id": "AUTHZ-PERMISSION",
+      "name": "Permission",
+      "status": "OPEN",
+      "requirement_ids": [
+        "BROAUTH-AUTHZ-001",
+        "BROAUTH-AUTHZ-002"
+      ]
+    },
+    {
+      "id": "AUTHZ-ROLE",
+      "name": "Role",
+      "status": "OPEN",
+      "requirement_ids": [
+        "BROAUTH-AUTHZ-001",
+        "BROAUTH-AUTHZ-002"
+      ]
+    },
+    {
+      "id": "AUTHZ-GROUP",
+      "name": "Group",
+      "status": "OPEN",
+      "requirement_ids": [
+        "BROAUTH-AUTHZ-001",
+        "BROAUTH-AUTHZ-002"
+      ]
+    },
+    {
+      "id": "AUTHZ-ATTRIBUTE",
+      "name": "Attribute",
+      "status": "OPEN",
+      "requirement_ids": [
+        "BROAUTH-AUTHZ-001",
+        "BROAUTH-AUTHZ-002"
+      ]
+    },
+    {
+      "id": "AUTHZ-POLICY",
+      "name": "Policy",
+      "status": "OPEN",
+      "requirement_ids": [
+        "BROAUTH-AUTHZ-001",
+        "BROAUTH-AUTHZ-002"
+      ]
+    },
+    {
+      "id": "AUTHZ-POLICYVERSION",
+      "name": "PolicyVersion",
+      "status": "OPEN",
+      "requirement_ids": [
+        "BROAUTH-AUTHZ-001",
+        "BROAUTH-AUTHZ-002"
+      ]
+    },
+    {
+      "id": "AUTHZ-DECISIONPOINT",
+      "name": "DecisionPoint",
+      "status": "OPEN",
+      "requirement_ids": [
+        "BROAUTH-AUTHZ-001",
+        "BROAUTH-AUTHZ-002"
+      ]
+    },
+    {
+      "id": "AUTHZ-ENFORCEMENTPOINT",
+      "name": "EnforcementPoint",
+      "status": "OPEN",
+      "requirement_ids": [
+        "BROAUTH-AUTHZ-001",
+        "BROAUTH-AUTHZ-002"
+      ]
+    }
+  ],
+  "candidate_technologies": [
+    "RBAC",
+    "ABAC",
+    "ReBAC",
+    "OPA",
+    "Cedar",
+    "custom"
+  ],
+  "selection_status": "OPEN_REQUIREMENTS_AND_WORKLOAD"
+}

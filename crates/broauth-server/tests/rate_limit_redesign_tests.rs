@@ -1313,6 +1313,101 @@ async fn clients_inside_a_trusted_cidr_cannot_merge_buckets_via_a_forged_prefix(
     Ok(())
 }
 
+/// A coordinator bound to `[::]` on a dual-stack Linux socket (the kernel
+/// default, `net.ipv6.bindv6only=0`) receives every IPv4 client as
+/// `::ffff:a.b.c.d`. Two unrelated IPv4 clients connecting directly - no
+/// proxy configured - must not share a rate-limit bucket.
+#[sqlx::test]
+async fn ipv4_clients_on_a_dual_stack_socket_get_independent_buckets(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (issuer, http_client, _signers) = common::spawn_test_issuer().await;
+    let state = AppState {
+        policy: Default::default(),
+        pool,
+        issuer: Arc::new(issuer),
+        issuer_url: "https://broauth.test".to_string(),
+        revocation_feed_token: None,
+        feed_watermark: Default::default(),
+        resource_servers: Default::default(),
+        http_client,
+        at_rest_identity: Arc::new(age::x25519::Identity::generate()),
+        dpop_validity_seconds: 60,
+        dpop_prune_interval_seconds: 300,
+        trusted_proxy_ips: Arc::new(Vec::new()),
+        trusted_proxy_hops: 1,
+        cors_allowed_origins: Arc::new(Vec::new()),
+        rate_limits: TEST_RATE_LIMITS,
+    };
+    let pool = state.pool.clone();
+    let app = router(state);
+    common::wait_for_room_in_the_current_window(
+        &pool,
+        broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS,
+        20.0,
+    )
+    .await;
+    let window_at_start =
+        common::current_window(&pool, broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS).await;
+
+    let send_from = |app: &Router, v4: Ipv4Addr| {
+        let app = app.clone();
+        async move {
+            let mut request = Request::builder()
+                .method("POST")
+                .uri("/v1/auth/login/start")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(
+                        &json!({ "email": "nobody@example.com", "opaque_message1": "AA==" }),
+                    )
+                    .unwrap(),
+                ))
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(MockConnectInfo(SocketAddr::new(
+                    IpAddr::V6(v4.to_ipv6_mapped()),
+                    40000,
+                )));
+            let response = app.oneshot(request).await.unwrap();
+            response.status()
+        }
+    };
+
+    let a = Ipv4Addr::new(203, 0, 113, 101);
+    let b = Ipv4Addr::new(198, 51, 100, 7);
+    for attempt in 1..=5 {
+        let status = send_from(&app, a).await;
+        assert_ne!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS,
+            "client A attempt {attempt}"
+        );
+    }
+    let status = send_from(&app, a).await;
+    assert_eq!(
+        common::current_window(&pool, broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS).await,
+        window_at_start,
+        "invalid sample: the requests crossed a rate-limit window boundary despite \
+         the margin, so this run says nothing about the budget (DESIGN_DELTA #176)"
+    );
+    assert_eq!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "client A's own budget must bind"
+    );
+
+    let status = send_from(&app, b).await;
+    assert_ne!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "an unrelated IPv4 client was throttled by client A's budget: v4-mapped addresses \
+         collapsed into one bucket"
+    );
+    Ok(())
+}
+
 // ---------------------------------------------------------------------
 // No new account-enumeration or lockout behavior.
 // ---------------------------------------------------------------------

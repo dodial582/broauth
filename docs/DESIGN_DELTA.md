@@ -1415,4 +1415,16 @@ Item 71 above and the admin-credential residual gap named in item 66 were flagge
     - regenerate the repo's own expired `CN=localhost` cert;
     - warn and leave untouched an expiring `CN=example.com` pair (identical sha256 for both files).
 
-    `bash -n` and `shellcheck` are clean. `docker compose config` renders the defaults, and an `.env`-style override moves all three addresses and `TRUSTED_PROXY_IPS` together, for both overlays. The fresh-clone falsification is recorded below once it has actually run.
+    `bash -n` and `shellcheck` are clean. `docker compose config` renders the defaults, and an `.env`-style override moves all three addresses and `TRUSTED_PROXY_IPS` together, for both overlays.
+
+    *Falsified from a fresh clone, docs only.* The pushed branch was cloned into a new directory, and only QUICKSTART steps 1, 2, 3 and 3b were followed. Every command exited 0:
+    - `init-secrets.sh` created the keypair;
+    - the plain stack's quickstart printed `signature = VALID`;
+    - `docker compose down`, then the proxy `up --wait --build`, brought nginx up;
+    - `curl --cacert docker/nginx/certs/cert.pem https://localhost:8443/health` returned `{"status":"healthy"}`, with the certificate verified (no `-k`);
+    - `BROAUTH_ISSUER=https://localhost:8443 NODE_EXTRA_CA_CERTS=docker/nginx/certs/cert.pem node examples/quickstart.mjs` printed `signature = VALID (alg EdDSA, kid 1)` and `iss = https://localhost:8443`.
+
+    The only deviations were cloning the branch, and naming the directory something other than `broauth` because a project of that name already existed on the verifying host. Neither supplied knowledge the docs lack.
+
+    **Not shown:** the `lb` overlay and the subnet override were checked only as rendered config, not brought up.
+

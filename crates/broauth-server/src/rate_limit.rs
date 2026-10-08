@@ -410,6 +410,18 @@ pub fn parse_trusted_proxy_networks(raw: &str) -> Result<Vec<ipnet::IpNet>, Stri
                         .map_err(|_| format!("invalid TRUSTED_PROXY_IPS entry: {entry}"))?,
                 )
             };
+            // A v4-mapped entry (`::ffff:10.0.0.1`, `::ffff:10.0.0.0/104`) names
+            // IPv4 hosts; peers and hops are compared in canonical (IPv4) form,
+            // so the entry must be too or it would silently never match.
+            let network = match network {
+                ipnet::IpNet::V6(v6) if v6.prefix_len() >= 96 => match v6.addr().to_ipv4_mapped() {
+                    Some(v4) => ipnet::Ipv4Net::new(v4, v6.prefix_len() - 96)
+                        .map(ipnet::IpNet::V4)
+                        .map_err(|_| format!("invalid TRUSTED_PROXY_IPS entry: {entry}"))?,
+                    None => network,
+                },
+                other => other,
+            };
             if network.prefix_len() == 0 {
                 return Err(format!(
                     "TRUSTED_PROXY_IPS entry {entry} would trust every address"
@@ -498,6 +510,9 @@ pub fn resolve_client_ip(
     trusted_proxies: &[ipnet::IpNet],
     trusted_hops: usize,
 ) -> IpAddr {
+    // Compare and key in canonical form: a dual-stack `[::]` socket reports an
+    // IPv4 peer as `::ffff:a.b.c.d`, and a proxy may write a hop either way.
+    let peer = peer.to_canonical();
     let is_trusted = |ip: IpAddr| trusted_proxies.iter().any(|network| network.contains(&ip));
     if trusted_hops == 0 || !is_trusted(peer) {
         return peer;
@@ -514,15 +529,23 @@ pub fn resolve_client_ip(
     };
     let mut from_right = value.split(',').rev();
     for _ in 1..trusted_hops {
-        match from_right.next().map(|hop| hop.trim().parse::<IpAddr>()) {
-            Some(Ok(inner_proxy)) if is_trusted(inner_proxy) => {}
+        match from_right.next().and_then(parse_forwarded_hop) {
+            Some(inner_proxy) if is_trusted(inner_proxy) => {}
             _ => return peer,
         }
     }
-    match from_right.next().map(|hop| hop.trim().parse::<IpAddr>()) {
-        Some(Ok(client)) => client,
-        _ => peer,
-    }
+    from_right
+        .next()
+        .and_then(parse_forwarded_hop)
+        .unwrap_or(peer)
+}
+
+/// One `X-Forwarded-For` entry, as the canonical client address.
+fn parse_forwarded_hop(hop: &str) -> Option<IpAddr> {
+    hop.trim()
+        .parse::<IpAddr>()
+        .ok()
+        .map(|ip| ip.to_canonical())
 }
 
 /// The per-client bucket's actual key material for `ip` - IPv4 addresses
@@ -539,7 +562,10 @@ pub fn resolve_client_ip(
 /// `client_id` dimensions, not this one, are what `docs/RATE_LIMITING_DECISIONS.md`
 /// relies on for any actor-targeted guarantee.
 pub fn ip_bucket_key(ip: IpAddr) -> String {
-    match ip {
+    // A v4-mapped address (`::ffff:a.b.c.d`, how a dual-stack `[::]` socket
+    // reports IPv4 peers) is an IPv4 client. Masked as IPv6 it would land in
+    // `::/64` together with every other IPv4 client.
+    match ip.to_canonical() {
         IpAddr::V4(v4) => v4.to_string(),
         IpAddr::V6(v6) => {
             let segments = v6.segments();
@@ -1106,6 +1132,70 @@ mod tests {
         let a = SocketAddr::new(ip(203, 0, 113, 5), 51000);
         let b = SocketAddr::new(ip(203, 0, 113, 5), 51999);
         assert_eq!(a.ip(), b.ip());
+    }
+
+    fn mapped(a: u8, b: u8, c: u8, d: u8) -> IpAddr {
+        IpAddr::V6(Ipv4Addr::new(a, b, c, d).to_ipv6_mapped())
+    }
+
+    /// A coordinator bound to `[::]` on a dual-stack Linux socket (the kernel
+    /// default) sees IPv4 clients as `::ffff:a.b.c.d`. Every such address
+    /// shares its first 64 bits (`::`), so masking it like native IPv6
+    /// would put every IPv4 client in the world into one bucket.
+    #[test]
+    fn ipv4_mapped_clients_are_bucketed_as_ipv4() {
+        assert_eq!(ip_bucket_key(mapped(203, 0, 113, 5)), "203.0.113.5");
+        assert_ne!(
+            ip_bucket_key(mapped(203, 0, 113, 5)),
+            ip_bucket_key(mapped(198, 51, 100, 9)),
+            "two different IPv4 clients arriving as v4-mapped IPv6 must not share a bucket"
+        );
+    }
+
+    /// The trusted proxy at 10.0.0.1 arrives as ::ffff:10.0.0.1 on a
+    /// dual-stack socket; it is the same peer and must pass the peer gate.
+    #[test]
+    fn ipv4_mapped_peer_matches_its_ipv4_trust_entry() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
+        let Ok(networks) = parse_trusted_proxy_networks("10.0.0.1") else {
+            panic!("valid entry")
+        };
+        assert_eq!(
+            resolve_client_ip(mapped(10, 0, 0, 1), &headers, &networks, 1),
+            ip(203, 0, 113, 9)
+        );
+    }
+
+    /// A forwarded hop written in v4-mapped form is the same client as its
+    /// IPv4 form, and must key the same bucket.
+    #[test]
+    fn ipv4_mapped_forwarded_hop_resolves_to_ipv4() {
+        let proxy = ip(10, 0, 0, 1);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("::ffff:203.0.113.9"),
+        );
+        assert_eq!(
+            resolve_client_ip(proxy, &headers, &[proxy.into()], 1),
+            ip(203, 0, 113, 9)
+        );
+    }
+
+    /// An operator may write the proxy in the form their tooling showed them.
+    /// `::ffff:10.0.0.1` names the same host as `10.0.0.1` and must match it.
+    #[test]
+    fn ipv4_mapped_trust_entry_matches_the_ipv4_peer() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
+        let Ok(networks) = parse_trusted_proxy_networks("::ffff:10.0.0.1") else {
+            panic!("valid entry")
+        };
+        assert_eq!(
+            resolve_client_ip(ip(10, 0, 0, 1), &headers, &networks, 1),
+            ip(203, 0, 113, 9)
+        );
     }
 
     #[test]

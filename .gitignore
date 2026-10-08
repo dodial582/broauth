@@ -47,15 +47,12 @@
 #   crates/broauth-web   (see docs/DEPLOYMENT.md)
 *.log
 
-# Real private key material (docs/DESIGN_DELTA.md item 117, release
-# blocker 4): a genuine self-signed TLS keypair generated locally for the
-# docker-compose.proxy.yml reference deployment. docker/nginx/nginx.conf
-# and the cert's own public half are fine to commit; the private key is
-# not, same reasoning as /secrets above - regenerate it locally
-# (openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem
-# -days 30 -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"),
-# never commit it.
-/docker/nginx/certs/key.pem
+# The local TLS keypair for docker-compose.proxy.yml / docker-compose.lb.yml.
+# scripts/init-secrets.sh generates both files per installation (a self-signed
+# localhost cert, local use only); a real deployment puts its own CA-issued
+# pair here. Neither is committed: the key is secret, and a committed cert
+# could never match any installation's key (it also expired - DESIGN_DELTA 186).
+/docker/nginx/certs/*.pem
 tests/e2e-browser/node_modules/
 tests/e2e-browser/package-lock.json
 crates/policies/*/target/

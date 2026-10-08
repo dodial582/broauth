@@ -521,6 +521,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "ipnet",
  "prometheus",
  "rand 0.8.8",
  "rand_core 0.6.4",

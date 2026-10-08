@@ -1,5 +1,4 @@
 use std::env;
-use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -50,25 +49,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(300);
-    // Comma-separated proxy IPs this deployment's own reverse proxy is
-    // reachable from - empty by default, meaning `rate_limit::resolve_client_ip`
-    // never trusts `X-Forwarded-For` and always uses the real TCP peer
-    // address. Malformed entries are dropped rather than failing startup -
-    // a typo here should degrade to "ignore this one address", not take the
-    // whole process down.
-    let trusted_proxy_ips: Vec<IpAddr> = env::var("TRUSTED_PROXY_IPS")
-        .unwrap_or_default()
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .filter_map(|s| s.parse().ok())
-        .collect();
+    // Comma-separated addresses or CIDR networks this deployment's own
+    // reverse proxies connect from - empty by default, meaning
+    // `rate_limit::resolve_client_ip` never reads `X-Forwarded-For` and
+    // always uses the real TCP peer address. A malformed or empty entry, or
+    // a `/0` network, refuses startup: this decides whose header may choose
+    // a client's rate-limit bucket, so a typo must not silently narrow or
+    // widen that trust.
+    let trusted_proxy_ips = broauth_server::rate_limit::parse_trusted_proxy_networks(
+        &env::var("TRUSTED_PROXY_IPS").unwrap_or_default(),
+    )?;
     // Comma-separated full origins (`https://app.example.com`) a real SPA
     // relying party's browser-side `fetch` is allowed to call the OIDC API
     // surface from cross-origin - empty by default, meaning no cross-origin
     // browser request succeeds until a deployment names its own RPs here.
-    // Malformed/empty entries are dropped rather than failing startup, same
-    // reasoning as `trusted_proxy_ips` above.
+    // Malformed/empty entries are dropped rather than failing startup: an
+    // unusable origin only fails closed (that origin is not allowed).
     let cors_allowed_origins: Vec<String> = env::var("CORS_ALLOWED_ORIGINS")
         .unwrap_or_default()
         .split(',')

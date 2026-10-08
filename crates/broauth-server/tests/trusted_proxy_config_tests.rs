@@ -51,6 +51,16 @@ fn universal_trusted_proxy_range_refuses_to_start() {
 }
 
 #[test]
+fn trusted_proxy_network_with_host_bits_refuses_to_start() {
+    let (ok, stderr) = start_with_trusted_proxies("10.0.0.1/8");
+    assert!(!ok);
+    assert!(
+        stderr.contains("TRUSTED_PROXY_IPS"),
+        "10.0.0.1/8 would silently trust all of 10/8; stderr: {stderr}"
+    );
+}
+
+#[test]
 fn empty_entry_refuses_to_start() {
     let (ok, stderr) = start_with_trusted_proxies("10.0.0.1,,10.0.0.2");
     assert!(!ok);

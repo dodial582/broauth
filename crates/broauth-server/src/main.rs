@@ -59,6 +59,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let trusted_proxy_ips = broauth_server::rate_limit::parse_trusted_proxy_networks(
         &env::var("TRUSTED_PROXY_IPS").unwrap_or_default(),
     )?;
+    // How many appending proxies stand in front of this coordinator - the
+    // client is that many entries from the right of `X-Forwarded-For`.
+    // Unset means one. Any value that is not an integer from 1 to 8, or one
+    // set while TRUSTED_PROXY_IPS is empty, refuses startup: a wrong count
+    // hands the rate-limit bucket to the wrong entry.
+    let trusted_proxy_hops = broauth_server::rate_limit::parse_trusted_proxy_hops(
+        env::var_os("TRUSTED_PROXY_HOPS")
+            .map(|v| v.to_string_lossy().into_owned())
+            .as_deref(),
+        !trusted_proxy_ips.is_empty(),
+    )?;
     // Comma-separated full origins (`https://app.example.com`) a real SPA
     // relying party's browser-side `fetch` is allowed to call the OIDC API
     // surface from cross-origin - empty by default, meaning no cross-origin
@@ -213,6 +224,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         dpop_validity_seconds,
         dpop_prune_interval_seconds,
         trusted_proxy_ips: Arc::new(trusted_proxy_ips),
+        trusted_proxy_hops,
         cors_allowed_origins: Arc::new(cors_allowed_origins),
         rate_limits: broauth_server::rate_limit::RateLimitConfig::from_env(),
     };

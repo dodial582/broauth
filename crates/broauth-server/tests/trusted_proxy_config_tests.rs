@@ -76,3 +76,62 @@ fn valid_addresses_and_networks_are_accepted() {
         );
     }
 }
+
+fn start_with_hops(ips: &str, hops: &str) -> (bool, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_broauth-server"))
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("DATABASE_URL", "not-a-database-url")
+        .env("ISSUER_URL", "https://broauth.test")
+        .env("RUST_LOG", "error")
+        .env("TRUSTED_PROXY_IPS", ips)
+        .env("TRUSTED_PROXY_HOPS", hops)
+        .output()
+        .expect("spawn broauth-server");
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+/// `TRUSTED_PROXY_HOPS` says how many appending proxies stand in front of
+/// the coordinator. A value the server cannot honor exactly must stop
+/// startup: a wrong count silently hands the bucket to the wrong entry.
+#[test]
+fn invalid_trusted_proxy_hops_refuses_to_start() {
+    for hops in ["0", "-1", "two", "", "9", "1.5"] {
+        let (ok, stderr) = start_with_hops("10.0.0.1", hops);
+        assert!(!ok);
+        assert!(
+            stderr.contains("TRUSTED_PROXY_HOPS"),
+            "TRUSTED_PROXY_HOPS={hops:?} must be reported as a configuration error; stderr: {stderr}"
+        );
+    }
+}
+
+/// A hop count with no trusted proxy configured is a contradiction, not a
+/// harmless no-op: the operator believes forwarded addresses are honored.
+#[test]
+fn trusted_proxy_hops_without_trusted_proxies_refuses_to_start() {
+    let (ok, stderr) = start_with_hops("", "1");
+    assert!(!ok);
+    assert!(
+        stderr.contains("TRUSTED_PROXY_HOPS"),
+        "a hop count without TRUSTED_PROXY_IPS must be rejected; stderr: {stderr}"
+    );
+}
+
+#[test]
+fn valid_trusted_proxy_hops_are_accepted() {
+    for hops in ["1", "2", "8"] {
+        let (ok, stderr) = start_with_hops("10.0.0.0/8", hops);
+        assert!(
+            !ok,
+            "the database URL is unusable, so startup must still fail"
+        );
+        assert!(
+            !stderr.contains("TRUSTED_PROXY"),
+            "TRUSTED_PROXY_HOPS={hops} is valid and must not be rejected; stderr: {stderr}"
+        );
+    }
+}

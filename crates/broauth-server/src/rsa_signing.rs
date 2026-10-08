@@ -43,6 +43,7 @@
 //! in both modes, and every protected endpoint's DPoP-proof enforcement
 //! (`dpop::verify_fresh_dpop_proof`/`AuthenticatedSession`) is completely
 //! unaffected - this module has no relationship to that code at all.
+use std::io;
 use std::path::{Path, PathBuf};
 
 use aws_lc_rs::encoding::AsDer;
@@ -78,19 +79,22 @@ fn rsa_key_path(secrets_dir: &Path) -> PathBuf {
 /// other age-encrypted secret in this deployment (not a FROST share - a
 /// single RSA key has no threshold/DKG ceremony to run; there is nothing
 /// to distribute - but held under the same at-rest discipline).
+///
+/// Generation happens only when no key file exists: any other read error
+/// refuses startup rather than replacing a key relying parties already
+/// trust. Publication is create-only (`write_once_durably`), so
+/// coordinators starting together on a fresh volume all reload and sign
+/// with the one key that was published first.
 pub fn load_or_generate(
     secrets_dir: &Path,
     at_rest_identity: &age::x25519::Identity,
 ) -> Result<RsaKeyPair, ServerError> {
     let path = rsa_key_path(secrets_dir);
-    match std::fs::read(&path) {
-        Ok(ciphertext) => {
-            let plaintext = age::decrypt(at_rest_identity, &ciphertext).map_err(|e| {
-                ServerError::Internal(format!("cannot decrypt RS256 signing key: {e}"))
-            })?;
-            RsaKeyPair::from_pkcs8(&plaintext)
-                .map_err(|e| ServerError::Internal(format!("corrupt RS256 signing key: {e}")))
-        }
+    match broauth_durable_file::read_published(&path) {
+        Ok(ciphertext) => decode_key(&ciphertext, at_rest_identity),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(ServerError::Internal(format!(
+            "cannot read RS256 signing key: {e}"
+        ))),
         Err(_) => {
             let key = RsaKeyPair::generate(KeySize::Rsa2048)
                 .map_err(|e| ServerError::Internal(format!("RSA keygen failed: {e}")))?;
@@ -101,12 +105,25 @@ pub fn load_or_generate(
                 age::encrypt(&at_rest_identity.to_public(), der.as_ref()).map_err(|e| {
                     ServerError::Internal(format!("cannot encrypt RS256 signing key: {e}"))
                 })?;
-            std::fs::write(&path, ciphertext).map_err(|e| {
-                ServerError::Internal(format!("cannot write RS256 signing key: {e}"))
+            broauth_durable_file::write_once_durably(&path, &ciphertext, 0o600).map_err(|e| {
+                ServerError::Internal(format!("cannot publish RS256 signing key: {e}"))
             })?;
-            Ok(key)
+            let published = broauth_durable_file::read_published(&path).map_err(|e| {
+                ServerError::Internal(format!("cannot read published RS256 signing key: {e}"))
+            })?;
+            decode_key(&published, at_rest_identity)
         }
     }
+}
+
+fn decode_key(
+    ciphertext: &[u8],
+    at_rest_identity: &age::x25519::Identity,
+) -> Result<RsaKeyPair, ServerError> {
+    let plaintext = age::decrypt(at_rest_identity, ciphertext)
+        .map_err(|e| ServerError::Internal(format!("cannot decrypt RS256 signing key: {e}")))?;
+    RsaKeyPair::from_pkcs8(&plaintext)
+        .map_err(|e| ServerError::Internal(format!("corrupt RS256 signing key: {e}")))
 }
 
 /// Builds the `header.payload` bytes for an RS256 id_token - the same

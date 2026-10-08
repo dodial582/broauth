@@ -56,22 +56,74 @@ pub fn write_durably(path: &Path, contents: &[u8], mode: u32) -> io::Result<()> 
     tmp_name.push(format!(".tmp-{}", Uuid::new_v4().simple()));
     let tmp_path = parent.join(tmp_name);
 
-    let staged = OpenOptions::new()
+    let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(mode)
-        .open(&tmp_path)
-        .and_then(|mut file| {
-            file.write_all(contents)?;
-            file.sync_all()
-        })
+        .open(&tmp_path)?;
+    let staged = file
+        .write_all(contents)
+        .and_then(|()| file.sync_all())
         .and_then(|()| fs::rename(&tmp_path, path));
+    drop(file);
     if let Err(e) = staged {
         let _ = fs::remove_file(&tmp_path);
         return Err(e);
     }
 
     File::open(parent)?.sync_all()
+}
+
+/// Publish a complete file only if the destination is absent. A concurrent
+/// publisher may win; in either case the caller must reload `path` and use
+/// that published content. Unlike [`write_durably`], this never replaces a
+/// key another process has already published.
+pub fn write_once_durably(path: &Path, contents: &[u8], mode: u32) -> io::Result<()> {
+    let parent = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let file_name = path.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "destination path has no file name",
+        )
+    })?;
+    let mut tmp_name = OsString::from(".");
+    tmp_name.push(file_name);
+    tmp_name.push(format!(".tmp-{}", Uuid::new_v4().simple()));
+    let tmp_path = parent.join(tmp_name);
+
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&tmp_path)?;
+    let staged = file
+        .write_all(contents)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| match fs::hard_link(&tmp_path, path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            Err(e) => Err(e),
+        })
+        .and_then(|()| File::open(parent)?.sync_all());
+    drop(file);
+    let cleanup = fs::remove_file(&tmp_path);
+    staged.and(cleanup)
+}
+
+/// Read a newly published file and sync its directory before using it. A
+/// reader may see the hard link before its creator finishes syncing the
+/// directory; this ensures the reader does not use an uncommitted name.
+pub fn read_published(path: &Path) -> io::Result<Vec<u8>> {
+    let bytes = fs::read(path)?;
+    let parent = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    File::open(parent)?.sync_all()?;
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -133,6 +185,21 @@ mod tests {
 
         assert!(write_durably(&path, b"never lands", 0o600).is_err());
         assert_eq!(entries(&dir), vec!["occupied".to_string()]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn publish_once_keeps_the_first_complete_file() {
+        let dir = scratch_dir();
+        let path = dir.join("issuer-secret.age");
+        write_once_durably(&path, b"first", 0o600).unwrap();
+        write_once_durably(&path, b"second", 0o600).unwrap();
+        assert_eq!(read_published(&path).unwrap(), b"first");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(entries(&dir), vec!["issuer-secret.age".to_string()]);
         fs::remove_dir_all(dir).unwrap();
     }
 }

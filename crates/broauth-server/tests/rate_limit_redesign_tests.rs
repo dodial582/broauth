@@ -1028,7 +1028,8 @@ async fn expensive_resource_class_exhaustion_does_not_affect_the_cheap_class(
 /// middleware stack this time, not just the unit-level
 /// `resolve_client_ip` function: two distinct forwarded clients behind
 /// the same configured trusted proxy peer must get two independent
-/// per-client buckets.
+/// per-client buckets even if both supplied the same spoofed XFF prefix
+/// before the proxy appended their actual source addresses.
 #[sqlx::test]
 async fn trusted_proxy_forwarded_clients_get_independent_buckets_through_the_real_stack(
     pool: PgPool,
@@ -1046,7 +1047,7 @@ async fn trusted_proxy_forwarded_clients_get_independent_buckets_through_the_rea
         at_rest_identity: Arc::new(age::x25519::Identity::generate()),
         dpop_validity_seconds: 60,
         dpop_prune_interval_seconds: 300,
-        trusted_proxy_ips: Arc::new(vec![proxy_peer]),
+        trusted_proxy_ips: Arc::new(vec![proxy_peer.into()]),
         cors_allowed_origins: Arc::new(Vec::new()),
         rate_limits: TEST_RATE_LIMITS,
     };
@@ -1086,14 +1087,14 @@ async fn trusted_proxy_forwarded_clients_get_independent_buckets_through_the_rea
     };
 
     for attempt in 1..=5 {
-        let status = send_via_proxy(&app, "203.0.113.101").await;
+        let status = send_via_proxy(&app, "198.51.100.200, 203.0.113.101").await;
         assert_ne!(
             status,
             StatusCode::TOO_MANY_REQUESTS,
             "forwarded client A attempt {attempt}"
         );
     }
-    let status = send_via_proxy(&app, "203.0.113.101").await;
+    let status = send_via_proxy(&app, "198.51.100.200, 203.0.113.101").await;
     assert_eq!(
         common::current_window(&pool, broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS).await,
         window_at_start,
@@ -1108,7 +1109,7 @@ async fn trusted_proxy_forwarded_clients_get_independent_buckets_through_the_rea
 
     // A different forwarded client, through the *same literal proxy peer
     // address* - must not share client A's exhausted bucket.
-    let status = send_via_proxy(&app, "203.0.113.102").await;
+    let status = send_via_proxy(&app, "198.51.100.200, 203.0.113.102").await;
     assert_ne!(
         status,
         StatusCode::TOO_MANY_REQUESTS,

@@ -204,6 +204,50 @@ fn rsa_signing_key_persists_and_reloads_identical_across_restarts() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[test]
+fn concurrent_coordinator_startup_uses_one_published_rsa_key() {
+    let dir = std::env::temp_dir().join(format!("broauth-rs256-race-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let identity = Arc::new(age::x25519::Identity::generate());
+    let start = Arc::new(std::sync::Barrier::new(8));
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let dir = dir.clone();
+            let identity = Arc::clone(&identity);
+            let start = Arc::clone(&start);
+            std::thread::spawn(move || {
+                start.wait();
+                broauth_server::rsa_signing::load_or_generate(&dir, &identity)
+                    .map(|key| key.public_key().as_ref().to_vec())
+            })
+        })
+        .collect();
+    let keys: Vec<_> = handles
+        .into_iter()
+        .map(|handle| handle.join().unwrap().unwrap())
+        .collect();
+    let persisted = broauth_server::rsa_signing::load_or_generate(&dir, &identity).unwrap();
+    for key in keys {
+        assert!(
+            key == persisted.public_key().as_ref(),
+            "all coordinators must use the one persisted RSA key"
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn rsa_key_read_error_does_not_generate_replacement() {
+    let dir = std::env::temp_dir().join(format!("broauth-rs256-error-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(dir.join("rsa-signing-key.age")).unwrap();
+    let identity = age::x25519::Identity::generate();
+    let result = broauth_server::rsa_signing::load_or_generate(&dir, &identity);
+    assert!(
+        matches!(result, Err(broauth_server::ServerError::Internal(message)) if message.starts_with("cannot read RS256 signing key:"))
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// `/.well-known/jwks.json` and `/.well-known/openid-configuration` only
 /// advertise RS256 when it is actually configured - proven by hitting the
 /// real router twice, once per mode, not asserted from reading the

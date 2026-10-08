@@ -4,6 +4,15 @@ Hardened Kustomize base for the locked release candidate **`341ef842`**, pinned
 by GHCR **digest** (never tag). This directory is a **reviewed template, not a
 cluster-verified deployment** — see "What is and isn't verified" below.
 
+> **Working-tree update, 2026-09-24:** the coordinator source now parses
+> explicit trusted proxy CIDRs and uses the nearest untrusted hop in a
+> proxy-appended XFF chain. The regression tests are local; the pinned images
+> here predate this change. `TRUSTED_PROXY_IPS` remains empty in the base, so
+> the documented shared rate-limit bucket still occurs on this deployment.
+> An exclusive ingress source range and a real ingress-path test are required
+> before selecting a release digest. The older kind result below is preserved
+> as evidence for the older image, not evidence for this working tree.
+
 ```
 kubectl apply -k deploy/kubernetes/base      # after creating the Secrets
 ```

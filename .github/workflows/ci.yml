@@ -112,14 +112,15 @@ jobs:
       # defects were found in them by hand-run drills, several
       # security-relevant. This runs their regression suites in both
       # languages and, like the policy-sandbox guard above, asserts on the
-      # SHAPE of the run: a suite that stops existing, gets skipped, or
-      # discovers nothing turns this red rather than passing quietly.
-      # Falsified: skipping one Node test or deleting one Python test makes
-      # this fail.
+      # SHAPE of the run: both required Node and Python test files must run,
+      # skipped tests fail, and coarse floors catch catastrophic count drops.
+      # Individual passing test additions or deletions need no floor edit.
       # Pinned like the sdk job; without it the runner's default Node 20 is used.
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+      - name: verifier guard rejects missing modules and large-output false failures
+        run: ./scripts/test-verifier-guard.sh
       - name: verifier regression suites ran, and none were skipped
         run: ./scripts/check-verifier-tests.sh
 

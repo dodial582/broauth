@@ -1,5 +1,10 @@
 # Current Status — Phase 0
 
+> **Historical snapshot.** The repository and deployment claims below describe
+> an earlier Phase 0 state and must not be used as the live 2026-09-24
+> baseline. See `docs/LIVE_ENGINEERING_STATUS_2026-09-24.md` for the current
+> source findings, executed gates, and unresolved production blockers.
+
 Produced by `/engineering:deploy-checklist` Phase 0. Evidence tags: **FACT**
 (directly verified this session, commands/output below), **EXTERNAL** (cited
 source, fetched), **INFERENCE** (reasoned, labelled), **UNKNOWN** (not

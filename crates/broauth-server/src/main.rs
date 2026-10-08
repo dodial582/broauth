@@ -1,5 +1,4 @@
 use std::env;
-use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -50,19 +49,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(300);
-    // Comma-separated proxy IPs this deployment's own reverse proxy is
-    // reachable from - empty by default, meaning `rate_limit::resolve_client_ip`
-    // never trusts `X-Forwarded-For` and always uses the real TCP peer
-    // address. Malformed entries are dropped rather than failing startup -
-    // a typo here should degrade to "ignore this one address", not take the
-    // whole process down.
-    let trusted_proxy_ips: Vec<IpAddr> = env::var("TRUSTED_PROXY_IPS")
-        .unwrap_or_default()
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .filter_map(|s| s.parse().ok())
-        .collect();
+    // Only explicitly named direct proxy addresses/networks may provide a
+    // client address. A malformed entry is a configuration error, never a
+    // silently ignored security setting.
+    let trusted_proxy_ips = broauth_server::rate_limit::parse_trusted_proxy_networks(
+        &env::var("TRUSTED_PROXY_IPS").unwrap_or_default(),
+    )?;
     // Comma-separated full origins (`https://app.example.com`) a real SPA
     // relying party's browser-side `fetch` is allowed to call the OIDC API
     // surface from cross-origin - empty by default, meaning no cross-origin

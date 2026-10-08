@@ -262,6 +262,28 @@ async fn dpop_proof_with_future_iat_is_rejected(pool: PgPool) -> sqlx::Result<()
 }
 
 #[sqlx::test]
+async fn dpop_proof_with_unrepresentable_iat_is_rejected_without_panicking(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state);
+    let (session_id, key) = real_session(&app, "oversized-iat@example.com").await;
+    let ath = broauth_token::access_token_hash(&session_id);
+    let proof = build_proof(
+        &key,
+        "GET",
+        "https://broauth.test/v1/me",
+        i64::MAX as u64 + 1,
+        &random_jti(),
+        &ath,
+    );
+    let (status, _) =
+        send_bearer(&app, "GET", "/v1/me", Some(&proof), Some(&session_id), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+
+#[sqlx::test]
 async fn dpop_proof_on_wrong_curve_is_rejected(pool: PgPool) -> sqlx::Result<()> {
     let (state, _secrets) = test_state(pool).await;
     let app = router(state);

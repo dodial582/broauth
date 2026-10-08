@@ -43,6 +43,8 @@
 //! in both modes, and every protected endpoint's DPoP-proof enforcement
 //! (`dpop::verify_fresh_dpop_proof`/`AuthenticatedSession`) is completely
 //! unaffected - this module has no relationship to that code at all.
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use aws_lc_rs::encoding::AsDer;
@@ -69,6 +71,15 @@ fn rsa_key_path(secrets_dir: &Path) -> PathBuf {
     secrets_dir.join("rsa-signing-key.age")
 }
 
+fn load_key(path: &Path, identity: &age::x25519::Identity) -> Result<RsaKeyPair, ServerError> {
+    let ciphertext = broauth_durable_file::read_published(path)
+        .map_err(|e| ServerError::Internal(format!("cannot read RS256 signing key: {e}")))?;
+    let plaintext = age::decrypt(identity, &ciphertext)
+        .map_err(|e| ServerError::Internal(format!("cannot decrypt RS256 signing key: {e}")))?;
+    RsaKeyPair::from_pkcs8(&plaintext)
+        .map_err(|e| ServerError::Internal(format!("corrupt RS256 signing key: {e}")))
+}
+
 /// Loads this coordinator's RS256 signing key, generating and persisting a
 /// fresh 2048-bit key on first run - the same age-encrypt-to-self at-rest
 /// pattern `config::load` already uses for the OPAQUE server config, keyed
@@ -83,15 +94,9 @@ pub fn load_or_generate(
     at_rest_identity: &age::x25519::Identity,
 ) -> Result<RsaKeyPair, ServerError> {
     let path = rsa_key_path(secrets_dir);
-    match std::fs::read(&path) {
-        Ok(ciphertext) => {
-            let plaintext = age::decrypt(at_rest_identity, &ciphertext).map_err(|e| {
-                ServerError::Internal(format!("cannot decrypt RS256 signing key: {e}"))
-            })?;
-            RsaKeyPair::from_pkcs8(&plaintext)
-                .map_err(|e| ServerError::Internal(format!("corrupt RS256 signing key: {e}")))
-        }
-        Err(_) => {
+    match fs::metadata(&path) {
+        Ok(_) => load_key(&path, at_rest_identity),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let key = RsaKeyPair::generate(KeySize::Rsa2048)
                 .map_err(|e| ServerError::Internal(format!("RSA keygen failed: {e}")))?;
             let der: aws_lc_rs::encoding::Pkcs8V1Der = key.as_der().map_err(|e| {
@@ -101,11 +106,14 @@ pub fn load_or_generate(
                 age::encrypt(&at_rest_identity.to_public(), der.as_ref()).map_err(|e| {
                     ServerError::Internal(format!("cannot encrypt RS256 signing key: {e}"))
                 })?;
-            std::fs::write(&path, ciphertext).map_err(|e| {
-                ServerError::Internal(format!("cannot write RS256 signing key: {e}"))
+            broauth_durable_file::write_once_durably(&path, &ciphertext, 0o600).map_err(|e| {
+                ServerError::Internal(format!("cannot publish RS256 signing key: {e}"))
             })?;
-            Ok(key)
+            load_key(&path, at_rest_identity)
         }
+        Err(e) => Err(ServerError::Internal(format!(
+            "cannot inspect RS256 signing key: {e}"
+        ))),
     }
 }
 

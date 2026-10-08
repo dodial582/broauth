@@ -75,7 +75,11 @@ pub(crate) async fn verify_fresh_dpop_proof(
     }
 
     let now = chrono::Utc::now().timestamp();
-    let age = now - verified.iat as i64;
+    // `iat` is an attacker-controlled u64 in a validly signed proof. Casting
+    // values above i64::MAX wraps, and subtracting i64::MIN panics in builds
+    // with overflow checks. Reject them before touching the replay store.
+    let iat = i64::try_from(verified.iat).map_err(|_| ServerError::DpopInvalid)?;
+    let age = now.checked_sub(iat).ok_or(ServerError::DpopInvalid)?;
     if !(0..=max_age_secs).contains(&age) {
         return Err(ServerError::DpopInvalid);
     }

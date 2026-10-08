@@ -1,4 +1,5 @@
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
@@ -38,6 +39,39 @@ fn opaque_path(secrets_dir: &Path) -> PathBuf {
     secrets_dir.join("opaque-server-config.age")
 }
 
+fn decode_opaque_config(
+    ciphertext: &[u8],
+    identity: &age::x25519::Identity,
+) -> Result<OpaqueServerConfig, ServerError> {
+    let plaintext = age::decrypt(identity, ciphertext)
+        .map_err(|e| ServerError::Internal(format!("cannot decrypt opaque config: {e}")))?;
+    Ok(OpaqueServerConfig::deserialize(&plaintext)?)
+}
+
+fn load_or_generate_opaque_config(
+    secrets_dir: &Path,
+    identity: &age::x25519::Identity,
+) -> Result<OpaqueServerConfig, ServerError> {
+    let path = opaque_path(secrets_dir);
+    match broauth_durable_file::read_published(&path) {
+        Ok(ciphertext) => decode_opaque_config(&ciphertext, identity),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let candidate = OpaqueServerConfig::generate(&mut rand::rngs::OsRng);
+            let ciphertext = age::encrypt(&identity.to_public(), &candidate.serialize())
+                .map_err(|e| ServerError::Internal(format!("cannot encrypt opaque config: {e}")))?;
+            broauth_durable_file::write_once_durably(&path, &ciphertext, 0o600)
+                .map_err(|e| ServerError::Internal(format!("cannot publish opaque config: {e}")))?;
+            let published = broauth_durable_file::read_published(&path).map_err(|e| {
+                ServerError::Internal(format!("cannot read published opaque config: {e}"))
+            })?;
+            decode_opaque_config(&published, identity)
+        }
+        Err(e) => Err(ServerError::Internal(format!(
+            "cannot read opaque config: {e}"
+        ))),
+    }
+}
+
 fn signers_path(secrets_dir: &Path) -> PathBuf {
     secrets_dir.join("signers.json")
 }
@@ -74,21 +108,7 @@ pub fn load(
     fs::create_dir_all(secrets_dir)
         .map_err(|e| ServerError::Internal(format!("cannot create secrets dir: {e}")))?;
 
-    let opaque_server_config = match fs::read(opaque_path(secrets_dir)) {
-        Ok(ciphertext) => {
-            let plaintext = age::decrypt(at_rest_identity, &ciphertext)
-                .map_err(|e| ServerError::Internal(format!("cannot decrypt opaque config: {e}")))?;
-            OpaqueServerConfig::deserialize(&plaintext)?
-        }
-        Err(_) => {
-            let config = OpaqueServerConfig::generate(&mut rand::rngs::OsRng);
-            let ciphertext = age::encrypt(&at_rest_identity.to_public(), &config.serialize())
-                .map_err(|e| ServerError::Internal(format!("cannot encrypt opaque config: {e}")))?;
-            fs::write(opaque_path(secrets_dir), ciphertext)
-                .map_err(|e| ServerError::Internal(format!("cannot write opaque config: {e}")))?;
-            config
-        }
-    };
+    let opaque_server_config = load_or_generate_opaque_config(secrets_dir, at_rest_identity)?;
 
     let signers_bytes = fs::read(signers_path(secrets_dir)).map_err(|e| {
         ServerError::Internal(format!(
@@ -182,4 +202,58 @@ pub fn resolve_issuer_url(value: Option<&str>) -> Result<String, String> {
         ));
     }
     Ok(raw.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::{Arc, Barrier};
+
+    use super::*;
+
+    #[test]
+    fn concurrent_coordinators_load_one_opaque_server_config() {
+        let dir =
+            std::env::temp_dir().join(format!("broauth-opaque-race-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let identity = Arc::new(age::x25519::Identity::generate());
+        let start = Arc::new(Barrier::new(8));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let dir = dir.clone();
+                let identity = Arc::clone(&identity);
+                let start = Arc::clone(&start);
+                std::thread::spawn(move || {
+                    start.wait();
+                    load_or_generate_opaque_config(&dir, &identity).map(|config| config.serialize())
+                })
+            })
+            .collect();
+        let configs: Vec<_> = handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap().unwrap())
+            .collect();
+        let persisted = load_or_generate_opaque_config(&dir, &identity)
+            .unwrap()
+            .serialize();
+        assert!(
+            configs.iter().all(|config| config == &persisted),
+            "all coordinators must use the one persisted OPAQUE config"
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn opaque_config_read_error_does_not_generate_replacement() {
+        let dir =
+            std::env::temp_dir().join(format!("broauth-opaque-error-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(opaque_path(&dir)).unwrap();
+        let identity = age::x25519::Identity::generate();
+        let result = load_or_generate_opaque_config(&dir, &identity);
+        assert!(
+            matches!(result, Err(ServerError::Internal(message)) if message.starts_with("cannot read opaque config:"))
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
 }

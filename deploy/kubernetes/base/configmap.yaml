@@ -7,13 +7,13 @@ data:
   # document, and the base every DPoP `htu` is checked against. The server
   # refuses to start if this is unset or not an absolute http(s) URL.
   ISSUER_URL: "https://REPLACE_ME.example.com"
-  # Comma-separated proxy IPs whose X-Forwarded-For the server may trust;
-  # empty means never trust XFF. EXACT addresses only: a CIDR such as
-  # 192.168.0.0/16 is silently dropped (measured on kind, DESIGN_DELTA #181).
-  # OPEN DEFECT behind this base's ingress-nginx: the controller's pod IP is
-  # not stable, so no exact value stays correct, and while this is empty every
-  # client arriving through the ingress shares ONE per-IP rate-limit bucket
-  # (5 logins/min for the whole deployment).
+  # Comma-separated direct ingress proxy IPs or CIDRs; empty never trusts XFF.
+  # Configure an exclusive ingress-controller address range before deploying.
+  # Do not trust the entire pod CIDR if unrelated pods can connect to the
+  # coordinator. The binary rejects malformed values and /0. While empty,
+  # every client through one ingress pod shares one per-IP login bucket.
+  # The deployment's pinned images predate CIDR support; replace them only with a
+  # verified release digest after an ingress-path validation.
   TRUSTED_PROXY_IPS: ""
   # Comma-separated SPA origins allowed to call the OIDC API cross-origin.
   CORS_ALLOWED_ORIGINS: ""

@@ -126,6 +126,46 @@ async function introspect(token) {
     return { status: res.status, active: body?.active ?? null, body };
 }
 
+// Every "time to rejection" this drill reports is read through introspection,
+// so introspection has to work FIRST. Without a registered resource server it
+// answers 401 invalid_client to every call; the polls below then never see
+// active:false and time out after ~190 attempts, which reads exactly like
+// "revocation did not take effect". That happened (live-verify, 2026-10-08):
+// the product was fine and the probe measured nothing. So refuse to measure.
+const RS_HELP =
+    "set BROAUTH_RS_ID and BROAUTH_RS_SECRET to a registered resource server: " +
+    "`node scripts/add-resource-server.mjs <its URL>` prints the secret once, then restart " +
+    "the coordinator (the registry is read at startup) and use that URL as BROAUTH_RS_ID";
+
+function refuse(reason) {
+    console.error(`revocation-flows: cannot measure revocation - ${reason}.\n  Fix: ${RS_HELP}.`);
+    process.exit(3);
+}
+
+function requireIntrospectionCredentials() {
+    const missing = [
+        ["BROAUTH_RS_ID", RS_ID],
+        ["BROAUTH_RS_SECRET", RS_SECRET],
+    ]
+        .filter(([, value]) => !value)
+        .map(([name]) => name);
+    if (missing.length) refuse(`${missing.join(" and ")} not set`);
+}
+
+// A LIVE token must introspect as 200 + active:true before anything is
+// revoked; anything else means the probe cannot tell live from revoked.
+async function requireWorkingIntrospection(liveToken) {
+    const r = await introspect(liveToken);
+    if (r.status !== 200 || r.active !== true) {
+        const what = r.body?.error ? ` ${r.body.error}` : "";
+        refuse(
+            `introspecting a token that was just issued answered HTTP ${r.status}${what}, ` +
+                `active=${r.active} (expected 200, active=true)`,
+        );
+    }
+    return r;
+}
+
 // Poll introspection until the token reads inactive.
 async function tokenDeadAfter(token, { budgetMs = 20000, intervalMs = 100 } = {}) {
     const t0 = Date.now();
@@ -183,6 +223,7 @@ if (step === "feed") {
     const generation = process.argv[4];
     out({ step: "feed", since, generation, ...(await feed({ since, generation })) });
 } else if (step === "full") {
+    requireIntrospectionCredentials();
     const before = await feed({});
     const s1 = await newSession();
     out({
@@ -193,7 +234,10 @@ if (step === "feed") {
         refresh_token: s1.tokens.refresh_token,
         feed_before: before,
     });
-    out({ step: "introspect-before-revoke", ...(await introspect(s1.tokens.access_token)) });
+    out({
+        step: "introspect-before-revoke",
+        ...(await requireWorkingIntrospection(s1.tokens.access_token)),
+    });
 
     const t_a = Date.now();
     const r = await revoke(s1.tokens.access_token, s1.client);

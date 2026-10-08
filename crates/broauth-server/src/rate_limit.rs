@@ -384,8 +384,9 @@ pub async fn client_dimension_admits(
 }
 
 /// Parses `TRUSTED_PROXY_IPS`: comma-separated addresses or CIDR networks.
-/// Every entry must parse. A malformed or empty entry, or a network that
-/// covers every address (`/0`), is an error rather than being dropped: this
+/// Every entry must parse. A malformed or empty entry, a network that
+/// covers every address (`/0`), or a network with host bits set
+/// (`10.0.0.1/8`) is an error rather than being dropped or widened: this
 /// setting decides whose `X-Forwarded-For` may choose a rate-limit bucket,
 /// and a typo must not silently narrow or widen that trust.
 pub fn parse_trusted_proxy_networks(raw: &str) -> Result<Vec<ipnet::IpNet>, String> {
@@ -412,6 +413,16 @@ pub fn parse_trusted_proxy_networks(raw: &str) -> Result<Vec<ipnet::IpNet>, Stri
             if network.prefix_len() == 0 {
                 return Err(format!(
                     "TRUSTED_PROXY_IPS entry {entry} would trust every address"
+                ));
+            }
+            // `10.0.0.1/8` would trust all of 10/8; it is ambiguous between
+            // one host and the network, so say both and refuse.
+            if network.addr() != network.network() {
+                return Err(format!(
+                    "TRUSTED_PROXY_IPS entry {entry} has host bits set: write {} for the \
+                     whole network or {} for the single host",
+                    network.trunc(),
+                    network.addr()
                 ));
             }
             Ok(network)
@@ -996,6 +1007,32 @@ mod tests {
             parse_trusted_proxy_networks("10.0.0.1").map(|n| n.len()),
             Ok(1)
         );
+    }
+
+    /// `10.0.0.1/8` is almost certainly a typo for one host or for the
+    /// network, and taken literally it trusts every address in 10/8 at the
+    /// peer gate. A network with host bits set is ambiguous, so it is refused
+    /// instead of silently widened.
+    #[test]
+    fn proxy_networks_with_host_bits_set_are_rejected() {
+        for ambiguous in ["10.0.0.1/8", "192.168.1.7/24", "2001:db8::1/64"] {
+            assert!(
+                parse_trusted_proxy_networks(ambiguous).is_err(),
+                "{ambiguous} has host bits set and must not be accepted"
+            );
+        }
+        for exact in [
+            "10.0.0.0/8",
+            "10.0.0.1/32",
+            "10.0.0.1",
+            "2001:db8::/64",
+            "2001:db8::1",
+        ] {
+            assert!(
+                parse_trusted_proxy_networks(exact).is_ok(),
+                "{exact} is unambiguous and must be accepted"
+            );
+        }
     }
 
     /// The proxy appends the address it observed to whatever the client

@@ -7,15 +7,27 @@
 #
 #   docker compose -f docker-compose.yml -f docker-compose.proxy.yml up --wait --build
 #
-# nginx terminates real TLS (a genuine self-signed cert under
-# docker/nginx/certs/, generated for local testing - a real deployment
-# uses a real CA-issued cert instead) on :8443, redirects plain :8081 to
+# nginx terminates real TLS on :8443 with docker/nginx/certs/{cert,key}.pem.
+# scripts/init-secrets.sh generates a self-signed localhost pair there for
+# local use; a real deployment supplies its own CA-issued pair instead
+# (docs/DEPLOYMENT.md section 3d). It redirects plain :8081 to
 # HTTPS, and is the only path to broauth-server this override is meant to
 # represent - see docs/OPERATIONS.md's "Deploying behind a reverse proxy"
 # section for why broauth-server's own :8080 mapping in the base file
 # should be removed for a real deployment (kept here only so this same
 # stack can also exercise the "direct/untrusted access" negative test
 # path against the same running containers).
+#
+# Network addresses (DESIGN_DELTA 186). nginx and broauth-server are pinned
+# (reasons below), so this file must choose a subnet. The default,
+# 10.218.18.0/24, is outside Docker's own default address pools
+# (172.17.0.0/12, 192.168.0.0/16) - the old hardcoded 172.18.0.0/16 is the
+# second subnet Docker hands out, and failed with "Pool overlaps" on any host
+# that already had one other Compose network. If the default collides on your
+# host too, set all three in .env (the two IPs must lie inside the subnet):
+#   BROAUTH_PROXY_SUBNET=10.219.18.0/24
+#   BROAUTH_PROXY_NGINX_IP=10.219.18.100
+#   BROAUTH_PROXY_SERVER_IP=10.219.18.101
 services:
   nginx:
     image: nginx:1.27-alpine
@@ -27,7 +39,7 @@ services:
       - "8081:80"
     networks:
       default:
-        ipv4_address: 172.18.0.100
+        ipv4_address: ${BROAUTH_PROXY_NGINX_IP:-10.218.18.100}
     depends_on:
       broauth-server:
         condition: service_healthy
@@ -40,7 +52,7 @@ services:
       # nginx's own pinned address on this network (above) - the whole
       # point of this field: only requests whose direct TCP peer is this
       # exact address get their X-Forwarded-For header trusted at all.
-      TRUSTED_PROXY_IPS: "172.18.0.100"
+      TRUSTED_PROXY_IPS: ${BROAUTH_PROXY_NGINX_IP:-10.218.18.100}
     # Real, live-reproduced defect (release-candidate final verification):
     # `docker/nginx/nginx.conf`'s `upstream {}` block (the connection-churn
     # fix) resolves `broauth-server`'s hostname to an IP once, at nginx's
@@ -58,10 +70,10 @@ services:
     # broauth-server itself is restarted or recreated.
     networks:
       default:
-        ipv4_address: 172.18.0.101
+        ipv4_address: ${BROAUTH_PROXY_SERVER_IP:-10.218.18.101}
 
 networks:
   default:
     ipam:
       config:
-        - subnet: 172.18.0.0/16
+        - subnet: ${BROAUTH_PROXY_SUBNET:-10.218.18.0/24}

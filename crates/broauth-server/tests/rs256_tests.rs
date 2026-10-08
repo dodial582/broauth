@@ -205,6 +205,94 @@ fn rsa_signing_key_persists_and_reloads_identical_across_restarts() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Coordinators started together against one fresh secrets volume must all
+/// sign with the ONE persisted RS256 key. If each generates and writes its
+/// own, id_tokens signed by every replica but the last writer stop
+/// verifying against JWKS as soon as it is served from the persisted key.
+#[test]
+fn concurrent_first_starts_all_use_the_one_persisted_rsa_key() {
+    for round in 0..5 {
+        let dir = std::env::temp_dir().join(format!("broauth-rs256-race-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let identity = Arc::new(age::x25519::Identity::generate());
+        let start = Arc::new(std::sync::Barrier::new(8));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let dir = dir.clone();
+                let identity = Arc::clone(&identity);
+                let start = Arc::clone(&start);
+                std::thread::spawn(move || {
+                    start.wait();
+                    broauth_server::rsa_signing::load_or_generate(&dir, &identity)
+                        .map(|key| key.public_key().as_ref().to_vec())
+                })
+            })
+            .collect();
+        let keys: Vec<_> = handles
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap()
+                    .unwrap_or_else(|e| panic!("round {round}: a concurrent load failed: {e}"))
+            })
+            .collect();
+        let persisted = broauth_server::rsa_signing::load_or_generate(&dir, &identity).unwrap();
+        let diverged = keys
+            .iter()
+            .filter(|key| key.as_slice() != persisted.public_key().as_ref())
+            .count();
+        assert_eq!(
+            diverged, 0,
+            "round {round}: {diverged} of 8 concurrent coordinators hold an RS256 key that is not \
+             the persisted one"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+/// An existing RS256 key that cannot be read must stop startup, not be
+/// silently replaced by a fresh key (which would invalidate every id_token
+/// already issued and change the key relying parties have cached).
+#[test]
+fn unreadable_existing_rsa_key_refuses_to_start_and_is_not_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = std::env::temp_dir().join(format!("broauth-rs256-unreadable-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let identity = age::x25519::Identity::generate();
+    let original = broauth_server::rsa_signing::load_or_generate(&dir, &identity)
+        .unwrap()
+        .public_key()
+        .as_ref()
+        .to_vec();
+
+    let path = dir.join("rsa-signing-key.age");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o200)).unwrap();
+    assert!(
+        std::fs::read(&path).is_err(),
+        "precondition: a 0200 file must be unreadable to this process (are the tests running as root?)"
+    );
+
+    let result = broauth_server::rsa_signing::load_or_generate(&dir, &identity);
+
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let after = broauth_server::rsa_signing::load_or_generate(&dir, &identity)
+        .unwrap()
+        .public_key()
+        .as_ref()
+        .to_vec();
+    assert!(
+        result.is_err(),
+        "an existing but unreadable RS256 key must refuse startup, not be regenerated"
+    );
+    assert_eq!(
+        after, original,
+        "the persisted RS256 key was replaced by a freshly generated one"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// `/.well-known/jwks.json` and `/.well-known/openid-configuration` only
 /// advertise RS256 when it is actually configured - proven by hitting the
 /// real router twice, once per mode, not asserted from reading the

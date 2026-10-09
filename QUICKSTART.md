@@ -215,6 +215,9 @@ Skip that first command and four `sandbox_tests` fail with
 ## What to read next
 
 - `README.md` — what BroAuth is and what it deliberately does not do
-- `docs/DEPLOYMENT.md` — before any real deployment; the compose secrets must be rotated
+- `docs/DEPLOYMENT.md` — before any real deployment; the compose secrets must be rotated.
+  This quickstart trusts no proxy. As soon as a reverse proxy or load balancer sits in front,
+  set `TRUSTED_PROXY_IPS` **and** `TRUSTED_PROXY_HOPS` together - the coordinator refuses to
+  start with one and not the other (`docs/OPERATIONS.md`, "Deploying behind a reverse proxy")
 - `docs/OPERATIONS.md` — key rotation, backup, signer management
 - `sdk/broauth-client/README.md` — the SDK surface in full

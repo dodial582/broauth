@@ -117,6 +117,18 @@ against current code/deployment without re-deriving it from scratch.
     because the reference nginx config overwrites the header with its own
     observed `$remote_addr` rather than appending to whatever the client
     sent. `docs/DESIGN_DELTA.md` item 117.
+    **Extended 2026-10-09 (`docs/DESIGN_DELTA.md` item 187):** the
+    invariant is now two settings that travel together.
+    `TRUSTED_PROXY_IPS` (addresses or CIDRs, narrowest range holding only
+    proxies) decides *whether* `X-Forwarded-For` is read;
+    `TRUSTED_PROXY_HOPS` (required whenever proxies are trusted) decides
+    *which* entry is the client - counted from the right, with the entries
+    between the client and the coordinator required to be trusted. The
+    server refuses to start on a malformed, empty, `/0` or host-bits
+    network, on proxies without a hop count, and on a hop count without
+    proxies. Residual, not closable in code: anything inside a trusted
+    range that can reach `broauth-server` directly is itself a trusted
+    peer and can choose its own bucket; only network isolation closes it.
 12. **Signer network exposure must be restricted at the network layer**
     (private network, mTLS, or a reverse proxy) — `BearerAuth` is
     explicitly documented as not a substitute for this

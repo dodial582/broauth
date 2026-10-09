@@ -70,12 +70,22 @@ fn empty_entry_refuses_to_start() {
     );
 }
 
-/// The accepting side: valid addresses and CIDRs must get past
-/// configuration (and then fail only on the unusable database URL).
+/// The accepting side: valid addresses and CIDRs (with the hop count that is
+/// mandatory alongside them) must get past configuration, then fail only on
+/// the unusable database URL.
 #[test]
 fn valid_addresses_and_networks_are_accepted() {
-    for value in ["", "10.0.0.1", "10.20.0.0/16, 2001:db8::/64"] {
-        let (ok, stderr) = start_with_trusted_proxies(value);
+    let (ok, stderr) = start_with_trusted_proxies("");
+    assert!(
+        !ok,
+        "the database URL is unusable, so startup must still fail"
+    );
+    assert!(
+        !stderr.contains("TRUSTED_PROXY"),
+        "empty is valid; stderr: {stderr}"
+    );
+    for value in ["10.0.0.1", "10.20.0.0/16, 2001:db8::/64"] {
+        let (ok, stderr) = start_with_hops(value, "1");
         assert!(
             !ok,
             "the database URL is unusable, so startup must still fail"
@@ -144,4 +154,98 @@ fn valid_trusted_proxy_hops_are_accepted() {
             "TRUSTED_PROXY_HOPS={hops} is valid and must not be rejected; stderr: {stderr}"
         );
     }
+}
+
+/// Trusted proxies without an explicit hop count: guessing 1 would silently
+/// collapse every client behind a two-proxy chain into the inner proxy's
+/// bucket, so startup is refused instead.
+#[test]
+fn trusted_proxies_without_hop_count_refuse_to_start() {
+    let (ok, stderr) = start_with_trusted_proxies("10.0.0.1");
+    assert!(!ok);
+    assert!(
+        stderr.contains("TRUSTED_PROXY_HOPS"),
+        "TRUSTED_PROXY_IPS without TRUSTED_PROXY_HOPS must be refused, not defaulted; stderr: {stderr}"
+    );
+}
+
+/// Startup output (stdout and stderr) at info level, plus the exit status.
+fn start_logging(envs: &[(&str, &str)]) -> (bool, String) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_broauth-server"));
+    cmd.env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("DATABASE_URL", "not-a-database-url")
+        .env("ISSUER_URL", "https://broauth.test")
+        .env("RUST_LOG", "info");
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let output = cmd.output().expect("spawn broauth-server");
+    let raw = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (output.status.success(), strip_ansi(&raw))
+}
+
+/// Drop ANSI SGR sequences (`ESC [ ... m`) the log formatter may emit.
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' && chars.peek() == Some(&'[') {
+            for c in chars.by_ref() {
+                if c == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The resolved trust configuration is logged once at startup - networks,
+/// hop count and bind address - so an operator can see what the coordinator
+/// will actually believe, before any request arrives.
+#[test]
+fn startup_logs_the_resolved_trust_config_once() {
+    let (_, out) = start_logging(&[
+        ("TRUSTED_PROXY_IPS", "10.0.0.0/8, 2001:db8::/64"),
+        ("TRUSTED_PROXY_HOPS", "2"),
+        ("BIND_ADDR", "127.0.0.1:18080"),
+    ]);
+    let lines: Vec<&str> = out
+        .lines()
+        .filter(|l| l.contains("trusted proxy configuration"))
+        .collect();
+    assert_eq!(
+        lines.len(),
+        1,
+        "exactly one trust-config line; output: {out}"
+    );
+    for expected in [
+        "10.0.0.0/8",
+        "2001:db8::/64",
+        "trusted_proxy_hops=2",
+        "127.0.0.1:18080",
+    ] {
+        assert!(
+            lines[0].contains(expected),
+            "missing {expected:?} in: {}",
+            lines[0]
+        );
+    }
+
+    let (_, out) = start_logging(&[("BIND_ADDR", "127.0.0.1:18081")]);
+    let line = out
+        .lines()
+        .find(|l| l.contains("trusted proxy configuration"))
+        .unwrap_or_else(|| panic!("no trust-config line without proxies; output: {out}"));
+    assert!(
+        line.contains("X-Forwarded-For is ignored") && line.contains("127.0.0.1:18081"),
+        "with no trusted proxies the log must say forwarded headers are ignored: {line}"
+    );
 }

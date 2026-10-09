@@ -861,14 +861,28 @@ async fn login_finish_only(app: &Router, email: &str, password: &[u8]) -> (Statu
     .await
 }
 
+/// Reversed 2026-10-09 (docs/DESIGN_DELTA.md item 188). This test used to
+/// assert that five failed logins END the owner's existing access. Failed
+/// attempts prove nothing about the existing grants - the caller holds
+/// none - so invalidating them only gave an unauthenticated caller a
+/// forced-logout lever, the "new attacker capability" RL-003's Policy A
+/// rules out (docs/RATE_LIMITING_DECISIONS.md §4). The lock no longer
+/// invalidates: no epoch bump, no revoked session, no revocation event.
+/// Invalidation stays on the authenticated triggers (logout-all, account
+/// deletion, recovery).
 #[sqlx::test]
-async fn revocation_closure_lock_ends_existing_access(pool: PgPool) {
+async fn failed_login_lock_does_not_invalidate_existing_grants(pool: PgPool) {
     let (state, _guard) = test_state(pool.clone()).await;
     let app = router(state);
     let email = "lock-existing@example.test";
     let password = b"lock existing test password";
     register_user(&app, email, password).await;
-    let (session, key) = login_user(&app, email, password).await;
+    let (session, _key) = login_user(&app, email, password).await;
+    let epoch_before: i64 = sqlx::query_scalar("SELECT auth_epoch FROM users WHERE email=$1")
+        .bind(email)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     let donor = donor_message3(&app, email, password).await;
     for _ in 0..5 {
         assert_eq!(
@@ -876,13 +890,23 @@ async fn revocation_closure_lock_ends_existing_access(pool: PgPool) {
             StatusCode::UNAUTHORIZED
         );
     }
-    let proof = create_dpop_proof_with_ath(&key, "GET", "https://broauth.test/v1/me", &session);
+    let epoch_after: i64 = sqlx::query_scalar("SELECT auth_epoch FROM users WHERE email=$1")
+        .bind(email)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(
-        send_bearer(&app, "GET", "/v1/me", None, Some(&proof), Some(&session))
-            .await
-            .0,
-        StatusCode::UNAUTHORIZED
+        epoch_after, epoch_before,
+        "failed logins by someone without the password must not bump the owner's auth epoch"
     );
+    let session_id: uuid::Uuid = session.parse().unwrap();
+    let revoked: bool =
+        sqlx::query_scalar("SELECT revoked_at IS NOT NULL FROM sessions WHERE id=$1")
+            .bind(session_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(!revoked, "the owner's existing session must not be revoked");
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
             "SELECT count(*) FROM revocation_events WHERE event_type='account_locked'"
@@ -890,6 +914,7 @@ async fn revocation_closure_lock_ends_existing_access(pool: PgPool) {
         .fetch_one(&pool)
         .await
         .unwrap(),
-        1
+        0,
+        "the failed-login lock must not publish a revocation"
     );
 }

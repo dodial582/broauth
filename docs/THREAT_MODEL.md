@@ -43,7 +43,7 @@ Primitives referenced: OPAQUE (RFC 9807, password-authenticated key exchange), F
 ## 7. Brute force on passwords
 
 **Attack:** Guessing passwords via repeated attempts.
-**Defeated by:** OPAQUE (v0.1) turns this into an *online-only* attack against the live server (there is no offline hash to attack), which the server can then rate-limit and lock out. This is materially stronger than any password-hashing scheme, which is always vulnerable to offline attack if the hash/salt ever leaks.
+**Defeated by:** OPAQUE (v0.1) turns this into an *online-only* attack against the live server (there is no offline hash to attack), which the server can then rate-limit. The rate limiter is the bound: 5 login attempts per 60 s per client address, plus a global service bucket (`rate_limit.rs`). The failed-login account lock is **not** one: under RL-003 Policy A it never blocks an attempt, and its exposure is "the same as a system with no lockout at all" (`docs/RATE_LIMITING_DECISIONS.md` §4). This is materially stronger than any password-hashing scheme, which is always vulnerable to offline attack if the hash/salt ever leaks.
 **Residual risk:** Server-side rate-limiting/lockout is still a required implementation detail, not automatic from OPAQUE alone — v0.1's `broauth-opaque` wrapper must enforce it explicitly (mirrors the mandatory `AttemptLimiter` pattern from the TOTP design).
 
 ## 8. Insider threat / malicious server operator
@@ -88,7 +88,12 @@ Primitives referenced: OPAQUE (RFC 9807, password-authenticated key exchange), F
 
 **Attack:** Attacker obtains the FROST-signed admin `Credential` (`bin/admin-setup.rs`, `docs/NEXT_PHASE_PLAN.md` Phase 3) or its matching Ed25519 private key.
 **Defeated by:** `admin::AdminSession` requires *both* — the credential alone (without the private key) cannot construct a valid, fresh DPoP proof whose `jkt` matches the credential's own `claims["jkt"]`; the private key alone (without the credential) has nothing to authenticate. Compromising only one of the two files `admin-setup` writes is not sufficient.
-**Residual risk, stated plainly:** Compromising *both* files together (e.g., an operator's entire secrets directory) grants full admin capability — list every account, disable any account — for up to the credential's `ADMIN_CREDENTIAL_LIFETIME_SECONDS` (30 days). There is no revocation mechanism for a leaked admin credential in this phase: unlike a user `sessions` row (`token/revoke`) or an OAuth client secret, nothing currently lets an operator invalidate one admin credential before its natural expiry. This is a real, named gap, not solved here — a future phase would need either a `revoked_admin_credentials` table `AdminSession` checks, or shortening the lifetime and accepting more frequent re-issuance.
+**Residual risk, stated plainly:** Compromising *both* files together (e.g., an operator's entire secrets directory) grants full admin capability — list every account, disable any account — for up to the credential's `ADMIN_CREDENTIAL_LIFETIME_SECONDS` (30 days). *Updated 2026-10-09:* a leaked admin credential **can** now be revoked before its natural expiry. The gap this entry used to name is closed by exactly the remedy it proposed:
+- `POST /v1/admin/credentials/{admin_id}/revoke` (`routes/admin.rs:215`) writes `admin_credential_revocations`.
+- `AdminSession` checks that table on every request (`admin.rs:109`).
+- Test: `admin_tests.rs:323`.
+
+What remains: revoking needs another working admin credential. (OAuth client secrets, by contrast, can be neither revoked nor rotated. No route or table operation deletes, disables or updates a client.)
 
 ## 15. TOTP secret compromise or second-factor bypass
 
@@ -103,4 +108,4 @@ Primitives referenced: OPAQUE (RFC 9807, password-authenticated key exchange), F
 - Post-quantum security (see #9) — until v0.3 at the earliest, and only if the ML-DSA ecosystem matures.
 - AI-agent delegation (see #11) — entirely unscoped.
 - Resistance to a malicious operator who controls ≥t FROST signers simultaneously (see #8) — threshold reduces this risk, does not eliminate it.
-- Anything requiring a running network service — v0.1 is a library + CLI test harness. Everything describing a server (Auth Server, Token Service, Revocation Service, OIDC bridge — see `SYSTEM_ARCHITECTURE.md`) is designed on paper here but not part of what v0.1 actually builds.
+- ~~Anything requiring a running network service — v0.1 is a library + CLI test harness.~~ *Corrected 2026-10-09:* no longer true of this repository. `broauth-server` is a running HTTP service: OPAQUE login, the OIDC provider, introspection and the revocation feed. The `broauth-signer` processes are separate services. Both have shipped since v1.0.0-RC1. The server-side entries above (#14, #15 and others) describe that real service. (`docs/PRODUCTION_CONTRACT.md` flagged this drift; it is fixed here.)

@@ -1,5 +1,11 @@
 # Database Schema (PostgreSQL)
 
+**Status, 2026-10-09: this is the pre-implementation paper design. The authoritative schema is the migrations in `crates/broauth-server/migrations/` (0001-0029)**, which differ from what is written below. Two examples:
+- `users` has an `email TEXT NOT NULL` column with a unique index (`0001_users.sql`), and an `auth_epoch` column (`0029_revocation_closure.sql`).
+- OAuth clients, refresh tokens, revocation events, rate-limit counters and the other later tables are not described here at all.
+
+Corrections to individual claims below are marked inline. Anything not marked has not been re-checked; use the migrations.
+
 Scope note: this is the schema for `broauth-server` (the later, networked phase), not the v0.1 core library, which has no persistent storage at all. Designed on paper now per explicit request, so it exists once that phase actually starts.
 
 **A design flaw found and corrected while writing this document:** the originally-requested `threshold_key_shards` table, if implemented as one shared table holding every signer's shard, recreates exactly the single point of compromise FROST exists to eliminate — an attacker who breaches that one database gets every shard and can reconstruct the full issuer key. The corrected design: there is no central shard table. Each FROST signer process holds its own single shard in its own isolated store (ideally a separate database instance, separate operator, or HSM-backed secret per signer — not co-located with the others). The schema below reflects the *per-signer-local* table, documented once, understood to be replicated in isolation across each signer's own infrastructure.
@@ -18,13 +24,16 @@ CREATE TABLE users (
     account_status         TEXT NOT NULL DEFAULT 'active'
                              CHECK (account_status IN ('active','locked','disabled')),
     failed_login_attempts  INTEGER NOT NULL DEFAULT 0,
-    locked_until           TIMESTAMPTZ,             -- NULL when not locked; enforces the mandatory
-                                                     -- rate-limit/lockout from THREAT_MODEL.md #7.
+    locked_until           TIMESTAMPTZ,             -- NULL when not locked. [Corrected 2026-10-09:
+                                                     -- enforces nothing. Login writes and clears it
+                                                     -- but never reads it (RL-003 Policy A,
+                                                     -- RATE_LIMITING_DECISIONS.md §4); the rate
+                                                     -- limiter is what bounds guessing.]
     created_at             TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at             TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ```
-No index beyond the primary key: there is no query pattern that looks up a user by anything other than `id` (which is how a session/credential would reference them) — an email/username column, if one is ever added as a *login hint* rather than an identifier, would need its own index at that time, not speculatively now.
+*[Corrected 2026-10-09: the shipped table does have `email TEXT NOT NULL` and `CREATE UNIQUE INDEX idx_users_email` (`0001_users.sql`). Login looks users up by email. The paragraph below is the original design rationale.]* No index beyond the primary key: there is no query pattern that looks up a user by anything other than `id` (which is how a session/credential would reference them) — an email/username column, if one is ever added as a *login hint* rather than an identifier, would need its own index at that time, not speculatively now.
 
 ## `device_keys`
 

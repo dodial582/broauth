@@ -53,6 +53,7 @@ services:
       # point of this field: only requests whose direct TCP peer is this
       # exact address get their X-Forwarded-For header trusted at all.
       TRUSTED_PROXY_IPS: ${BROAUTH_PROXY_NGINX_IP:-10.218.18.100}
+      TRUSTED_PROXY_HOPS: "1"
     # Real, live-reproduced defect (release-candidate final verification):
     # `docker/nginx/nginx.conf`'s `upstream {}` block (the connection-churn
     # fix) resolves `broauth-server`'s hostname to an IP once, at nginx's

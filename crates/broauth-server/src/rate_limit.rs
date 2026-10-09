@@ -442,24 +442,35 @@ pub fn parse_trusted_proxy_networks(raw: &str) -> Result<Vec<ipnet::IpNet>, Stri
         .collect()
 }
 
-/// Default `TRUSTED_PROXY_HOPS`: one appending proxy in front of the
-/// coordinator (an ALB, Cloudflare connecting to the origin, or nginx).
+/// The hop count held when no proxy is trusted. It is never used then:
+/// `resolve_client_ip` does not read `X-Forwarded-For` from an untrusted peer.
 pub const DEFAULT_TRUSTED_PROXY_HOPS: usize = 1;
 /// Upper bound on `TRUSTED_PROXY_HOPS`. A longer chain is far more likely a
 /// typo than a real topology, and a wrong count misattributes clients.
 pub const MAX_TRUSTED_PROXY_HOPS: usize = 8;
 
 /// Parses `TRUSTED_PROXY_HOPS`: how many appending proxies stand between
-/// the client and the coordinator. Unset means
-/// [`DEFAULT_TRUSTED_PROXY_HOPS`]. A value that is not an integer in
-/// `1..=MAX_TRUSTED_PROXY_HOPS`, or one set while no trusted proxy is
-/// configured, is an error: a wrong count hands the bucket to the wrong
-/// entry, so it must not be guessed at or ignored.
+/// the client and the coordinator.
+///
+/// It is **required** whenever `TRUSTED_PROXY_IPS` is non-empty. There is no
+/// safe default: assuming one proxy behind a two-proxy chain silently keys
+/// every client on the inner proxy's address. A value that is not an
+/// integer in `1..=MAX_TRUSTED_PROXY_HOPS`, a missing value while proxies
+/// are trusted, or a value set while none are, is an error - a wrong count
+/// hands the bucket to the wrong entry, so it must not be guessed at or
+/// ignored.
 pub fn parse_trusted_proxy_hops(
     raw: Option<&str>,
     trusted_proxies_configured: bool,
 ) -> Result<usize, String> {
     let Some(raw) = raw else {
+        if trusted_proxies_configured {
+            return Err(
+                "TRUSTED_PROXY_IPS is set but TRUSTED_PROXY_HOPS is not: set it to the number of \
+                 appending proxies in front of this coordinator (1 for a single proxy)"
+                    .to_string(),
+            );
+        }
         return Ok(DEFAULT_TRUSTED_PROXY_HOPS);
     };
     if !trusted_proxies_configured {
@@ -992,8 +1003,14 @@ mod tests {
 
     #[test]
     fn trusted_proxy_hops_parsing() {
+        // No trusted proxy: forwarded headers are never read, the count is moot.
         assert_eq!(parse_trusted_proxy_hops(None, false), Ok(1));
-        assert_eq!(parse_trusted_proxy_hops(None, true), Ok(1));
+        // Trusted proxies but no count: guessing 1 silently collapses every
+        // client behind a two-proxy chain into the inner proxy's bucket.
+        assert!(
+            parse_trusted_proxy_hops(None, true).is_err(),
+            "TRUSTED_PROXY_HOPS must be explicit whenever TRUSTED_PROXY_IPS is set"
+        );
         assert_eq!(parse_trusted_proxy_hops(Some("2"), true), Ok(2));
         assert_eq!(parse_trusted_proxy_hops(Some(" 8 "), true), Ok(8));
         for bad in ["0", "9", "-1", "", "two", "1.5"] {

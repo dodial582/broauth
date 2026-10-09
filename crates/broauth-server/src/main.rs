@@ -61,15 +61,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     // How many appending proxies stand in front of this coordinator - the
     // client is that many entries from the right of `X-Forwarded-For`.
-    // Unset means one. Any value that is not an integer from 1 to 8, or one
-    // set while TRUSTED_PROXY_IPS is empty, refuses startup: a wrong count
-    // hands the rate-limit bucket to the wrong entry.
+    // Required whenever TRUSTED_PROXY_IPS is set; a value that is not an
+    // integer from 1 to 8, or one set while TRUSTED_PROXY_IPS is empty, also
+    // refuses startup: a wrong count hands the rate-limit bucket to the
+    // wrong entry, so it is never guessed.
     let trusted_proxy_hops = broauth_server::rate_limit::parse_trusted_proxy_hops(
         env::var_os("TRUSTED_PROXY_HOPS")
             .map(|v| v.to_string_lossy().into_owned())
             .as_deref(),
         !trusted_proxy_ips.is_empty(),
     )?;
+    // Logged once, before anything else can fail, so an operator sees what
+    // the coordinator will believe about client addresses. Only networks, the
+    // hop count and the bind address: nothing here is secret.
+    if trusted_proxy_ips.is_empty() {
+        tracing::info!(
+            bind_addr = %bind_addr,
+            "trusted proxy configuration: none - X-Forwarded-For is ignored; the TCP peer is the client"
+        );
+    } else {
+        let networks: Vec<String> = trusted_proxy_ips.iter().map(ToString::to_string).collect();
+        tracing::info!(
+            trusted_proxy_networks = %networks.join(", "),
+            trusted_proxy_hops,
+            bind_addr = %bind_addr,
+            "trusted proxy configuration"
+        );
+    }
     // Comma-separated full origins (`https://app.example.com`) a real SPA
     // relying party's browser-side `fetch` is allowed to call the OIDC API
     // surface from cross-origin - empty by default, meaning no cross-origin

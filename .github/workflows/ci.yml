@@ -96,6 +96,12 @@ jobs:
       # in docker-compose.yml turns this red.
       - name: every long-running compose service restarts after a crash
         run: ./scripts/check-compose-restart.sh
+      # The live E2E job brings up the base file only, so a proxy overlay that
+      # trusts an address nginx does not have is caught nowhere else
+      # (DESIGN_DELTA 186). Falsified: restoring the old 172.18.0.100 in
+      # docker-compose.postdrill.yml turns this red.
+      - name: every proxy overlay trusts the nginx it runs
+        run: ./scripts/check-proxy-trust.sh
       - name: Docker build context excludes local secrets and Git history
         run: ./scripts/check-docker-build-context.sh
       - name: cargo clippy (all targets, warnings as errors)

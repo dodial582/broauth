@@ -1428,3 +1428,9 @@ Item 71 above and the admin-credential residual gap named in item 66 were flagge
 
     **Not shown:** the `lb` overlay and the subnet override were checked only as rendered config, not brought up.
 
+    *Follow-up, 2026-10-09: the postdrill overlay was missed.* `docker-compose.postdrill.yml` (layered on `docker-compose.lb.yml`) still set `TRUSTED_PROXY_IPS: "172.18.0.100,172.18.0.1"`, while the lb overlay now pins nginx to `10.218.18.100` on `10.218.18.0/24`. Rendered: neither trusted address is nginx's or inside the network, so the drill trusted neither nginx nor the gateway it exists to trust.
+    - The overlay now reads `${BROAUTH_PROXY_NGINX_IP:-10.218.18.100},${BROAUTH_PROXY_GATEWAY_IP:-10.218.18.1}`. `BROAUTH_PROXY_GATEWAY_IP` is new and used only here; it must be set alongside a subnet override.
+    - `scripts/check-proxy-trust.sh` (new, in CI) renders the proxy, lb and lb+postdrill sets with their default addresses and fails if any `broauth-server*` trusts a list without nginx's pinned address, or an entry outside the network's subnet. A built-in control must be rejected on every run.
+    - Order of proof: the check failed on `main` (`lb + postdrill`, 6 violations), passed with the fix, and failed again with `main`'s postdrill restored.
+    - Still not shown: the drill itself was not run, so the gateway default is checked against Docker's assignment on the live proxy stack only, not on an lb stack.
+

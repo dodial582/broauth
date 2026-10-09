@@ -123,6 +123,69 @@ replication: `docker-compose.pg-ha.yml` (header comment for the command,
 `docs/DESIGN_DELTA.md` #156 for the measured failover). Neither replaces
 backups (§6): losing every volume loses every node.
 
+## 3d. TLS: the reverse-proxy deployment (`docker-compose.proxy.yml`)
+
+This is the shape a user's browser actually meets: nginx terminates TLS on
+`https://localhost:8443` and is the coordinator's only intended front door.
+`ISSUER_URL` is `https://localhost:8443`, so discovery, `iss`, cookies
+(`Secure`) and DPoP `htu` all describe the TLS origin, not plain HTTP.
+
+```bash
+./scripts/init-secrets.sh
+docker compose -f docker-compose.yml -f docker-compose.proxy.yml up --wait --build
+curl -sf --cacert docker/nginx/certs/cert.pem https://localhost:8443/health && echo OK
+```
+
+**The certificate.** nginx needs `docker/nginx/certs/cert.pem` and
+`docker/nginx/certs/key.pem`. Neither is committed. `scripts/init-secrets.sh`
+creates them when they are missing: a **self-signed** certificate for
+`localhost` and `127.0.0.1`, valid 90 days. Re-running the script renews it
+when it is within 7 days of expiry. **That certificate is for local use
+only**: browsers show a warning for it, and it proves nothing about your
+deployment's identity.
+
+**A real deployment supplies its own certificate.** Put your CA-issued
+certificate (full chain) at `docker/nginx/certs/cert.pem` and its key at
+`docker/nginx/certs/key.pem`, mode 600. `init-secrets.sh` never overwrites a
+certificate it did not create; it only warns when one is about to expire.
+Set `ISSUER_URL` to your real `https://` origin, and change
+`docker/nginx/nginx.conf`'s `server_name` and redirect to match (see
+`docs/OPERATIONS.md` §3).
+
+**Clients and the self-signed certificate.** To make a local client trust it
+instead of disabling verification, point the client at the file. For the
+quickstart:
+
+```bash
+BROAUTH_ISSUER=https://localhost:8443 NODE_EXTRA_CA_CERTS=docker/nginx/certs/cert.pem \
+  node examples/quickstart.mjs
+```
+
+**Network addresses.** nginx and `broauth-server` have pinned addresses
+(nginx so `TRUSTED_PROXY_IPS` can name it; `broauth-server` so nginx's cached
+upstream address stays correct across restarts). The defaults are subnet
+`10.218.18.0/24`, nginx `10.218.18.100`, `broauth-server` `10.218.18.101`.
+If `up` fails with `Pool overlaps with other one on this address space`,
+another Docker network on your host already uses that range. Pick a free one
+and add all three to `.env` (the two addresses must be inside the subnet):
+
+```bash
+BROAUTH_PROXY_SUBNET=10.219.18.0/24
+BROAUTH_PROXY_NGINX_IP=10.219.18.100
+BROAUTH_PROXY_SERVER_IP=10.219.18.101
+```
+
+`docker network inspect $(docker network ls -q) --format '{{.Name}} {{range .IPAM.Config}}{{.Subnet}}{{end}}'`
+lists the ranges already taken. Ports `8443`, `8081` and `8080` must also be
+free.
+
+**Upgrading a stack that used the old hardcoded `172.18.0.0/16`.** Compose
+will refuse to reuse the existing network with different settings. Either
+keep the old addresses (`BROAUTH_PROXY_SUBNET=172.18.0.0/16`,
+`BROAUTH_PROXY_NGINX_IP=172.18.0.100`, `BROAUTH_PROXY_SERVER_IP=172.18.0.101`
+in `.env`), or run `docker compose -f docker-compose.yml -f docker-compose.proxy.yml down`
+(**never `down -v`**: the volumes hold the DKG key shares) and `up` again.
+
 ## 4. Health verification
 
 **Closed** (release blocker B2 - this section previously stated no health endpoint existed; it now does, wired into `routes::router`/`routes::router_without_rate_limits` directly, see `docs/RUNBOOK.md` for full detail): `GET /health` on `broauth-server` returns `200 {"status":"healthy"}` only when Postgres answers `SELECT 1`, enough signers are configured to ever reach `min_signers` again, and every configured signer answers a plain `GET` within 2 seconds - otherwise `503 {"status":"unhealthy","reason":"..."}` naming exactly which component(s) failed. `docs/RUNBOOK.md` documents every possible `reason` string and the operator action for each; that document, not this section, is the source of truth for `/health` going forward.

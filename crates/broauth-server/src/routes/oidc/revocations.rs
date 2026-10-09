@@ -120,6 +120,17 @@
 //!   `since=0` remains correct for the one case that needs it: a REBUILD,
 //!   where you already dropped a cache you know is stale.
 //! * **Then** always pass the `next_since` from the previous response.
+//! * **And the `generation` that came with it.** Every `200` carries the
+//!   feed's `generation`. Any request with `since > 0` must send it back
+//!   (`&generation=<uuid>`), or it is refused with
+//!   `409 feed_generation_mismatch`, as is one carrying a different
+//!   generation. That 409 is the restore guard: after a database restore the
+//!   operator rotates the generation (`docs/OPERATIONS.md` §6), and a consumer
+//!   echoing the old one learns to rebuild. A consumer that never sends it
+//!   cannot be told apart from a stale one, so it is refused on every poll
+//!   after its first. `since=0` needs no generation; that is how a consumer
+//!   bootstraps and rebuilds. Tested against both shipped consumers:
+//!   `tests/feed_consumer_contract_tests.rs`.
 //! * **Fell behind the retained window**: a `409 cursor_behind_retention`
 //!   means events after your cursor have been pruned and you have missed
 //!   revocations. Discard all local state and restart from `since=0`. The

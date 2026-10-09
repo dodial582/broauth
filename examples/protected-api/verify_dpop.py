@@ -69,6 +69,12 @@ _CACHE_CFG: dict | None = None
 # Node verifier before this was fixed.
 _FEED_STATE = {
     "since": 0,
+    # The issuer's feed generation our cursor belongs to (a UUID string). It
+    # refuses any since > 0 without it (409 feed_generation_mismatch): after a
+    # restore the operator rotates it, and echoing the old one is how this
+    # consumer is told to rebuild. Not the same thing as "generation" below,
+    # which is this process's own cache-invalidation counter.
+    "feed_generation": None,
     "last_error_at": None,
     "seeked_to_head": False,
     "last_good_at": time.time(),
@@ -219,27 +225,35 @@ def _poll_feed_page():
                 _advance_generation()
                 _CACHE.clear()
                 _FEED_STATE["since"] = head.get("newest_available") or 0
+                _FEED_STATE["feed_generation"] = head.get("generation")
                 _FEED_STATE["seeked_to_head"] = True
                 _FEED_STATE["last_error_at"] = None
                 _FEED_STATE["last_good_at"] = time.time()
             return
         except Exception:  # noqa: BLE001 - fall through to the normal path
             pass
+    # A positive cursor is only meaningful within the generation it was read
+    # in, so it always travels with that generation.
+    generation_param = ""
+    if _FEED_STATE["since"] > 0 and _FEED_STATE["feed_generation"]:
+        generation_param = "&generation=" + urllib.parse.quote(_FEED_STATE["feed_generation"])
     try:
         req = urllib.request.Request(
-            f"{cfg['issuer']}/v1/oidc/revocations?since={_FEED_STATE['since']}&limit=1000",
+            f"{cfg['issuer']}/v1/oidc/revocations?since={_FEED_STATE['since']}&limit=1000{generation_param}",
             headers={"Authorization": f"Bearer {cfg['feed_token']}"},
         )
         with urllib.request.urlopen(req, timeout=10) as r:
             body = json.loads(r.read())
     except urllib.error.HTTPError as e:
         if e.code == 409:
-            # Feed moved backwards - restored from a backup older than our
-            # cursor. Everything cached may be stale in the unsafe direction.
+            # Feed moved backwards or was rotated to a new generation -
+            # restored from a backup older than our cursor. Everything cached
+            # may be stale in the unsafe direction.
             with _CACHE_LOCK:
                 _advance_generation()
                 _CACHE.clear()
                 _FEED_STATE["since"] = 0
+                _FEED_STATE["feed_generation"] = None
                 # Not re-seeking: the cache was dropped, so every event from
                 # here matters and must be read in order.
                 _FEED_STATE["seeked_to_head"] = True
@@ -263,6 +277,7 @@ def _poll_feed_page():
         for e in body.get("events", []):
             _drop_subject(e["subject_id"])
         _FEED_STATE["since"] = body.get("next_since", _FEED_STATE["since"])
+        _FEED_STATE["feed_generation"] = body.get("generation") or _FEED_STATE["feed_generation"]
         _FEED_STATE["last_error_at"] = None
         _FEED_STATE["last_good_at"] = time.time()
     if body.get("has_more"):

@@ -1245,3 +1245,75 @@ async fn recovery_error_response_shape_is_unaffected_by_the_reordering_fix(
     );
     Ok(())
 }
+
+/// RL-003, deterministic: the ordering the concurrent test above leaves to
+/// the scheduler, forced. The real owner's `login/start` happens, then an
+/// attacker's 5 failures complete (reaching the lockout threshold), then
+/// the owner's `login/finish` with a correct proof. A valid proof must
+/// still succeed: the failed-attempt lock never blocks the true owner
+/// (docs/RATE_LIMITING_DECISIONS.md §4, Policy A), and an unauthenticated
+/// caller must not be able to cancel the owner's in-flight login.
+#[sqlx::test]
+async fn owner_login_in_flight_across_the_lockout_threshold_still_succeeds(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state);
+    let email = "in-flight-owner@example.com";
+    let password = b"the real owner's actual password";
+    let donor_ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 9));
+    register_user_from(&app, email, password, donor_ip).await;
+    let donor = donor_message3(&app, email, password, donor_ip).await;
+
+    // Owner: login/start, holding the flow open.
+    let owner_ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 20));
+    let mut rng = rand::rngs::OsRng;
+    let (msg1, client_state) = client_login_start(&mut rng, password).unwrap();
+    let (_, body) = send_from(
+        &app,
+        "POST",
+        "/v1/auth/login/start",
+        Some(json!({ "email": email, "opaque_message1": b64(&msg1) })),
+        None,
+        owner_ip,
+    )
+    .await;
+    let login_id = body["login_id"].as_str().unwrap().to_string();
+    let msg2 = unb64(body["opaque_message2"].as_str().unwrap());
+    let (msg3, ..) = client_login_finish(&mut rng, client_state, password, &msg2).unwrap();
+
+    // Attacker: 5 failures from distinct addresses, reaching the threshold.
+    for i in 0..5u8 {
+        let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 30 + i));
+        let (status, _) = finish_with_message3_from(&app, email, &donor, ip).await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "attacker attempt {}",
+            i + 1
+        );
+    }
+
+    // Owner: login/finish with the correct proof.
+    let proof = create_dpop_proof(
+        &random_signing_key(),
+        "POST",
+        "https://broauth.test/v1/auth/login/finish",
+    );
+    let (status, body) = send_from(
+        &app,
+        "POST",
+        "/v1/auth/login/finish",
+        Some(json!({ "login_id": login_id, "opaque_message3": b64(&msg3) })),
+        Some(&proof),
+        owner_ip,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the owner's correct login, begun before an attacker reached the lockout threshold, \
+         was refused: {body}"
+    );
+    Ok(())
+}

@@ -14,17 +14,23 @@
 #    and 40 accounts from one address would exhaust LOGIN_RATE_LIMIT before
 #    the drill began. NEVER set this on a real deployment: trusting the
 #    gateway lets any local client forge its own rate-limit bucket.
+#    Both addresses come from the same variables as docker-compose.lb.yml
+#    (DESIGN_DELTA 186): nginx is BROAUTH_PROXY_NGINX_IP, and the gateway is
+#    Docker's first address in BROAUTH_PROXY_SUBNET (10.218.18.1 for the
+#    default 10.218.18.0/24). If you override the subnet, set
+#    BROAUTH_PROXY_GATEWAY_IP to its gateway too.
+#    scripts/check-proxy-trust.sh fails if either address leaves the network.
 # 2. The expensive tier is raised so 40 real OPAQUE registrations can be
 #    stood up promptly. That valve governs onboarding, not the refresh POSTs
 #    being measured.
 services:
   broauth-server:
     environment:
-      TRUSTED_PROXY_IPS: "172.18.0.100,172.18.0.1"
+      TRUSTED_PROXY_IPS: "${BROAUTH_PROXY_NGINX_IP:-10.218.18.100},${BROAUTH_PROXY_GATEWAY_IP:-10.218.18.1}"
       SERVICE_EXPENSIVE_CAPACITY: "200000"
       SERVICE_EXPENSIVE_REFILL_PER_SECOND: "20000"
   broauth-server-b:
     environment:
-      TRUSTED_PROXY_IPS: "172.18.0.100,172.18.0.1"
+      TRUSTED_PROXY_IPS: "${BROAUTH_PROXY_NGINX_IP:-10.218.18.100},${BROAUTH_PROXY_GATEWAY_IP:-10.218.18.1}"
       SERVICE_EXPENSIVE_CAPACITY: "200000"
       SERVICE_EXPENSIVE_REFILL_PER_SECOND: "20000"

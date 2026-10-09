@@ -32,9 +32,13 @@ against current code/deployment without re-deriving it from scratch.
    Enforced: `authorization_codes::consume`'s single `UPDATE ... WHERE
    consumed_at IS NULL ... RETURNING`; `jti_replay::check_and_record`'s
    `INSERT ... ON CONFLICT DO NOTHING`.
-   Check: source-verified (Phase 2). **Gap**: no automated concurrent-load
-   test proves this empirically — add one in Phase 11 before relying on
-   this line alone.
+   Check: source-verified (Phase 2).
+   - `jti`: now tested under real concurrency.
+     `tests/jti_replay_concurrency_tests.rs:13` sends 64 simultaneous
+     presentations of one `jti` and requires exactly one to be admitted.
+   - Authorization codes (2026-10-09): **still no concurrent test**. The
+     claim rests on the single `UPDATE … WHERE consumed_at IS NULL …
+     RETURNING` in `repository/authorization_codes.rs:70-71`.
 4. **`claims` cannot change between validation and signing** — no
    TOCTOU window exists in credential issuance.
    Enforced: `issue_credential_with_lifetime` signs the same owned
@@ -43,8 +47,11 @@ against current code/deployment without re-deriving it from scratch.
 5. **Each signer authenticates the coordinator with its own,
    independent bearer token** — compromising one signer's token grants no
    access to another's HTTP API.
-   Check: `docker-compose.yml` — each `signerN.environment.SIGNER_BEARER_TOKEN`
-   is a distinct value; `frost_config.rs`'s per-signer `SignerConfig`.
+   Check: `docker-compose.yml` reads each `signerN` `SIGNER_BEARER_TOKEN`
+   from its own variable (`BROAUTH_SIGNERn_BEARER_TOKEN`). Since
+   `docs/DESIGN_DELTA.md` #185, `scripts/init-secrets.sh` generates each one
+   independently (`openssl rand -hex 32`) into the gitignored `.env`. See also
+   `frost_config.rs`'s per-signer `SignerConfig`.
 6. **One compromised or byzantine signer cannot produce a valid group
    signature or corrupt a legitimate ceremony's result.**
    Check: `byzantine_signer_tests`,
@@ -56,9 +63,15 @@ against current code/deployment without re-deriving it from scratch.
 8. **Every issued credential carries `expires_at` and is checked on
    every use; admin credentials are additionally checked against
    `admin_credential_revocations`.**
-   Named residual gap (unchanged, disclosed): no revocation path for a
-   leaked admin credential before natural expiry (`docs/THREAT_MODEL.md`
-   #14).
+   A leaked admin credential **can** be revoked before natural expiry. The
+   residual gap once named here is closed:
+   - `POST /v1/admin/credentials/{admin_id}/revoke` (`routes/admin.rs:215`)
+     writes the denylist.
+   - `AdminSession` consults it on every request (`admin.rs:109`).
+   - Tested by `admin_tests.rs:323`
+     (`revoked_admin_credential_is_rejected_immediately_not_at_expiry`).
+   - What remains: revocation needs another working admin credential, and
+     the denylist is keyed by `admin_id`.
 9. **Recovery cannot manufacture privileged authority** — it funnels
    through the same `claims_as_map` as registration, and successfully
    clears the recovered account's stale TOTP enrollment.
@@ -95,7 +108,10 @@ against current code/deployment without re-deriving it from scratch.
     **Currently NOT demonstrated by the reference deployment**: `docker-compose.yml`
     runs all three signers on one Docker host, with all three
     `BROAUTH_AGE_IDENTITY` values (which decrypt each signer's
-    at-rest key share) in one plaintext compose file. This is an
+    at-rest key share) in one plaintext file on that host. Since
+    `docs/DESIGN_DELTA.md` #185 that file is the gitignored `.env` written by
+    `scripts/init-secrets.sh`, not `docker-compose.yml` itself, which now
+    holds no secret values. Still one file, one host. This is an
     explicitly acceptable dev/test convenience — it is **not** a
     security-equivalent template for production. A real deployment
     **must** run each signer under a genuinely separate trust domain
@@ -117,6 +133,12 @@ against current code/deployment without re-deriving it from scratch.
     because the reference nginx config overwrites the header with its own
     observed `$remote_addr` rather than appending to whatever the client
     sent. `docs/DESIGN_DELTA.md` item 117.
+    *Verification status, 2026-10-09:*
+    - The resolution logic is tested in CI: `rate_limit.rs`'s unit test
+      `untrusted_peer_forwarded_header_is_ignored`, and the router-level
+      `trusted_proxy_forwarded_clients_get_independent_buckets_through_the_real_stack`.
+    - The live-nginx half ("proved this both ways") names no run, commit or
+      test, so it is **UNVERIFIED**. CI never brings the proxy overlay up.
 12. **Signer network exposure must be restricted at the network layer**
     (private network, mTLS, or a reverse proxy) — `BearerAuth` is
     explicitly documented as not a substitute for this

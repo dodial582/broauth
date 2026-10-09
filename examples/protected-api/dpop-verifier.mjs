@@ -210,6 +210,12 @@ export function createVerifier({
     feedPollErrors: 0,
   };
   let revokedSince = 0;
+  // The feed generation our cursor belongs to. The issuer refuses any
+  // `since > 0` that does not carry it (409 feed_generation_mismatch): after a
+  // database restore the operator rotates the generation, and echoing the old
+  // one is how a consumer gets told to rebuild. Learned from every 200, and
+  // forgotten on every rebuild, which bootstraps `since=0` without one.
+  let feedGeneration = null;
   // A fresh consumer has an empty cache, so feed history can invalidate
   // nothing and draining it is pure waste. Measured against a 24h feed at the
   // documented target: 1,778 requests in 6.2 s before the issuer's shared
@@ -274,6 +280,7 @@ export function createVerifier({
           // null when the feed is empty; 0 is then the correct cursor.
           clearEntries();
           revokedSince = head.newest_available ?? 0;
+          feedGeneration = head.generation ?? null;
           seekedToHead = true;
           lastPollError = null;
           lastGoodPollAt = Date.now();
@@ -283,15 +290,23 @@ export function createVerifier({
         }
         // Fall through to the normal path, which handles 404/409/errors.
       }
+      // A positive cursor is only meaningful within the generation it was
+      // read in, so it always travels with that generation.
+      const generationParam =
+        revokedSince > 0 && feedGeneration
+          ? `&generation=${encodeURIComponent(feedGeneration)}`
+          : "";
       const res = await fetchImpl(
-        `${issuer}/v1/oidc/revocations?since=${revokedSince}&limit=1000`,
+        `${issuer}/v1/oidc/revocations?since=${revokedSince}&limit=1000${generationParam}`,
         { headers: { Authorization: `Bearer ${cache.feedToken}` } },
       );
       if (res.status === 409) {
-        // The feed moved backwards: restored from a backup older than our
-        // cursor. Everything we hold may be stale in the unsafe direction.
+        // The feed moved backwards or was rotated to a new generation:
+        // restored from a backup older than our cursor. Everything we hold
+        // may be stale in the unsafe direction.
         clearEntries();
         revokedSince = 0;
+        feedGeneration = null;
         // Deliberately NOT re-seeking to head: the cache was just dropped, so
         // from here on every event matters and must be read in order.
         seekedToHead = true;
@@ -314,6 +329,7 @@ export function createVerifier({
       stats.feedEvents += body.events.length;
       for (const e of body.events) dropSubject(e.subject_id);
       revokedSince = body.next_since;
+      feedGeneration = body.generation ?? feedGeneration;
       lastPollError = null;
       lastGoodPollAt = Date.now();
       consecutiveFeedFailures = 0;

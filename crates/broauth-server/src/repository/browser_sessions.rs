@@ -36,7 +36,7 @@ impl<'a> BrowserSessionRepository<'a> {
     /// unexpired-only contract `SessionRepository::find_active_by_id`
     /// already follows for the DPoP-bound session table.
     pub async fn find_active(&self, id: Uuid) -> Result<Option<BrowserSessionRow>, sqlx::Error> {
-        sqlx::query_as::<_, BrowserSessionRow>("SELECT b.user_id,b.auth_epoch FROM browser_sessions b JOIN users u ON u.id=b.user_id WHERE b.id=$1 AND b.expires_at>now() AND u.account_status='active' AND b.auth_epoch=u.auth_epoch AND (u.locked_until IS NULL OR u.locked_until<=now())").bind(id)
+        sqlx::query_as::<_, BrowserSessionRow>("SELECT b.user_id,b.auth_epoch FROM browser_sessions b JOIN users u ON u.id=b.user_id WHERE b.id=$1 AND b.expires_at>now() AND u.account_status='active' AND b.auth_epoch=u.auth_epoch").bind(id)
         .fetch_optional(self.pool)
         .await
     }

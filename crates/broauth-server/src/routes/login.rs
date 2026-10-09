@@ -214,15 +214,15 @@ async fn login_finish_attempt(
                     .bind(locked_until)
                     .execute(&mut *tx)
                     .await?;
-                if attempts == MAX_FAILED_LOGIN_ATTEMPTS {
-                    crate::repository::grants::invalidate(
-                        &mut tx,
-                        uid,
-                        "account_locked",
-                        serde_json::json!({"reason":"failed_login_threshold"}),
-                    )
-                    .await?;
-                }
+                // Deliberately NOT `grants::invalidate` (docs/DESIGN_DELTA.md
+                // item 188). Failed attempts prove nothing about the
+                // account's existing grants - this caller holds none - so
+                // bumping `auth_epoch` here only let an unauthenticated
+                // caller revoke the owner's sessions and cancel a correct
+                // login already in flight (RL-003, Policy A,
+                // docs/RATE_LIMITING_DECISIONS.md §4). Invalidation stays on
+                // the authenticated triggers: logout-all, account deletion,
+                // recovery.
             }
             tx.commit().await?;
             return Err(ServerError::AuthenticationFailed);

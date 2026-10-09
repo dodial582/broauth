@@ -57,7 +57,7 @@ impl<'a> RefreshTokenRepository<'a> {
         &self,
         id: Uuid,
     ) -> Result<Option<RefreshTokenRow>, sqlx::Error> {
-        sqlx::query_as::<_, RefreshTokenRow>("SELECT r.id,r.user_id,r.client_id,r.dpop_jkt,r.scope,r.resource,r.expires_at,r.revoked_at,r.auth_epoch FROM refresh_tokens r JOIN users u ON u.id=r.user_id WHERE r.id=$1 AND r.revoked_at IS NULL AND r.expires_at>now() AND u.account_status='active' AND r.auth_epoch=u.auth_epoch AND (u.locked_until IS NULL OR u.locked_until<=now())").bind(id)
+        sqlx::query_as::<_, RefreshTokenRow>("SELECT r.id,r.user_id,r.client_id,r.dpop_jkt,r.scope,r.resource,r.expires_at,r.revoked_at,r.auth_epoch FROM refresh_tokens r JOIN users u ON u.id=r.user_id WHERE r.id=$1 AND r.revoked_at IS NULL AND r.expires_at>now() AND u.account_status='active' AND r.auth_epoch=u.auth_epoch").bind(id)
         .fetch_optional(self.pool)
         .await
     }

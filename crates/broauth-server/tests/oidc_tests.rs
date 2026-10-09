@@ -2407,3 +2407,188 @@ async fn revocation_closure_rfc7009_access_ownership(pool: PgPool) {
         json!(false)
     );
 }
+
+// ---------------------------------------------------------------------
+// The owner's existing access while the account is locked
+// (docs/DESIGN_DELTA.md item 188). The failed-login lock is reached by
+// failures that prove nothing about the owner's existing grants, so each of
+// them must keep working for the owner while `locked_until` is in the
+// future. The lock is set directly so these tests isolate the property from
+// how a lock is reached (api_tests and rate_limit_redesign_tests cover that).
+// ---------------------------------------------------------------------
+
+async fn lock_account_now(state: &AppState, user_id: Uuid) {
+    sqlx::query("UPDATE users SET locked_until=now()+interval '15 minutes' WHERE id=$1")
+        .bind(user_id)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+}
+
+/// Redeem `code` for tokens with `dpop_key`; returns (access_token, refresh_token).
+async fn redeem_code(
+    app: &Router,
+    code: &str,
+    verifier: &str,
+    dpop_key: &SigningKey,
+) -> (String, String) {
+    let proof = create_dpop_proof(dpop_key, "POST", "https://broauth.test/v1/oidc/token");
+    let (status, body) = send_form(
+        app,
+        "/v1/oidc/token",
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("redirect_uri", "https://rp.example.com/callback"),
+            ("client_id", "test-client"),
+            ("code_verifier", verifier),
+        ],
+        &[("DPoP", &proof)],
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "code exchange before the lock: {body:?}"
+    );
+    (
+        body["access_token"].as_str().unwrap().to_string(),
+        body["refresh_token"].as_str().unwrap().to_string(),
+    )
+}
+
+#[sqlx::test]
+async fn owner_access_token_keeps_working_while_the_account_is_locked(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state.clone());
+    let (code, verifier, user_id) = setup_valid_code(&app, &state).await;
+    let dpop_key = random_signing_key();
+    let (access_token, _) = redeem_code(&app, &code, &verifier, &dpop_key).await;
+
+    lock_account_now(&state, user_id).await;
+
+    let proof = create_dpop_proof_with_ath(
+        &dpop_key,
+        "GET",
+        "https://broauth.test/v1/oidc/userinfo",
+        &access_token,
+    );
+    let ((status, body), _) = send(
+        &app,
+        "GET",
+        "/v1/oidc/userinfo",
+        None,
+        &[
+            ("DPoP", &proof),
+            ("Authorization", &format!("DPoP {access_token}")),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the owner's existing access token must keep working while the account is locked: {body:?}"
+    );
+    Ok(())
+}
+
+#[sqlx::test]
+async fn owner_refresh_keeps_working_while_the_account_is_locked(pool: PgPool) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state.clone());
+    let (code, verifier, user_id) = setup_valid_code(&app, &state).await;
+    let dpop_key = random_signing_key();
+    let (_, refresh_token) = redeem_code(&app, &code, &verifier, &dpop_key).await;
+
+    lock_account_now(&state, user_id).await;
+
+    let proof = create_dpop_proof(&dpop_key, "POST", "https://broauth.test/v1/oidc/token");
+    let (status, body) = send_form(
+        &app,
+        "/v1/oidc/token",
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token.as_str()),
+            ("client_id", "test-client"),
+        ],
+        &[("DPoP", &proof)],
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the owner's app must still be able to refresh while the account is locked: {body:?}"
+    );
+    Ok(())
+}
+
+#[sqlx::test]
+async fn owner_code_exchange_completes_while_the_account_is_locked(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state.clone());
+    // The code is issued to the owner before the lock.
+    let (code, verifier, user_id) = setup_valid_code(&app, &state).await;
+
+    lock_account_now(&state, user_id).await;
+
+    let proof = create_dpop_proof(
+        &random_signing_key(),
+        "POST",
+        "https://broauth.test/v1/oidc/token",
+    );
+    let (status, body) = send_form(
+        &app,
+        "/v1/oidc/token",
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", code.as_str()),
+            ("redirect_uri", "https://rp.example.com/callback"),
+            ("client_id", "test-client"),
+            ("code_verifier", verifier.as_str()),
+        ],
+        &[("DPoP", &proof)],
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the owner's sign-in to an app, already authorized, must complete while the account is locked: {body:?}"
+    );
+    Ok(())
+}
+
+#[sqlx::test]
+async fn owner_single_sign_on_keeps_working_while_the_account_is_locked(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (state, _secrets) = test_state(pool).await;
+    let app = router(state.clone());
+    let user_id: Uuid = register_user(&app, "sso-owner@example.com", b"sso owner password")
+        .await
+        .parse()
+        .unwrap();
+    seed_client(&state, "test-client", "https://rp.example.com/callback").await;
+    let browser_session_id = seed_browser_session(&state, user_id).await;
+    let cookie = format!("{BROWSER_SESSION_COOKIE}={browser_session_id}");
+
+    lock_account_now(&state, user_id).await;
+
+    let (_verifier, challenge) = pkce_pair();
+    let path = format!(
+        "/v1/oidc/authorize?response_type=code&client_id=test-client&redirect_uri={}&scope=openid&code_challenge={}&code_challenge_method=S256",
+        urlencoding_lite("https://rp.example.com/callback"),
+        challenge,
+    );
+    let ((status, _), location) = send(&app, "GET", &path, None, &[("cookie", &cookie)]).await;
+    let location = location.unwrap_or_default();
+    assert!(
+        status.is_redirection() && location.starts_with("https://rp.example.com/callback?"),
+        "the owner's existing single sign-on session must keep signing them in to apps while the \
+         account is locked; got {status} -> {location}"
+    );
+    Ok(())
+}

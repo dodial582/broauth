@@ -24,6 +24,10 @@
 //!    still lose the new name even though `rename` already returned.
 //!
 //! Any failure before the rename removes the temporary file.
+//!
+//! [`write_once_durably`] is the create-only variant for secrets generated
+//! on first run: it never replaces an existing file, so concurrent first
+//! starts converge on whichever complete file was published first.
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -72,6 +76,63 @@ pub fn write_durably(path: &Path, contents: &[u8], mode: u32) -> io::Result<()> 
     }
 
     File::open(parent)?.sync_all()
+}
+
+/// Publishes `contents` at `path` only if nothing is there yet, durably.
+///
+/// For first-run generated secrets (the OPAQUE server config, the RS256
+/// key) that several processes may try to create at once. Unlike
+/// [`write_durably`] it never replaces an existing file: the complete,
+/// synced temporary file is hard-linked into place, which fails atomically
+/// if another process already published one. Losing that race is not an
+/// error - the caller must then reload `path` (with [`read_published`])
+/// and use what is there, so every process converges on one value.
+pub fn write_once_durably(path: &Path, contents: &[u8], mode: u32) -> io::Result<()> {
+    let parent = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let file_name = path.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "destination path has no file name",
+        )
+    })?;
+
+    let mut tmp_name = OsString::from(".");
+    tmp_name.push(file_name);
+    tmp_name.push(format!(".tmp-{}", Uuid::new_v4().simple()));
+    let tmp_path = parent.join(tmp_name);
+
+    let published = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&tmp_path)
+        .and_then(|mut file| {
+            file.write_all(contents)?;
+            file.sync_all()
+        })
+        .and_then(|()| match fs::hard_link(&tmp_path, path) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            other => other,
+        })
+        .and_then(|()| File::open(parent)?.sync_all());
+    let cleanup = fs::remove_file(&tmp_path);
+    published.and(cleanup)
+}
+
+/// Reads a file another process may have just published with
+/// [`write_once_durably`], syncing its directory first so the name being
+/// read cannot be one a crash could still roll back.
+pub fn read_published(path: &Path) -> io::Result<Vec<u8>> {
+    let bytes = fs::read(path)?;
+    let parent = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    File::open(parent)?.sync_all()?;
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -133,6 +194,56 @@ mod tests {
 
         assert!(write_durably(&path, b"never lands", 0o600).is_err());
         assert_eq!(entries(&dir), vec!["occupied".to_string()]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn publish_once_keeps_the_first_complete_file() {
+        let dir = scratch_dir();
+        let path = dir.join("issuer-secret.age");
+        write_once_durably(&path, b"first", 0o600).unwrap();
+        write_once_durably(&path, b"second", 0o600).unwrap();
+
+        assert_eq!(read_published(&path).unwrap(), b"first");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(entries(&dir), vec!["issuer-secret.age".to_string()]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn concurrent_publishers_converge_on_one_complete_file() {
+        let dir = scratch_dir();
+        let path = dir.join("issuer-secret.age");
+        let start = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let handles: Vec<_> = (0u8..8)
+            .map(|i| {
+                let path = path.clone();
+                let start = std::sync::Arc::clone(&start);
+                std::thread::spawn(move || {
+                    let body = vec![i; 64 * 1024];
+                    start.wait();
+                    write_once_durably(&path, &body, 0o600).unwrap();
+                    read_published(&path).unwrap()
+                })
+            })
+            .collect();
+        let seen: Vec<Vec<u8>> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+
+        let persisted = fs::read(&path).unwrap();
+        assert_eq!(
+            persisted.len(),
+            64 * 1024,
+            "the published file must be whole"
+        );
+        assert!(
+            persisted.iter().all(|b| *b == persisted[0]),
+            "the published file must be one writer's bytes, not a mix"
+        );
+        assert!(seen.iter().all(|s| *s == persisted));
+        assert_eq!(entries(&dir), vec!["issuer-secret.age".to_string()]);
         fs::remove_dir_all(dir).unwrap();
     }
 }

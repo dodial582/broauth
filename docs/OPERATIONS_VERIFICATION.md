@@ -89,7 +89,10 @@ other configuration value — `SECRETS_DIR`, `BIND_ADDR`, `ISSUER_URL`,
 `DPOP_VALIDITY_SECONDS`, `DPOP_PRUNE_INTERVAL_SECONDS`,
 `TRUSTED_PROXY_IPS` — uses `unwrap_or`/`unwrap_or_else`/`.ok()` patterns
 that **silently fall back to a default** rather than validating the value
-or requiring it explicitly. Two concrete, real consequences:
+or requiring it explicitly. *(Superseded for `TRUSTED_PROXY_IPS`
+2026-10-09, `docs/DESIGN_DELTA.md` item 187: it is now parsed strictly and
+refuses startup on a malformed, empty, `/0` or host-bits entry, and the
+companion `TRUSTED_PROXY_HOPS` is required whenever it is set.)* Two concrete, real consequences:
 - An operator who forgets to set `ISSUER_URL` for a real deployment does
   **not** get a startup failure — the server silently starts advertising
   `http://localhost:8080` as its own issuer identity in production. This

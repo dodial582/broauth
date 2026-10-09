@@ -82,6 +82,7 @@ services:
       # the thing being measured. NEVER set this on a real deployment: it lets
       # any client forge its own rate-limit bucket.
       TRUSTED_PROXY_IPS: "172.19.0.1"
+      TRUSTED_PROXY_HOPS: "1"
       SERVICE_EXPENSIVE_CAPACITY: "100000"
       SERVICE_EXPENSIVE_REFILL_PER_SECOND: "10000"
 

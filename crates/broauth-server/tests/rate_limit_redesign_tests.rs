@@ -79,6 +79,7 @@ async fn test_state(pool: PgPool) -> (AppState, common::SignerGuard) {
             dpop_validity_seconds: 60,
             dpop_prune_interval_seconds: 300,
             trusted_proxy_ips: Arc::new(Vec::new()),
+            trusted_proxy_hops: 1,
             cors_allowed_origins: Arc::new(Vec::new()),
             rate_limits: TEST_RATE_LIMITS,
         },
@@ -1048,7 +1049,8 @@ async fn trusted_proxy_forwarded_clients_get_independent_buckets_through_the_rea
         at_rest_identity: Arc::new(age::x25519::Identity::generate()),
         dpop_validity_seconds: 60,
         dpop_prune_interval_seconds: 300,
-        trusted_proxy_ips: Arc::new(vec![proxy_peer]),
+        trusted_proxy_ips: Arc::new(vec![proxy_peer.into()]),
+        trusted_proxy_hops: 1,
         cors_allowed_origins: Arc::new(Vec::new()),
         rate_limits: TEST_RATE_LIMITS,
     };
@@ -1116,6 +1118,394 @@ async fn trusted_proxy_forwarded_clients_get_independent_buckets_through_the_rea
         StatusCode::TOO_MANY_REQUESTS,
         "a different X-Forwarded-For client behind the same trusted proxy \
          peer must have its own independent bucket"
+    );
+    Ok(())
+}
+
+/// The same property through the full middleware stack, against a proxy
+/// that appends what it observed to client-supplied `X-Forwarded-For`
+/// (nginx's `$proxy_add_x_forwarded_for`, most cloud load balancers). Two
+/// different real clients both send the same forged prefix. If the forged
+/// value chose the bucket, client B would inherit client A's exhausted
+/// budget - and any client could rotate the prefix to dodge its own.
+#[sqlx::test]
+async fn client_supplied_forwarded_prefix_cannot_merge_or_choose_buckets(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let proxy_peer = IpAddr::V4(Ipv4Addr::new(10, 10, 10, 1));
+    let (issuer, http_client, _signers) = common::spawn_test_issuer().await;
+    let state = AppState {
+        policy: Default::default(),
+        pool,
+        issuer: Arc::new(issuer),
+        issuer_url: "https://broauth.test".to_string(),
+        revocation_feed_token: None,
+        feed_watermark: Default::default(),
+        resource_servers: Default::default(),
+        http_client,
+        at_rest_identity: Arc::new(age::x25519::Identity::generate()),
+        dpop_validity_seconds: 60,
+        dpop_prune_interval_seconds: 300,
+        trusted_proxy_ips: Arc::new(vec![proxy_peer.into()]),
+        trusted_proxy_hops: 1,
+        cors_allowed_origins: Arc::new(Vec::new()),
+        rate_limits: TEST_RATE_LIMITS,
+    };
+    let pool = state.pool.clone();
+    let app = router(state);
+    common::wait_for_room_in_the_current_window(
+        &pool,
+        broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS,
+        20.0,
+    )
+    .await;
+    let window_at_start =
+        common::current_window(&pool, broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS).await;
+
+    let send_via_proxy = |app: &Router, forwarded_for: &'static str| {
+        let app = app.clone();
+        async move {
+            let mut request = Request::builder()
+                .method("POST")
+                .uri("/v1/auth/login/start")
+                .header("content-type", "application/json")
+                .header("x-forwarded-for", forwarded_for)
+                .body(Body::from(
+                    serde_json::to_vec(
+                        &json!({ "email": "nobody@example.com", "opaque_message1": "AA==" }),
+                    )
+                    .unwrap(),
+                ))
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(MockConnectInfo(SocketAddr::new(proxy_peer, 0)));
+            let response = app.oneshot(request).await.unwrap();
+            response.status()
+        }
+    };
+
+    // Client A (really 203.0.113.101) exhausts its own budget, each request
+    // carrying the forged prefix 198.51.100.200.
+    for attempt in 1..=5 {
+        let status = send_via_proxy(&app, "198.51.100.200, 203.0.113.101").await;
+        assert_ne!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS,
+            "client A attempt {attempt}"
+        );
+    }
+    let status = send_via_proxy(&app, "198.51.100.200, 203.0.113.101").await;
+    assert_eq!(
+        common::current_window(&pool, broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS).await,
+        window_at_start,
+        "invalid sample: the requests crossed a rate-limit window boundary despite \
+         the margin, so this run says nothing about the budget (DESIGN_DELTA #176)"
+    );
+    assert_eq!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "client A's own budget must bind"
+    );
+
+    // Client B (really 203.0.113.102) sends the same forged prefix. It must
+    // be keyed on what the proxy observed, not on the shared forged value.
+    let status = send_via_proxy(&app, "198.51.100.200, 203.0.113.102").await;
+    assert_ne!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "a forged, client-supplied X-Forwarded-For prefix must not decide the bucket: \
+         client B was throttled by client A's exhausted budget"
+    );
+    Ok(())
+}
+
+/// The same property when the trusted network is a CIDR wide enough to
+/// contain real clients: a VPC where the load balancer (10.10.10.1) and two
+/// internal callers (10.20.0.5, 10.20.0.6) all live in 10.0.0.0/8. Both
+/// callers send the same forged prefix; the proxy appends each one's real
+/// address. Neither may be keyed on the forged value.
+#[sqlx::test]
+async fn clients_inside_a_trusted_cidr_cannot_merge_buckets_via_a_forged_prefix(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let proxy_peer = IpAddr::V4(Ipv4Addr::new(10, 10, 10, 1));
+    let (issuer, http_client, _signers) = common::spawn_test_issuer().await;
+    let state = AppState {
+        policy: Default::default(),
+        pool,
+        issuer: Arc::new(issuer),
+        issuer_url: "https://broauth.test".to_string(),
+        revocation_feed_token: None,
+        feed_watermark: Default::default(),
+        resource_servers: Default::default(),
+        http_client,
+        at_rest_identity: Arc::new(age::x25519::Identity::generate()),
+        dpop_validity_seconds: 60,
+        dpop_prune_interval_seconds: 300,
+        trusted_proxy_ips: Arc::new(vec!["10.0.0.0/8".parse().unwrap()]),
+        trusted_proxy_hops: 1,
+        cors_allowed_origins: Arc::new(Vec::new()),
+        rate_limits: TEST_RATE_LIMITS,
+    };
+    let pool = state.pool.clone();
+    let app = router(state);
+    common::wait_for_room_in_the_current_window(
+        &pool,
+        broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS,
+        20.0,
+    )
+    .await;
+    let window_at_start =
+        common::current_window(&pool, broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS).await;
+
+    let send_via_proxy = |app: &Router, forwarded_for: &'static str| {
+        let app = app.clone();
+        async move {
+            let mut request = Request::builder()
+                .method("POST")
+                .uri("/v1/auth/login/start")
+                .header("content-type", "application/json")
+                .header("x-forwarded-for", forwarded_for)
+                .body(Body::from(
+                    serde_json::to_vec(
+                        &json!({ "email": "nobody@example.com", "opaque_message1": "AA==" }),
+                    )
+                    .unwrap(),
+                ))
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(MockConnectInfo(SocketAddr::new(proxy_peer, 0)));
+            let response = app.oneshot(request).await.unwrap();
+            response.status()
+        }
+    };
+
+    for attempt in 1..=5 {
+        let status = send_via_proxy(&app, "198.51.100.200, 10.20.0.5").await;
+        assert_ne!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS,
+            "internal client A attempt {attempt}"
+        );
+    }
+    let status = send_via_proxy(&app, "198.51.100.200, 10.20.0.5").await;
+    assert_eq!(
+        common::current_window(&pool, broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS).await,
+        window_at_start,
+        "invalid sample: the requests crossed a rate-limit window boundary despite \
+         the margin, so this run says nothing about the budget (DESIGN_DELTA #176)"
+    );
+    assert_eq!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "internal client A's own budget must bind"
+    );
+
+    let status = send_via_proxy(&app, "198.51.100.200, 10.20.0.6").await;
+    assert_ne!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "internal client B was throttled by client A's budget: the forged prefix, not the \
+         address the proxy observed, decided the bucket"
+    );
+    Ok(())
+}
+
+/// A coordinator bound to `[::]` on a dual-stack Linux socket (the kernel
+/// default, `net.ipv6.bindv6only=0`) receives every IPv4 client as
+/// `::ffff:a.b.c.d`. Two unrelated IPv4 clients connecting directly - no
+/// proxy configured - must not share a rate-limit bucket.
+#[sqlx::test]
+async fn ipv4_clients_on_a_dual_stack_socket_get_independent_buckets(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let (issuer, http_client, _signers) = common::spawn_test_issuer().await;
+    let state = AppState {
+        policy: Default::default(),
+        pool,
+        issuer: Arc::new(issuer),
+        issuer_url: "https://broauth.test".to_string(),
+        revocation_feed_token: None,
+        feed_watermark: Default::default(),
+        resource_servers: Default::default(),
+        http_client,
+        at_rest_identity: Arc::new(age::x25519::Identity::generate()),
+        dpop_validity_seconds: 60,
+        dpop_prune_interval_seconds: 300,
+        trusted_proxy_ips: Arc::new(Vec::new()),
+        trusted_proxy_hops: 1,
+        cors_allowed_origins: Arc::new(Vec::new()),
+        rate_limits: TEST_RATE_LIMITS,
+    };
+    let pool = state.pool.clone();
+    let app = router(state);
+    common::wait_for_room_in_the_current_window(
+        &pool,
+        broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS,
+        20.0,
+    )
+    .await;
+    let window_at_start =
+        common::current_window(&pool, broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS).await;
+
+    let send_from = |app: &Router, v4: Ipv4Addr| {
+        let app = app.clone();
+        async move {
+            let mut request = Request::builder()
+                .method("POST")
+                .uri("/v1/auth/login/start")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(
+                        &json!({ "email": "nobody@example.com", "opaque_message1": "AA==" }),
+                    )
+                    .unwrap(),
+                ))
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(MockConnectInfo(SocketAddr::new(
+                    IpAddr::V6(v4.to_ipv6_mapped()),
+                    40000,
+                )));
+            let response = app.oneshot(request).await.unwrap();
+            response.status()
+        }
+    };
+
+    let a = Ipv4Addr::new(203, 0, 113, 101);
+    let b = Ipv4Addr::new(198, 51, 100, 7);
+    for attempt in 1..=5 {
+        let status = send_from(&app, a).await;
+        assert_ne!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS,
+            "client A attempt {attempt}"
+        );
+    }
+    let status = send_from(&app, a).await;
+    assert_eq!(
+        common::current_window(&pool, broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS).await,
+        window_at_start,
+        "invalid sample: the requests crossed a rate-limit window boundary despite \
+         the margin, so this run says nothing about the budget (DESIGN_DELTA #176)"
+    );
+    assert_eq!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "client A's own budget must bind"
+    );
+
+    let status = send_from(&app, b).await;
+    assert_ne!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "an unrelated IPv4 client was throttled by client A's budget: v4-mapped addresses \
+         collapsed into one bucket"
+    );
+    Ok(())
+}
+
+/// Behind an AWS ALB with client port preservation enabled, every appended
+/// entry is `ip:port`. Two different clients behind the same ALB node must
+/// not share that node's bucket because the port form failed to parse.
+#[sqlx::test]
+async fn alb_client_port_entries_keep_clients_in_independent_buckets(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let alb_node = IpAddr::V4(Ipv4Addr::new(10, 10, 10, 1));
+    let (issuer, http_client, _signers) = common::spawn_test_issuer().await;
+    let state = AppState {
+        policy: Default::default(),
+        pool,
+        issuer: Arc::new(issuer),
+        issuer_url: "https://broauth.test".to_string(),
+        revocation_feed_token: None,
+        feed_watermark: Default::default(),
+        resource_servers: Default::default(),
+        http_client,
+        at_rest_identity: Arc::new(age::x25519::Identity::generate()),
+        dpop_validity_seconds: 60,
+        dpop_prune_interval_seconds: 300,
+        trusted_proxy_ips: Arc::new(vec![alb_node.into()]),
+        trusted_proxy_hops: 1,
+        cors_allowed_origins: Arc::new(Vec::new()),
+        rate_limits: TEST_RATE_LIMITS,
+    };
+    let pool = state.pool.clone();
+    let app = router(state);
+    common::wait_for_room_in_the_current_window(
+        &pool,
+        broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS,
+        20.0,
+    )
+    .await;
+    let window_at_start =
+        common::current_window(&pool, broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS).await;
+
+    let send_via_alb = |app: &Router, forwarded_for: &'static str| {
+        let app = app.clone();
+        async move {
+            let mut request = Request::builder()
+                .method("POST")
+                .uri("/v1/auth/login/start")
+                .header("content-type", "application/json")
+                .header("x-forwarded-for", forwarded_for)
+                .body(Body::from(
+                    serde_json::to_vec(
+                        &json!({ "email": "nobody@example.com", "opaque_message1": "AA==" }),
+                    )
+                    .unwrap(),
+                ))
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(MockConnectInfo(SocketAddr::new(alb_node, 0)));
+            let response = app.oneshot(request).await.unwrap();
+            response.status()
+        }
+    };
+
+    // Client A, a new source port on every connection.
+    for (attempt, entry) in [
+        "203.0.113.101:50001",
+        "203.0.113.101:50002",
+        "203.0.113.101:50003",
+        "203.0.113.101:50004",
+        "203.0.113.101:50005",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let status = send_via_alb(&app, entry).await;
+        assert_ne!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS,
+            "client A attempt {}",
+            attempt + 1
+        );
+    }
+    let status = send_via_alb(&app, "203.0.113.101:50006").await;
+    assert_eq!(
+        common::current_window(&pool, broauth_server::rate_limit::LOGIN_RATE_WINDOW_SECONDS).await,
+        window_at_start,
+        "invalid sample: the requests crossed a rate-limit window boundary despite \
+         the margin, so this run says nothing about the budget (DESIGN_DELTA #176)"
+    );
+    assert_eq!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "client A's own budget must bind across its changing source ports"
+    );
+
+    let status = send_via_alb(&app, "203.0.113.102:50001").await;
+    assert_ne!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "client B was throttled by client A's budget: the ip:port entry did not parse and \
+         both fell back to the ALB node's bucket"
     );
     Ok(())
 }

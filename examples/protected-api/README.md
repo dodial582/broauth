@@ -123,6 +123,16 @@ unsafe direction:
 * **The feed moved backwards** (`409 cursor_ahead_of_feed`, or
   `oldest_available` past your cursor). The whole cache is dropped and the
   cursor restarts at 0.
+* **The feed's generation changed** (`409 feed_generation_mismatch`). Every
+  poll with `since > 0` carries the `generation` the issuer returned with the
+  cursor. After a database restore the operator rotates it, and the 409 is the
+  rebuild signal, handled like the case above. The issuer refuses a positive
+  cursor sent *without* a generation. Before 2026-10-09 both verifiers omitted
+  it and were refused on every poll after their first: each cycle dropped the
+  whole cache and re-read page one, and the verifier never got further. That
+  is fixed here, and pinned by `crates/broauth-server/tests/feed_consumer_contract_tests.rs`,
+  which runs both verifiers, unmodified, against the real feed. The
+  `test/stub-issuer.mjs` suites could not see it: the stub has no generation.
 
 ## Sizing the cached mode: the formula, and where it breaks
 

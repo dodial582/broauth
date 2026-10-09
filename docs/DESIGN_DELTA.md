@@ -1428,6 +1428,12 @@ Item 71 above and the admin-credential residual gap named in item 66 were flagge
 
     **Not shown:** the `lb` overlay and the subnet override were checked only as rendered config, not brought up.
 
+    *Follow-up, 2026-10-09: the postdrill overlay was missed.* `docker-compose.postdrill.yml` (layered on `docker-compose.lb.yml`) still set `TRUSTED_PROXY_IPS: "172.18.0.100,172.18.0.1"`, while the lb overlay now pins nginx to `10.218.18.100` on `10.218.18.0/24`. Rendered: neither trusted address is nginx's or inside the network, so the drill trusted neither nginx nor the gateway it exists to trust.
+    - The overlay now reads `${BROAUTH_PROXY_NGINX_IP:-10.218.18.100},${BROAUTH_PROXY_GATEWAY_IP:-10.218.18.1}`. `BROAUTH_PROXY_GATEWAY_IP` is new and used only here; it must be set alongside a subnet override.
+    - `scripts/check-proxy-trust.sh` (new, in CI) renders the proxy, lb and lb+postdrill sets with their default addresses and fails if any `broauth-server*` trusts a list without nginx's pinned address, or an entry outside the network's subnet. A built-in control must be rejected on every run.
+    - Order of proof: the check failed on `main` (`lb + postdrill`, 6 violations), passed with the fix, and failed again with `main`'s postdrill restored.
+    - Still not shown: the drill itself was not run, so the gateway default is checked against Docker's assignment on the live proxy stack only, not on an lb stack.
+
 188. **RL-003 regressed: an unauthenticated caller's failed logins could end and suspend the true owner's access. One defect, two mechanisms; both removed.** 2026-10-09. (Numbered 188: 186 is the TLS-deploy PR, now on main; 187 is reserved for the unmerged trusted-proxy PR.)
     - **When it arrived:** `e918c1b` (2026-10-01, the recovered revocation-closure source). The RL-003 decision (§4 of `docs/RATE_LIMITING_DECISIONS.md`, Policy A: the lock never blocks an already-valid proof; false lockouts eliminated for the true owner) and its concurrent test date from 2026-08-31 (`9d61dc0`); before `e918c1b`, `routes/login.rs` had no epoch reference and none of the gated lookups below read `locked_until`.
     - **Not in any published build:** `v1.0.0-RC1` is `db4d342` (2026-09-15), which predates `e918c1b`; no Release run has completed since.

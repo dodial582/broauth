@@ -22,6 +22,8 @@ docker compose up --wait --build
 
 `init-secrets.sh` writes `.env` (mode 600, gitignored) with this
 installation's own age identities, signer bearer tokens and database password.
+It also creates a self-signed TLS certificate and key under
+`docker/nginx/certs/` for the TLS deployment in step 3b (local use only).
 It prints nothing secret, and it is safe to run once. Without it the stack
 refuses to start and tells you to run it.
 
@@ -67,6 +69,36 @@ Expected tail:
 
 If step 5 prints `VALID`, the whole chain worked: OPAQUE login, DPoP binding,
 the FROST quorum signature, and JWKS publication.
+
+## 3b. The same, over TLS
+
+Plain `http://localhost:8080` is a development shortcut. A browser meets
+BroAuth over HTTPS, where `Secure` cookies, HSTS and the DPoP `htu` all depend
+on the TLS origin. `docker-compose.proxy.yml` puts nginx in front, terminating
+TLS on `https://localhost:8443`:
+
+```bash
+docker compose down        # if the plain stack from step 1 is running (never -v)
+docker compose -f docker-compose.yml -f docker-compose.proxy.yml up --wait --build
+curl -sf --cacert docker/nginx/certs/cert.pem https://localhost:8443/health && echo OK
+BROAUTH_ISSUER=https://localhost:8443 NODE_EXTRA_CA_CERTS=docker/nginx/certs/cert.pem \
+  node examples/quickstart.mjs
+```
+
+Expect the same tail as step 3, with `iss = https://localhost:8443`. The
+browser login page is at `https://localhost:8443/v1/oidc/login`.
+
+- **The certificate is self-signed and for local use only.**
+  `scripts/init-secrets.sh` created it (step 1). Your browser will warn about
+  it, and nothing should trust it outside this machine. A real deployment
+  supplies its own CA-issued `cert.pem`/`key.pem`; see `docs/DEPLOYMENT.md`
+  §3d.
+- **`Pool overlaps with other one on this address space`** means another
+  Docker network on your host already uses this stack's default subnet
+  `10.218.18.0/24`. Set a free one in `.env` (`BROAUTH_PROXY_SUBNET`,
+  `BROAUTH_PROXY_NGINX_IP`, `BROAUTH_PROXY_SERVER_IP`; `docs/DEPLOYMENT.md`
+  §3d has an example), then run `up` again.
+- Ports `8443`, `8081` and `8080` must be free.
 
 ## 4. Protect your own API — do this before you commit to BroAuth
 
@@ -183,6 +215,8 @@ slower on the first run by however long that pull takes.
 | Symptom | Cause |
 |---|---|
 | `Bind for 0.0.0.0:8080 failed` | Something else holds port 8080. |
+| `cannot load certificate key "/etc/nginx/certs/key.pem"` (nginx, step 3b) | `scripts/init-secrets.sh` has not run in this checkout since it learned to create the TLS files. Run it again: it keeps your `.env` and only adds what is missing. |
+| `Pool overlaps with other one on this address space` (step 3b) | Another Docker network uses `10.218.18.0/24`. Set `BROAUTH_PROXY_SUBNET`/`_NGINX_IP`/`_SERVER_IP` in `.env` (`docs/DEPLOYMENT.md` §3d). |
 | `failed to lookup address information` | Stale Compose network. `docker compose down` then up again. |
 | `Cannot find module '../sdk/broauth-client/dist/index.js'` | Step 2 was skipped — the SDK needs building. |
 | `createVerifier requires an introspectionSecret` | Step 4's registration was skipped: run `node scripts/add-resource-server.mjs http://localhost:4000`. |

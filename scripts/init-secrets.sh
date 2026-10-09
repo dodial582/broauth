@@ -169,6 +169,7 @@ write_env() {
     mv "$ENV_FILE.tmp" "$ENV_FILE"
     chmod 600 "$ENV_FILE"
     write_generation
+    write_tls_cert
 }
 
 # The revocation feed's generation marker. It MUST live outside the database:
@@ -189,6 +190,51 @@ write_generation() {
     # public feed identity, not a credential - it only has to be UNGUESSABLE
     # enough that a consumer cannot forge "same generation" after a restore.
     chmod 644 "$dir/generation"
+}
+
+# The local TLS keypair for docker-compose.proxy.yml / docker-compose.lb.yml.
+# nginx refuses to start without docker/nginx/certs/key.pem, and a private key
+# must never be committed, so every installation makes its own here. It is a
+# SELF-SIGNED certificate for https://localhost:8443 only: browsers will warn,
+# and a real deployment replaces both files with its own CA-issued pair.
+# Generated when either file is missing. An existing pair is regenerated only
+# if it is this script's own self-signed CN=localhost certificate and expires
+# within 7 days. Any other certificate - an operator's own - is never touched,
+# even with --force; an expiring one only gets a warning.
+TLS_DIR="$ROOT/docker/nginx/certs"
+TLS_DAYS=90
+TLS_SELF="CN=localhost"
+write_tls_cert() {
+    local key="$TLS_DIR/key.pem" cert="$TLS_DIR/cert.pem"
+    command -v openssl >/dev/null || { echo "FAIL: openssl is required to generate $key" >&2; exit 1; }
+    if [ -s "$key" ] && [ -s "$cert" ]; then
+        local subject issuer
+        # Spaces stripped: OpenSSL 1.1 prints "CN = localhost", 3.x "CN=localhost".
+        subject="$(openssl x509 -in "$cert" -noout -subject 2>/dev/null | sed 's/^subject=//; s/ //g')"
+        issuer="$(openssl x509 -in "$cert" -noout -issuer 2>/dev/null | sed 's/^issuer=//; s/ //g')"
+        if openssl x509 -in "$cert" -noout -checkend 604800 >/dev/null 2>&1; then
+            TLS_STATUS="kept existing $cert"
+            return 0
+        fi
+        if [ "$subject" != "$TLS_SELF" ] || [ "$issuer" != "$TLS_SELF" ]; then
+            TLS_STATUS="WARNING: $cert (subject '$subject') expires within 7 days or has expired; it is not this script's own certificate, so it was left untouched - renew it yourself"
+            return 0
+        fi
+    fi
+    mkdir -p "$TLS_DIR"
+    (
+        umask 077
+        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+            -keyout "$key.tmp" -out "$cert.tmp" -days "$TLS_DAYS" -subj "/CN=localhost" \
+            -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" >/dev/null 2>&1
+    ) || { rm -f "$key.tmp" "$cert.tmp"; echo "FAIL: openssl could not generate the local TLS keypair" >&2; exit 1; }
+    mv "$key.tmp" "$key"
+    mv "$cert.tmp" "$cert"
+    # The key stays private to this user. nginx's master process (root in the
+    # container) reads it before dropping privileges; the cert is public.
+    chmod 600 "$key"
+    chmod 644 "$cert"
+    TLS_STATUS="wrote $key and $cert (self-signed, CN=localhost, $TLS_DAYS days)"
 }
 
 # Pull one value out of a historical compose file, for a stack whose volumes are
@@ -217,6 +263,7 @@ recover_value() {
     esac
 }
 
+TLS_STATUS=""
 case "${1:-}" in
     --self-test) self_test; exit 0 ;;
     --from-git)
@@ -224,17 +271,20 @@ case "${1:-}" in
         write_env recover "$rev"
         echo "Recovered this stack's original values from $rev into .env (mode 600, gitignored)."
         echo "They are the repository's old published fixtures: they protect nothing that is not already public."
+        echo "Local TLS (docker-compose.proxy.yml): $TLS_STATUS"
         exit 0 ;;
     --force) write_env generate ;;
     "")
         if [ -e "$ENV_FILE" ]; then
-            # The generation marker is independent of .env: an installation
-            # that predates it still needs one, and writing it is safe because
-            # write_generation never overwrites an existing value.
+            # The generation marker and the TLS keypair are independent of
+            # .env: an installation that predates them still needs them, and
+            # both helpers leave an existing, valid value alone.
             write_generation
+            write_tls_cert
             echo ".env already exists - keeping it. Use --force to replace it, but note that a stack"
             echo "whose DKG has already run cannot decrypt its volumes with new identities."
             echo "Revocation generation: $ROOT/.secrets/revocation/generation"
+            echo "Local TLS (docker-compose.proxy.yml): $TLS_STATUS"
             exit 0
         fi
         write_env generate ;;
@@ -243,4 +293,7 @@ esac
 
 echo "Wrote $ENV_FILE (mode 600, gitignored): ${#VARS[@]} values for this installation only."
 echo "Wrote $ROOT/.secrets/revocation/generation (gitignored): this deployment's revocation-feed generation."
-echo "docker compose reads it automatically. Nothing was printed here and nothing is committed."
+echo "Local TLS (docker-compose.proxy.yml): $TLS_STATUS"
+echo "  That certificate is self-signed for https://localhost:8443 - local use only. A real deployment"
+echo "  puts its own CA-issued cert.pem/key.pem there instead (docs/DEPLOYMENT.md section 3d)."
+echo "docker compose reads it automatically. Nothing secret was printed here and nothing is committed."

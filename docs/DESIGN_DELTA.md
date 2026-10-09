@@ -1391,3 +1391,40 @@ Item 71 above and the admin-credential residual gap named in item 66 were flagge
     - **Full history, every branch, tag and remote-tracking ref** (157 commits): **60 findings** - 5 age-secret-key + 6 generic-api-key in `docker-compose.yml` (`f2f2dde`..`bc7bfb3`), 2 + 7 in `docker-compose.quorum-3of5.yml` (`ea0e0fe`), 9 generic-api-key in `deploy/kubernetes/base/secrets.example.yaml` (`9f91cb4`..`e8fbccc`, all `REPLACE_ME_*` placeholders), and 31 `jwt` in `tests/fixtures/dpop-contract.json`. Every real one is a value this entry retires; the last commit carrying them on `main` is this entry's parent. (A first pass used `--all`, which also swept five `refs/agents/*` checkpoint commits this coding harness writes into the local clone - they are not repository history and are not on any branch, so the scan is scoped to branches, tags and remotes.)
     - **Tracked tree at this commit**: **36 findings, and no age identity and no bearer token among them** - 6 `REPLACE_ME_*` placeholders in `secrets.example.yaml` (false positives) and 30 JWT-shaped DPoP test vectors.
     - The DPoP fixture entry whose header JWK carries a private `d` is `cases[9]`, id **`A6-jwk-contains-private-key`**, `"expect": "reject"`, requirement "A6 - RFC 9449 4.3(7), a normative MUST: jwk must not contain a private key". It is a **reject case**, exercised by all three runners (`dpop_contract_tests.rs`, `examples/protected-api/test/contract.test.mjs`, and the Python runner).
+
+186. **The documented TLS deployment did not start from a clean checkout. `init-secrets.sh` now creates the TLS keypair, the expired committed certificate is gone, and the proxy subnet is no longer hardcoded.** 2026-10-08.
+
+    *Observed, not inferred*, on `main` `3277c42`, following `docs/OPERATIONS.md` §3 exactly (`init-secrets.sh`, then `docker compose -f docker-compose.yml -f docker-compose.proxy.yml up --wait --build`):
+    - **B1, nginx cannot start on any host.** `nginx -t` in the stack's own `nginx:1.27-alpine` with the committed `nginx.conf` and `certs/` exits 1: `cannot load certificate key "/etc/nginx/certs/key.pem" ... No such file or directory`. The key is gitignored (correctly), and the only instruction for creating it was a comment inside `.gitignore`. QUICKSTART, DEPLOYMENT and OPERATIONS did not mention it.
+    - **B2, the committed `cert.pem` expired 2026-09-30** (`openssl x509 -checkend 0` exits 1). The `.gitignore` command overwrote it anyway, so it never matched any installation's key.
+    - **B3, `Pool overlaps with other one on this address space`.** `docker-compose.proxy.yml` and `docker-compose.lb.yml` hardcoded `172.18.0.0/16`. That is the second subnet in Docker's default pools, typically the first one handed to a user-created network, so any host that has run one other Compose project is likely to hold it already. On the verifying host, another stack's network held it, and all five images built before `up` failed creating the network.
+
+    *Fix.*
+    - `scripts/init-secrets.sh` gains `write_tls_cert`, which runs on every invocation (new `.env`, `--force`, `--from-git`, and the "`.env` already exists" path, so existing installations get it too).
+      - It writes `docker/nginx/certs/key.pem` (600) and `cert.pem` (644): self-signed P-256, `CN=localhost`, SAN `localhost`/`127.0.0.1`, 90 days.
+      - It writes them only when either file is missing, or when the existing pair is the script's own `CN=localhost` certificate and expires within 7 days.
+      - A certificate it did not create is never overwritten, even with `--force`; an expiring one gets a warning.
+    - `docker/nginx/certs/cert.pem` is removed from the tree, `/docker/nginx/certs/*.pem` is ignored, and `docker/nginx/certs/README.md` says what belongs there.
+    - Both overlays read `BROAUTH_PROXY_SUBNET` / `BROAUTH_PROXY_NGINX_IP` / `BROAUTH_PROXY_SERVER_IP` (plus `BROAUTH_PROXY_SERVER_B_IP` for `lb`). The defaults are `10.218.18.0/24`, `.100`, `.101`, `.102`, outside Docker's default pools (`172.17.0.0/12`, `192.168.0.0/16`). `TRUSTED_PROXY_IPS` is taken from the same nginx variable, so the two cannot drift apart.
+    - The old defaults remain one `.env` line away for a stack that already runs on `172.18.0.0/16` (`DEPLOYMENT.md` §3d).
+    - QUICKSTART §3b, DEPLOYMENT §3d and OPERATIONS §3 now describe the TLS path, say plainly that the certificate is for local use only and a real deployment supplies its own, and name both new failure messages.
+
+    *Verified so far.* Four `write_tls_cert` cases against a scratch copy:
+    - generate when absent;
+    - keep a valid own pair (identical sha256);
+    - regenerate the repo's own expired `CN=localhost` cert;
+    - warn and leave untouched an expiring `CN=example.com` pair (identical sha256 for both files).
+
+    `bash -n` and `shellcheck` are clean. `docker compose config` renders the defaults, and an `.env`-style override moves all three addresses and `TRUSTED_PROXY_IPS` together, for both overlays.
+
+    *Falsified from a fresh clone, docs only.* The pushed branch was cloned into a new directory, and only QUICKSTART steps 1, 2, 3 and 3b were followed. Every command exited 0:
+    - `init-secrets.sh` created the keypair;
+    - the plain stack's quickstart printed `signature = VALID`;
+    - `docker compose down`, then the proxy `up --wait --build`, brought nginx up;
+    - `curl --cacert docker/nginx/certs/cert.pem https://localhost:8443/health` returned `{"status":"healthy"}`, with the certificate verified (no `-k`);
+    - `BROAUTH_ISSUER=https://localhost:8443 NODE_EXTRA_CA_CERTS=docker/nginx/certs/cert.pem node examples/quickstart.mjs` printed `signature = VALID (alg EdDSA, kid 1)` and `iss = https://localhost:8443`.
+
+    The only deviations were cloning the branch, and naming the directory something other than `broauth` because a project of that name already existed on the verifying host. Neither supplied knowledge the docs lack.
+
+    **Not shown:** the `lb` overlay and the subnet override were checked only as rendered config, not brought up.
+

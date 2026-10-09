@@ -199,15 +199,10 @@ async fn authorization_code_grant(
     if status != "active" || epoch != code_row.auth_epoch {
         return Err(OidcError::InvalidGrant);
     }
-    let unlocked: bool = sqlx::query_scalar(
-        "SELECT locked_until IS NULL OR locked_until<=now() FROM users WHERE id=$1",
-    )
-    .bind(code_row.user_id)
-    .fetch_one(&mut *tx)
-    .await?;
-    if !unlocked {
-        return Err(OidcError::InvalidGrant);
-    }
+    // No `locked_until` check here (docs/DESIGN_DELTA.md item 188): the
+    // failed-login lock is reached by attempts that prove nothing about this
+    // code, which was issued to the owner after they authenticated. Suspending
+    // it during the lock only blocked the owner's own sign-in to an app.
     let refresh_expires_at = Utc::now() + chrono::Duration::seconds(REFRESH_TOKEN_LIFETIME_SECONDS);
     let refresh_token_id:Uuid=sqlx::query_scalar("INSERT INTO refresh_tokens(user_id,client_id,dpop_jkt,scope,resource,expires_at,auth_epoch) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id")
         .bind(code_row.user_id).bind(&req.client_id).bind(&verified_dpop.jkt).bind(&code_row.scope).bind(&code_row.resource).bind(refresh_expires_at).bind(epoch)
@@ -340,7 +335,7 @@ async fn refresh_token_grant(
     if status != "active" || epoch != refresh_row.auth_epoch {
         return Err(OidcError::InvalidGrant);
     }
-    let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM refresh_tokens r JOIN users u ON u.id=r.user_id WHERE r.id=$1 AND r.revoked_at IS NULL AND r.expires_at>now() AND r.auth_epoch=u.auth_epoch AND (u.locked_until IS NULL OR u.locked_until<=now()))")
+    let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM refresh_tokens r JOIN users u ON u.id=r.user_id WHERE r.id=$1 AND r.revoked_at IS NULL AND r.expires_at>now() AND r.auth_epoch=u.auth_epoch)")
         .bind(refresh_token_id).fetch_one(&mut *tx).await?;
     if !valid {
         return Err(OidcError::InvalidGrant);

@@ -877,7 +877,7 @@ async fn failed_login_lock_does_not_invalidate_existing_grants(pool: PgPool) {
     let email = "lock-existing@example.test";
     let password = b"lock existing test password";
     register_user(&app, email, password).await;
-    let (session, _key) = login_user(&app, email, password).await;
+    let (session, key) = login_user(&app, email, password).await;
     let epoch_before: i64 = sqlx::query_scalar("SELECT auth_epoch FROM users WHERE email=$1")
         .bind(email)
         .fetch_one(&pool)
@@ -907,6 +907,16 @@ async fn failed_login_lock_does_not_invalidate_existing_grants(pool: PgPool) {
             .await
             .unwrap();
     assert!(!revoked, "the owner's existing session must not be revoked");
+    // The property, not just the mechanism: the account is now locked, and
+    // the owner's session still works.
+    let proof = create_dpop_proof_with_ath(&key, "GET", "https://broauth.test/v1/me", &session);
+    assert_eq!(
+        send_bearer(&app, "GET", "/v1/me", None, Some(&proof), Some(&session))
+            .await
+            .0,
+        StatusCode::OK,
+        "the owner's existing session must keep working while the account is locked"
+    );
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
             "SELECT count(*) FROM revocation_events WHERE event_type='account_locked'"

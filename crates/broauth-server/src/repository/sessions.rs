@@ -58,7 +58,7 @@ impl<'a> SessionRepository<'a> {
     /// expired-but-not-yet-garbage-collected row must never be treated as
     /// authenticating.
     pub async fn find_active_by_id(&self, id: Uuid) -> Result<Option<SessionRow>, sqlx::Error> {
-        sqlx::query_as::<_, SessionRow>("SELECT s.id,s.user_id,s.dpop_jkt,s.expires_at,s.revoked_at,s.audience,s.auth_epoch,s.refresh_token_id FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=$1 AND s.revoked_at IS NULL AND s.expires_at>now() AND u.account_status='active' AND s.auth_epoch=u.auth_epoch AND (u.locked_until IS NULL OR u.locked_until<=now())").bind(id)
+        sqlx::query_as::<_, SessionRow>("SELECT s.id,s.user_id,s.dpop_jkt,s.expires_at,s.revoked_at,s.audience,s.auth_epoch,s.refresh_token_id FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=$1 AND s.revoked_at IS NULL AND s.expires_at>now() AND u.account_status='active' AND s.auth_epoch=u.auth_epoch").bind(id)
         .fetch_optional(self.pool)
         .await
     }

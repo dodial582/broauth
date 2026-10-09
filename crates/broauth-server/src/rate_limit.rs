@@ -541,11 +541,37 @@ pub fn resolve_client_ip(
 }
 
 /// One `X-Forwarded-For` entry, as the canonical client address.
+///
+/// Accepted forms, decided in this order:
+/// 1. a bare address - IPv4, or IPv6 written unbracketed (it contains
+///    colons, so it is tried first and never read as address-plus-port);
+/// 2. `[IPv6]:port` - bracketed, as AWS ALB writes it with
+///    `routing.http.xff_client_port.enabled`;
+/// 3. `IPv4:port` - exactly one colon, as ALB writes IPv4 with a port.
+///
+/// The port is the client's ephemeral source port: it is discarded and
+/// never keyed. Anything else is malformed (`None`), and the caller falls
+/// back to the direct peer.
 fn parse_forwarded_hop(hop: &str) -> Option<IpAddr> {
-    hop.trim()
-        .parse::<IpAddr>()
-        .ok()
-        .map(|ip| ip.to_canonical())
+    let hop = hop.trim();
+    let ip = if let Ok(ip) = hop.parse::<IpAddr>() {
+        ip
+    } else if hop.starts_with('[') {
+        hop.parse::<std::net::SocketAddrV6>()
+            .ok()?
+            .ip()
+            .to_owned()
+            .into()
+    } else if hop.matches(':').count() == 1 {
+        hop.parse::<std::net::SocketAddrV4>()
+            .ok()?
+            .ip()
+            .to_owned()
+            .into()
+    } else {
+        return None;
+    };
+    Some(ip.to_canonical())
 }
 
 /// The per-client bucket's actual key material for `ip` - IPv4 addresses
@@ -1196,6 +1222,63 @@ mod tests {
             resolve_client_ip(ip(10, 0, 0, 1), &headers, &networks, 1),
             ip(203, 0, 113, 9)
         );
+    }
+
+    fn resolve_one_hop(value: &'static str) -> IpAddr {
+        let proxy = ip(10, 0, 0, 1);
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", HeaderValue::from_static(value));
+        resolve_client_ip(proxy, &headers, &[proxy.into()], 1)
+    }
+
+    /// AWS ALB with `routing.http.xff_client_port.enabled` appends
+    /// `ip:port` (IPv4) or `[ip]:port` (IPv6). The port is the client's
+    /// ephemeral source port: discarded, never part of the bucket.
+    #[test]
+    fn alb_client_port_form_resolves_to_the_address() {
+        assert_eq!(
+            resolve_one_hop("198.51.100.77, 203.0.113.7:51234"),
+            ip(203, 0, 113, 7)
+        );
+        assert_eq!(
+            resolve_one_hop("203.0.113.7:51234"),
+            resolve_one_hop("203.0.113.7:443"),
+            "two connections from one client differ only in source port: one bucket"
+        );
+        let v6: IpAddr = "2001:db8::7".parse().unwrap_or(ip(0, 0, 0, 0));
+        assert_eq!(resolve_one_hop("[2001:db8::7]:443"), v6);
+        assert_eq!(
+            resolve_one_hop("[::ffff:203.0.113.7]:443"),
+            ip(203, 0, 113, 7),
+            "a bracketed v4-mapped address with a port is still the IPv4 client"
+        );
+    }
+
+    /// The disambiguation rule's edges: a bare (unbracketed) IPv6 address is
+    /// an address, never address-plus-port; anything that is neither a bare
+    /// address, `[v6]:port` nor `v4:port` with a valid port is malformed and
+    /// falls back to the direct peer.
+    #[test]
+    fn client_port_form_edges() {
+        let v6: IpAddr = "2001:db8::7".parse().unwrap_or(ip(0, 0, 0, 0));
+        assert_eq!(resolve_one_hop("2001:db8::7"), v6);
+        let proxy = ip(10, 0, 0, 1);
+        for malformed in [
+            "203.0.113.7:",
+            "203.0.113.7:99999",
+            "203.0.113.7:80:80",
+            "[2001:db8::7]",
+            "[2001:db8::7]:",
+            "2001:db8::7]:443",
+            "[203.0.113.7]:443",
+            "[2001:db8::7]:443x",
+        ] {
+            assert_eq!(
+                resolve_one_hop(malformed),
+                proxy,
+                "{malformed:?} must be malformed"
+            );
+        }
     }
 
     #[test]

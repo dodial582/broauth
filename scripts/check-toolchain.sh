@@ -14,7 +14,8 @@
 #   1. rust-toolchain.toml sets `channel = "<X.Y.Z>"` - an exact version.
 #   2. Every `dtolnay/rust-toolchain` step in .github/workflows names that
 #      version through its explicit toolchain input. Action code is separately
-#      pinned by check-action-pins.py. Only fuzz may request nightly.
+#      pinned by check-action-pins.py. Only fuzz may request a date-pinned
+#      nightly (`nightly-YYYY-MM-DD`); the floating `nightly` channel is refused.
 #   3. Every Dockerfile `FROM rust:...` uses `rust:<X.Y.Z>-...`.
 #   4. Every Dockerfile `FROM` (other than a named build stage) is pinned by
 #      `@sha256:` digest.
@@ -52,7 +53,7 @@ for wf in sorted(glob.glob(".github/workflows/*.yml")):
         block = "\n".join(lines[i + 1:i + 6])
         t = re.search(r'toolchain:\s*"?([0-9A-Za-z.\-]+)"?', block)
         got = t.group(1) if t else ref
-        if got == "nightly" and job == "fuzz":
+        if job == "fuzz" and re.fullmatch(r"nightly-\d{4}-\d{2}-\d{2}", got):
             continue
         if got != want:
             fail.append(f"{where}: toolchain {got!r}, rust-toolchain.toml says {want!r}")
@@ -82,6 +83,6 @@ for f in fail:
     print("FAIL: " + f, file=sys.stderr)
 if fail:
     sys.exit(1)
-print(f"==> OK: toolchain {want} in {steps} workflow steps (nightly only for fuzz) and every "
+print(f"==> OK: toolchain {want} in {steps} workflow steps (date-pinned nightly only for fuzz) and every "
       f"rust builder; every FROM in {len(dockerfiles)} Dockerfiles pinned by digest")
 PY

@@ -93,6 +93,12 @@ investigated, not silently retried.
   (this base's default) every client shares the ingress pod's rate-limit
   bucket, and the setting cannot express the ingress's changing pod IP. Open
   defect; the digests were not re-pinned;*
+  *update 2026-10-09 (`docs/DESIGN_DELTA.md` #187): the coordinator source now
+  accepts a CIDR in `TRUSTED_PROXY_IPS` (so an exclusive ingress-controller pod
+  range can be named) and requires `TRUSTED_PROXY_HOPS` alongside it - `1` for
+  ingress-nginx alone, `2` with a cloud load balancer in front. The base keeps
+  both unset; uncomment `TRUSTED_PROXY_HOPS` in `configmap.yaml` together with
+  `TRUSTED_PROXY_IPS`. The pinned digests predate this and do not have it;*
   saturation/peak capacity (per-IP rate limiting blocks single-source
   saturation, so `resources` limits are a safety envelope, not a measured
   ceiling); Postgres HA; recovery/DR drills; and **your** cluster's CNI,

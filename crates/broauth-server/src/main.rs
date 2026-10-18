@@ -1,5 +1,4 @@
 use std::env;
-use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -50,25 +49,51 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(300);
-    // Comma-separated proxy IPs this deployment's own reverse proxy is
-    // reachable from - empty by default, meaning `rate_limit::resolve_client_ip`
-    // never trusts `X-Forwarded-For` and always uses the real TCP peer
-    // address. Malformed entries are dropped rather than failing startup -
-    // a typo here should degrade to "ignore this one address", not take the
-    // whole process down.
-    let trusted_proxy_ips: Vec<IpAddr> = env::var("TRUSTED_PROXY_IPS")
-        .unwrap_or_default()
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .filter_map(|s| s.parse().ok())
-        .collect();
+    // Comma-separated addresses or CIDR networks this deployment's own
+    // reverse proxies connect from - empty by default, meaning
+    // `rate_limit::resolve_client_ip` never reads `X-Forwarded-For` and
+    // always uses the real TCP peer address. A malformed or empty entry, or
+    // a `/0` network, refuses startup: this decides whose header may choose
+    // a client's rate-limit bucket, so a typo must not silently narrow or
+    // widen that trust.
+    let trusted_proxy_ips = broauth_server::rate_limit::parse_trusted_proxy_networks(
+        &env::var("TRUSTED_PROXY_IPS").unwrap_or_default(),
+    )?;
+    // How many appending proxies stand in front of this coordinator - the
+    // client is that many entries from the right of `X-Forwarded-For`.
+    // Required whenever TRUSTED_PROXY_IPS is set; a value that is not an
+    // integer from 1 to 8, or one set while TRUSTED_PROXY_IPS is empty, also
+    // refuses startup: a wrong count hands the rate-limit bucket to the
+    // wrong entry, so it is never guessed.
+    let trusted_proxy_hops = broauth_server::rate_limit::parse_trusted_proxy_hops(
+        env::var_os("TRUSTED_PROXY_HOPS")
+            .map(|v| v.to_string_lossy().into_owned())
+            .as_deref(),
+        !trusted_proxy_ips.is_empty(),
+    )?;
+    // Logged once, before anything else can fail, so an operator sees what
+    // the coordinator will believe about client addresses. Only networks, the
+    // hop count and the bind address: nothing here is secret.
+    if trusted_proxy_ips.is_empty() {
+        tracing::info!(
+            bind_addr = %bind_addr,
+            "trusted proxy configuration: none - X-Forwarded-For is ignored; the TCP peer is the client"
+        );
+    } else {
+        let networks: Vec<String> = trusted_proxy_ips.iter().map(ToString::to_string).collect();
+        tracing::info!(
+            trusted_proxy_networks = %networks.join(", "),
+            trusted_proxy_hops,
+            bind_addr = %bind_addr,
+            "trusted proxy configuration"
+        );
+    }
     // Comma-separated full origins (`https://app.example.com`) a real SPA
     // relying party's browser-side `fetch` is allowed to call the OIDC API
     // surface from cross-origin - empty by default, meaning no cross-origin
     // browser request succeeds until a deployment names its own RPs here.
-    // Malformed/empty entries are dropped rather than failing startup, same
-    // reasoning as `trusted_proxy_ips` above.
+    // Malformed/empty entries are dropped rather than failing startup: an
+    // unusable origin only fails closed (that origin is not allowed).
     let cors_allowed_origins: Vec<String> = env::var("CORS_ALLOWED_ORIGINS")
         .unwrap_or_default()
         .split(',')
@@ -217,6 +242,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         dpop_validity_seconds,
         dpop_prune_interval_seconds,
         trusted_proxy_ips: Arc::new(trusted_proxy_ips),
+        trusted_proxy_hops,
         cors_allowed_origins: Arc::new(cors_allowed_origins),
         rate_limits: broauth_server::rate_limit::RateLimitConfig::from_env(),
     };

@@ -289,8 +289,11 @@ jobs:
         with:
           toolchain: "1.98.1" # = rust-toolchain.toml (scripts/check-toolchain.sh)
       - name: install cargo-deny
-        run: cargo install cargo-deny --locked
-      - run: cargo deny check
+        run: cargo install cargo-deny --version 0.20.2 --locked
+      - name: licenses, bans and sources for the production workspace
+        run: cargo deny --locked check bans licenses sources
+      - name: RustSec advisories for every committed lockfile
+        run: ./scripts/check-rustsec-advisories.sh
 
   # The Kubernetes base manifests are exercised by no test: cargo test does not
   # touch them and the full scripts/k8s-validate.sh needs a live cluster. A live
@@ -319,32 +322,39 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@be39649afda95dbf70f87cce95f68b8d5797b296 # nightly action code; compiler remains nightly
         with:
-          toolchain: nightly
+          toolchain: nightly-2026-08-24
       - name: install cargo-fuzz
-        run: cargo +nightly install cargo-fuzz --locked
+        run: cargo +nightly-2026-08-24 install cargo-fuzz --version 0.13.2 --locked
+      - name: committed fuzz lockfiles resolve without mutation
+        run: |
+          for manifest in crates/*/fuzz/Cargo.toml; do
+            cargo +nightly-2026-08-24 metadata --locked --format-version 1 --manifest-path "$manifest" >/dev/null
+          done
       - name: broauth-token fuzz targets
         working-directory: crates/broauth-token
         run: |
-          cargo +nightly fuzz run dpop_proof -- -max_total_time=60
-          cargo +nightly fuzz run jws_verify -- -max_total_time=60
-          cargo +nightly fuzz run verifier_registry_kid_dispatch -- -max_total_time=60
+          cargo +nightly-2026-08-24 fuzz run dpop_proof -- -max_total_time=60
+          cargo +nightly-2026-08-24 fuzz run jws_verify -- -max_total_time=60
+          cargo +nightly-2026-08-24 fuzz run verifier_registry_kid_dispatch -- -max_total_time=60
       - name: broauth-server fuzz targets
         working-directory: crates/broauth-server
         run: |
-          cargo +nightly fuzz run authorize_params -- -max_total_time=60
-          cargo +nightly fuzz run token_request -- -max_total_time=60
-          cargo +nightly fuzz run register_client_request -- -max_total_time=60
+          cargo +nightly-2026-08-24 fuzz run authorize_params -- -max_total_time=60
+          cargo +nightly-2026-08-24 fuzz run token_request -- -max_total_time=60
+          cargo +nightly-2026-08-24 fuzz run register_client_request -- -max_total_time=60
       - name: broauth-opaque fuzz targets
         working-directory: crates/broauth-opaque
         run: |
-          cargo +nightly fuzz run registration_request -- -max_total_time=60
-          cargo +nightly fuzz run registration_upload -- -max_total_time=60
-          cargo +nightly fuzz run credential_request -- -max_total_time=60
-          cargo +nightly fuzz run credential_finalization -- -max_total_time=60
+          cargo +nightly-2026-08-24 fuzz run registration_request -- -max_total_time=60
+          cargo +nightly-2026-08-24 fuzz run registration_upload -- -max_total_time=60
+          cargo +nightly-2026-08-24 fuzz run credential_request -- -max_total_time=60
+          cargo +nightly-2026-08-24 fuzz run credential_finalization -- -max_total_time=60
       - name: broauth-frost fuzz targets
         working-directory: crates/broauth-frost
         run: |
-          cargo +nightly fuzz run frost_wire_formats -- -max_total_time=60
+          cargo +nightly-2026-08-24 fuzz run frost_wire_formats -- -max_total_time=60
+      - name: fuzzing did not rewrite a committed lockfile
+        run: git diff --exit-code -- crates/*/fuzz/Cargo.lock
 
   wasm:
     name: broauth-web (wasm32 clippy + committed-bundle drift check + headless-Chrome tests)
@@ -419,6 +429,23 @@ jobs:
   # Falsified locally (never in CI; see docs/CI_FALSIFICATION_PLAN.md): a bare
   # #[ignore], an empty reason, a broken classifier, and a zero-file scan each
   # turn it red.
+  # scripts/lib/preflight-disk.sh only helps if it is called. ENOSPC during a
+  # cargo build surfaces as ~20 linker errors that read like a code defect, and
+  # was twice diagnosed as one (DESIGN_DELTA #190's sibling finding, 2026-10-05).
+  # This asserts that every check script invoking cargo calls require_disk, and
+  # it fails if the scan finds nothing to assert - the same run-shape discipline
+  # as check-policy-sandbox.sh. Falsified: deleting the require_disk call from
+  # check-policy-sandbox.sh turns this red; `--self-test` proves it can.
+  disk-preflight:
+    name: every cargo-running check script has a disk preflight
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: the assertion can fail
+        run: ./scripts/check-disk-preflight.sh --self-test
+      - name: every cargo-running check script calls require_disk
+        run: ./scripts/check-disk-preflight.sh
+
   ignore-reasons:
     name: "every #[ignore] carries a reason"
     runs-on: ubuntu-latest

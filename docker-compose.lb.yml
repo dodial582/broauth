@@ -46,6 +46,7 @@ services:
     environment:
       ISSUER_URL: https://localhost:8443
       TRUSTED_PROXY_IPS: ${BROAUTH_PROXY_NGINX_IP:-10.218.18.100}
+      TRUSTED_PROXY_HOPS: "1"
     networks:
       default:
         ipv4_address: ${BROAUTH_PROXY_SERVER_IP:-10.218.18.101}
@@ -60,6 +61,7 @@ services:
       BIND_ADDR: 0.0.0.0:8080
       ISSUER_URL: https://localhost:8443
       TRUSTED_PROXY_IPS: ${BROAUTH_PROXY_NGINX_IP:-10.218.18.100}
+      TRUSTED_PROXY_HOPS: "1"
       BROAUTH_AGE_IDENTITY: ${BROAUTH_AGE_IDENTITY:?must be the broauth-server (coordinator) identity, not a signer's}
       RUST_LOG: info
     # Published so the drill can scrape THIS replica's own metrics

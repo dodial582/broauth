@@ -1,4 +1,5 @@
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
@@ -38,6 +39,50 @@ fn opaque_path(secrets_dir: &Path) -> PathBuf {
     secrets_dir.join("opaque-server-config.age")
 }
 
+fn decode_opaque_config(
+    ciphertext: &[u8],
+    identity: &age::x25519::Identity,
+) -> Result<OpaqueServerConfig, ServerError> {
+    let plaintext = age::decrypt(identity, ciphertext)
+        .map_err(|e| ServerError::Internal(format!("cannot decrypt opaque config: {e}")))?;
+    Ok(OpaqueServerConfig::deserialize(&plaintext)?)
+}
+
+/// Loads the persisted OPAQUE server config, or generates and publishes one
+/// if - and only if - none exists yet.
+///
+/// Every registered user's credential depends on this one config, and
+/// OPAQUE has no way to re-derive or import them, so it must never be
+/// replaced. Two rules follow. Generation happens only on `NotFound`: any
+/// other read error refuses startup rather than overwriting an existing
+/// config. And publication is create-only (`write_once_durably`): when
+/// several coordinators start together on a fresh volume, the first
+/// complete file wins and every process reloads and uses that one, instead
+/// of each truncating and rewriting the file and serving its own config.
+fn load_or_generate_opaque_config(
+    secrets_dir: &Path,
+    identity: &age::x25519::Identity,
+) -> Result<OpaqueServerConfig, ServerError> {
+    let path = opaque_path(secrets_dir);
+    match broauth_durable_file::read_published(&path) {
+        Ok(ciphertext) => decode_opaque_config(&ciphertext, identity),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let candidate = OpaqueServerConfig::generate(&mut rand::rngs::OsRng);
+            let ciphertext = age::encrypt(&identity.to_public(), &candidate.serialize())
+                .map_err(|e| ServerError::Internal(format!("cannot encrypt opaque config: {e}")))?;
+            broauth_durable_file::write_once_durably(&path, &ciphertext, 0o600)
+                .map_err(|e| ServerError::Internal(format!("cannot publish opaque config: {e}")))?;
+            let published = broauth_durable_file::read_published(&path).map_err(|e| {
+                ServerError::Internal(format!("cannot read published opaque config: {e}"))
+            })?;
+            decode_opaque_config(&published, identity)
+        }
+        Err(e) => Err(ServerError::Internal(format!(
+            "cannot read opaque config: {e}"
+        ))),
+    }
+}
+
 fn signers_path(secrets_dir: &Path) -> PathBuf {
     secrets_dir.join("signers.json")
 }
@@ -74,21 +119,7 @@ pub fn load(
     fs::create_dir_all(secrets_dir)
         .map_err(|e| ServerError::Internal(format!("cannot create secrets dir: {e}")))?;
 
-    let opaque_server_config = match fs::read(opaque_path(secrets_dir)) {
-        Ok(ciphertext) => {
-            let plaintext = age::decrypt(at_rest_identity, &ciphertext)
-                .map_err(|e| ServerError::Internal(format!("cannot decrypt opaque config: {e}")))?;
-            OpaqueServerConfig::deserialize(&plaintext)?
-        }
-        Err(_) => {
-            let config = OpaqueServerConfig::generate(&mut rand::rngs::OsRng);
-            let ciphertext = age::encrypt(&at_rest_identity.to_public(), &config.serialize())
-                .map_err(|e| ServerError::Internal(format!("cannot encrypt opaque config: {e}")))?;
-            fs::write(opaque_path(secrets_dir), ciphertext)
-                .map_err(|e| ServerError::Internal(format!("cannot write opaque config: {e}")))?;
-            config
-        }
-    };
+    let opaque_server_config = load_or_generate_opaque_config(secrets_dir, at_rest_identity)?;
 
     let signers_bytes = fs::read(signers_path(secrets_dir)).map_err(|e| {
         ServerError::Internal(format!(

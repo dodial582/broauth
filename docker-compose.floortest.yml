@@ -33,5 +33,6 @@ services:
   broauth-server:
     environment:
       TRUSTED_PROXY_IPS: "172.18.0.1"
+      TRUSTED_PROXY_HOPS: "1"
       SERVICE_EXPENSIVE_CAPACITY: "200000"
       SERVICE_EXPENSIVE_REFILL_PER_SECOND: "20000"

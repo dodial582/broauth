@@ -79,6 +79,11 @@ spec:
             - { name: BROAUTH_AGE_IDENTITY, valueFrom: { secretKeyRef: { name: broauth-coordinator, key: age-identity } } }
             - { name: ISSUER_URL, valueFrom: { configMapKeyRef: { name: broauth-config, key: ISSUER_URL } } }
             - { name: TRUSTED_PROXY_IPS, valueFrom: { configMapKeyRef: { name: broauth-config, key: TRUSTED_PROXY_IPS } } }
+            # Optional reference: the key is absent from the base (no proxy is
+            # trusted there), so the variable stays unset and the server starts.
+            # Add TRUSTED_PROXY_HOPS to the ConfigMap together with
+            # TRUSTED_PROXY_IPS - the server refuses either without the other.
+            - { name: TRUSTED_PROXY_HOPS, valueFrom: { configMapKeyRef: { name: broauth-config, key: TRUSTED_PROXY_HOPS, optional: true } } }
             - { name: CORS_ALLOWED_ORIGINS, valueFrom: { configMapKeyRef: { name: broauth-config, key: CORS_ALLOWED_ORIGINS } } }
             # Revocation feed. The token is OPTIONAL and empty by default, so
             # GET /v1/oidc/revocations stays 404 until an operator puts a

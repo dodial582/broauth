@@ -35,6 +35,7 @@ async fn test_app(pool: PgPool, cors_allowed_origins: Vec<String>) -> Router {
         dpop_validity_seconds: 60,
         dpop_prune_interval_seconds: 300,
         trusted_proxy_ips: Arc::new(Vec::new()),
+        trusted_proxy_hops: 1,
         cors_allowed_origins: Arc::new(cors_allowed_origins),
         rate_limits: broauth_server::rate_limit::RateLimitConfig::default(),
     })

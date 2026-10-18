@@ -60,11 +60,15 @@
 //! `resolve_client_ip` derives the IP from the real TCP peer
 //! (`ConnectInfo<SocketAddr>`, populated by `into_make_service_with_connect_info`
 //! in `main.rs`) by default; a `X-Forwarded-For` header is honored only
-//! when the peer itself is in `AppState::trusted_proxy_ips` (empty by
-//! default, since no reverse-proxy deployment exists for this project
-//! yet) - an arbitrary client cannot forge that header to land in someone
-//! else's bucket or dodge its own, unless this deployment explicitly
-//! names its own proxy's address.
+//! when the direct peer is in `AppState::trusted_proxy_ips` (addresses or
+//! CIDR networks, empty by default). The client is then the entry
+//! `AppState::trusted_proxy_hops` places from the right (default 1): each
+//! appending proxy adds exactly one entry, so position - not whether an
+//! address happens to fall inside a trusted network - identifies the
+//! client, and whatever the client wrote further left never chooses its
+//! bucket. Every proxy must append the address it observed (or overwrite
+//! the header); one that forwards a client-supplied header unchanged is not
+//! a trustworthy proxy for this purpose.
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 
 use axum::extract::{ConnectInfo, MatchedPath, Request, State};
@@ -379,28 +383,206 @@ pub async fn client_dimension_admits(
     Ok(count <= limit)
 }
 
-/// Resolves the address a rate-limit bucket should be keyed on. Uses the
-/// real TCP peer by default; only honors `X-Forwarded-For` when `peer`
-/// itself is a configured trusted proxy, and then only takes the
-/// leftmost/first entry (the original client, in the standard single-hop
-/// `client, proxy1` convention) - deliberately doesn't attempt to walk a
-/// multi-proxy chain, since no reverse-proxy deployment exists for this
-/// project yet to validate that against (docs/PRODUCTION_READINESS.md
-/// area S). An untrusted peer's forwarded header is ignored outright,
-/// which is what actually closes the spoofing bypass: without this
-/// check, any client could set `X-Forwarded-For` to someone else's IP and
-/// either dodge its own budget or exhaust a victim's.
-pub fn resolve_client_ip(peer: IpAddr, headers: &HeaderMap, trusted_proxies: &[IpAddr]) -> IpAddr {
-    if trusted_proxies.contains(&peer)
-        && let Some(client) = headers
-            .get("x-forwarded-for")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|forwarded| forwarded.split(',').next())
-            .and_then(|s| s.trim().parse::<IpAddr>().ok())
-    {
-        return client;
+/// Parses `TRUSTED_PROXY_IPS`: comma-separated addresses or CIDR networks.
+/// Every entry must parse. A malformed or empty entry, a network that
+/// covers every address (`/0`), or a network with host bits set
+/// (`10.0.0.1/8`) is an error rather than being dropped or widened: this
+/// setting decides whose `X-Forwarded-For` may choose a rate-limit bucket,
+/// and a typo must not silently narrow or widen that trust.
+pub fn parse_trusted_proxy_networks(raw: &str) -> Result<Vec<ipnet::IpNet>, String> {
+    if raw.trim().is_empty() {
+        return Ok(Vec::new());
     }
-    peer
+    raw.split(',')
+        .map(str::trim)
+        .map(|entry| {
+            if entry.is_empty() {
+                return Err("TRUSTED_PROXY_IPS contains an empty entry".to_string());
+            }
+            let network = if entry.contains('/') {
+                entry
+                    .parse::<ipnet::IpNet>()
+                    .map_err(|_| format!("invalid TRUSTED_PROXY_IPS entry: {entry}"))?
+            } else {
+                ipnet::IpNet::from(
+                    entry
+                        .parse::<IpAddr>()
+                        .map_err(|_| format!("invalid TRUSTED_PROXY_IPS entry: {entry}"))?,
+                )
+            };
+            // A v4-mapped entry (`::ffff:10.0.0.1`, `::ffff:10.0.0.0/104`) names
+            // IPv4 hosts; peers and hops are compared in canonical (IPv4) form,
+            // so the entry must be too or it would silently never match.
+            let network = match network {
+                ipnet::IpNet::V6(v6) if v6.prefix_len() >= 96 => match v6.addr().to_ipv4_mapped() {
+                    Some(v4) => ipnet::Ipv4Net::new(v4, v6.prefix_len() - 96)
+                        .map(ipnet::IpNet::V4)
+                        .map_err(|_| format!("invalid TRUSTED_PROXY_IPS entry: {entry}"))?,
+                    None => network,
+                },
+                other => other,
+            };
+            if network.prefix_len() == 0 {
+                return Err(format!(
+                    "TRUSTED_PROXY_IPS entry {entry} would trust every address"
+                ));
+            }
+            // `10.0.0.1/8` would trust all of 10/8; it is ambiguous between
+            // one host and the network, so say both and refuse.
+            if network.addr() != network.network() {
+                return Err(format!(
+                    "TRUSTED_PROXY_IPS entry {entry} has host bits set: write {} for the \
+                     whole network or {} for the single host",
+                    network.trunc(),
+                    network.addr()
+                ));
+            }
+            Ok(network)
+        })
+        .collect()
+}
+
+/// The hop count held when no proxy is trusted. It is never used then:
+/// `resolve_client_ip` does not read `X-Forwarded-For` from an untrusted peer.
+pub const DEFAULT_TRUSTED_PROXY_HOPS: usize = 1;
+/// Upper bound on `TRUSTED_PROXY_HOPS`. A longer chain is far more likely a
+/// typo than a real topology, and a wrong count misattributes clients.
+pub const MAX_TRUSTED_PROXY_HOPS: usize = 8;
+
+/// Parses `TRUSTED_PROXY_HOPS`: how many appending proxies stand between
+/// the client and the coordinator.
+///
+/// It is **required** whenever `TRUSTED_PROXY_IPS` is non-empty. There is no
+/// safe default: assuming one proxy behind a two-proxy chain silently keys
+/// every client on the inner proxy's address. A value that is not an
+/// integer in `1..=MAX_TRUSTED_PROXY_HOPS`, a missing value while proxies
+/// are trusted, or a value set while none are, is an error - a wrong count
+/// hands the bucket to the wrong entry, so it must not be guessed at or
+/// ignored.
+pub fn parse_trusted_proxy_hops(
+    raw: Option<&str>,
+    trusted_proxies_configured: bool,
+) -> Result<usize, String> {
+    let Some(raw) = raw else {
+        if trusted_proxies_configured {
+            return Err(
+                "TRUSTED_PROXY_IPS is set but TRUSTED_PROXY_HOPS is not: set it to the number of \
+                 appending proxies in front of this coordinator (1 for a single proxy)"
+                    .to_string(),
+            );
+        }
+        return Ok(DEFAULT_TRUSTED_PROXY_HOPS);
+    };
+    if !trusted_proxies_configured {
+        return Err(
+            "TRUSTED_PROXY_HOPS is set but TRUSTED_PROXY_IPS is empty: no forwarded address \
+             would ever be honored"
+                .to_string(),
+        );
+    }
+    match raw.trim().parse::<usize>() {
+        Ok(hops) if (1..=MAX_TRUSTED_PROXY_HOPS).contains(&hops) => Ok(hops),
+        _ => Err(format!(
+            "invalid TRUSTED_PROXY_HOPS {raw:?}: must be an integer from 1 to {MAX_TRUSTED_PROXY_HOPS}"
+        )),
+    }
+}
+
+/// Resolves the address a rate-limit bucket should be keyed on.
+///
+/// Uses the real TCP peer unless that peer is a configured trusted proxy;
+/// an untrusted peer's `X-Forwarded-For` is ignored outright.
+///
+/// For a trusted peer, the client is selected by position. Each of the
+/// `trusted_hops` appending proxies adds exactly one entry - the address it
+/// observed - so the client is the `trusted_hops`-th entry from the right,
+/// and everything to its left was written by the client and never chooses
+/// the bucket. Position, not network membership, picks the client: a client
+/// whose own address falls inside a trusted network (a VPC where the load
+/// balancer and internal callers share one CIDR) is still recognized as the
+/// client rather than skipped over to the value it forged.
+///
+/// The `trusted_hops - 1` entries to the client's right were added by inner
+/// proxies, so each must be a trusted address; if one is not, the request
+/// did not arrive through the configured chain (for example it skipped an
+/// outer proxy), and the peer is used instead.
+///
+/// Also falls back to the direct peer when the header is absent, repeated
+/// (two headers cannot be ordered reliably), not valid UTF-8, shorter than
+/// `trusted_hops`, or malformed at any position it reads.
+///
+/// Not closed here, by design: a client that can connect to the coordinator
+/// directly from inside a trusted network is itself a trusted peer and can
+/// write the header. Only network isolation between clients and the
+/// coordinator closes that.
+pub fn resolve_client_ip(
+    peer: IpAddr,
+    headers: &HeaderMap,
+    trusted_proxies: &[ipnet::IpNet],
+    trusted_hops: usize,
+) -> IpAddr {
+    // Compare and key in canonical form: a dual-stack `[::]` socket reports an
+    // IPv4 peer as `::ffff:a.b.c.d`, and a proxy may write a hop either way.
+    let peer = peer.to_canonical();
+    let is_trusted = |ip: IpAddr| trusted_proxies.iter().any(|network| network.contains(&ip));
+    if trusted_hops == 0 || !is_trusted(peer) {
+        return peer;
+    }
+    let mut values = headers.get_all("x-forwarded-for").iter();
+    let Some(value) = values.next() else {
+        return peer;
+    };
+    if values.next().is_some() {
+        return peer;
+    }
+    let Ok(value) = value.to_str() else {
+        return peer;
+    };
+    let mut from_right = value.split(',').rev();
+    for _ in 1..trusted_hops {
+        match from_right.next().and_then(parse_forwarded_hop) {
+            Some(inner_proxy) if is_trusted(inner_proxy) => {}
+            _ => return peer,
+        }
+    }
+    from_right
+        .next()
+        .and_then(parse_forwarded_hop)
+        .unwrap_or(peer)
+}
+
+/// One `X-Forwarded-For` entry, as the canonical client address.
+///
+/// Accepted forms, decided in this order:
+/// 1. a bare address - IPv4, or IPv6 written unbracketed (it contains
+///    colons, so it is tried first and never read as address-plus-port);
+/// 2. `[IPv6]:port` - bracketed, as AWS ALB writes it with
+///    `routing.http.xff_client_port.enabled`;
+/// 3. `IPv4:port` - exactly one colon, as ALB writes IPv4 with a port.
+///
+/// The port is the client's ephemeral source port: it is discarded and
+/// never keyed. Anything else is malformed (`None`), and the caller falls
+/// back to the direct peer.
+fn parse_forwarded_hop(hop: &str) -> Option<IpAddr> {
+    let hop = hop.trim();
+    let ip = if let Ok(ip) = hop.parse::<IpAddr>() {
+        ip
+    } else if hop.starts_with('[') {
+        hop.parse::<std::net::SocketAddrV6>()
+            .ok()?
+            .ip()
+            .to_owned()
+            .into()
+    } else if hop.matches(':').count() == 1 {
+        hop.parse::<std::net::SocketAddrV4>()
+            .ok()?
+            .ip()
+            .to_owned()
+            .into()
+    } else {
+        return None;
+    };
+    Some(ip.to_canonical())
 }
 
 /// The per-client bucket's actual key material for `ip` - IPv4 addresses
@@ -417,7 +599,10 @@ pub fn resolve_client_ip(peer: IpAddr, headers: &HeaderMap, trusted_proxies: &[I
 /// `client_id` dimensions, not this one, are what `docs/RATE_LIMITING_DECISIONS.md`
 /// relies on for any actor-targeted guarantee.
 pub fn ip_bucket_key(ip: IpAddr) -> String {
-    match ip {
+    // A v4-mapped address (`::ffff:a.b.c.d`, how a dual-stack `[::]` socket
+    // reports IPv4 peers) is an IPv4 client. Masked as IPv6 it would land in
+    // `::/64` together with every other IPv4 client.
+    match ip.to_canonical() {
         IpAddr::V4(v4) => v4.to_string(),
         IpAddr::V6(v6) => {
             let segments = v6.segments();
@@ -525,7 +710,12 @@ pub async fn login_tier(
     request: Request,
     next: Next,
 ) -> Response {
-    let client_ip = resolve_client_ip(peer.ip(), &headers, &state.trusted_proxy_ips);
+    let client_ip = resolve_client_ip(
+        peer.ip(),
+        &headers,
+        &state.trusted_proxy_ips,
+        state.trusted_proxy_hops,
+    );
     match enforce(
         &state,
         "login",
@@ -553,7 +743,12 @@ pub async fn admin_tier(
     request: Request,
     next: Next,
 ) -> Response {
-    let client_ip = resolve_client_ip(peer.ip(), &headers, &state.trusted_proxy_ips);
+    let client_ip = resolve_client_ip(
+        peer.ip(),
+        &headers,
+        &state.trusted_proxy_ips,
+        state.trusted_proxy_hops,
+    );
     match enforce(
         &state,
         "admin",
@@ -581,7 +776,12 @@ pub async fn default_tier(
     request: Request,
     next: Next,
 ) -> Response {
-    let client_ip = resolve_client_ip(peer.ip(), &headers, &state.trusted_proxy_ips);
+    let client_ip = resolve_client_ip(
+        peer.ip(),
+        &headers,
+        &state.trusted_proxy_ips,
+        state.trusted_proxy_hops,
+    );
     match enforce(
         &state,
         "default",
@@ -612,7 +812,12 @@ pub async fn machine_tier(
     request: Request,
     next: Next,
 ) -> Response {
-    let client_ip = resolve_client_ip(peer.ip(), &headers, &state.trusted_proxy_ips);
+    let client_ip = resolve_client_ip(
+        peer.ip(),
+        &headers,
+        &state.trusted_proxy_ips,
+        state.trusted_proxy_hops,
+    );
     match enforce(
         &state,
         "machine",
@@ -644,7 +849,12 @@ pub async fn telemetry_tier(
     request: Request,
     next: Next,
 ) -> Response {
-    let client_ip = resolve_client_ip(peer.ip(), &headers, &state.trusted_proxy_ips);
+    let client_ip = resolve_client_ip(
+        peer.ip(),
+        &headers,
+        &state.trusted_proxy_ips,
+        state.trusted_proxy_hops,
+    );
     match enforce(
         &state,
         "telemetry",
@@ -672,7 +882,12 @@ pub async fn expensive_tier(
     request: Request,
     next: Next,
 ) -> Response {
-    let client_ip = resolve_client_ip(peer.ip(), &headers, &state.trusted_proxy_ips);
+    let client_ip = resolve_client_ip(
+        peer.ip(),
+        &headers,
+        &state.trusted_proxy_ips,
+        state.trusted_proxy_hops,
+    );
     match enforce(
         &state,
         "expensive",
@@ -714,7 +929,7 @@ mod tests {
     fn untrusted_peer_forwarded_header_is_ignored() {
         let mut headers = HeaderMap::new();
         headers.insert("x-forwarded-for", HeaderValue::from_static("9.9.9.9"));
-        let resolved = resolve_client_ip(ip(203, 0, 113, 1), &headers, &[]);
+        let resolved = resolve_client_ip(ip(203, 0, 113, 1), &headers, &[], 1);
         assert_eq!(
             resolved,
             ip(203, 0, 113, 1),
@@ -727,30 +942,215 @@ mod tests {
         let proxy = ip(10, 0, 0, 1);
         let mut headers = HeaderMap::new();
         headers.insert("x-forwarded-for", HeaderValue::from_static("9.9.9.9"));
-        let resolved = resolve_client_ip(proxy, &headers, &[proxy]);
+        let resolved = resolve_client_ip(proxy, &headers, &[proxy.into()], 1);
         assert_eq!(resolved, ip(9, 9, 9, 9));
     }
 
     #[test]
     fn trusted_peer_without_forwarded_header_falls_back_to_peer() {
         let proxy = ip(10, 0, 0, 1);
-        let resolved = resolve_client_ip(proxy, &HeaderMap::new(), &[proxy]);
+        let resolved = resolve_client_ip(proxy, &HeaderMap::new(), &[proxy.into()], 1);
         assert_eq!(resolved, proxy);
     }
 
+    /// Two appending proxies (an edge at 10.0.0.1 in front of the direct
+    /// peer): the client is the second entry from the right.
     #[test]
-    fn trusted_peer_with_multiple_hops_takes_the_first_entry() {
+    fn two_trusted_hops_take_the_second_entry_from_the_right() {
         let proxy = ip(10, 0, 0, 1);
         let mut headers = HeaderMap::new();
         headers.insert(
             "x-forwarded-for",
-            HeaderValue::from_static("9.9.9.9, 10.0.0.1"),
+            HeaderValue::from_static("198.51.100.77, 9.9.9.9, 10.0.0.1"),
         );
-        let resolved = resolve_client_ip(proxy, &headers, &[proxy]);
+        let resolved = resolve_client_ip(proxy, &headers, &[proxy.into()], 2);
         assert_eq!(
             resolved,
             ip(9, 9, 9, 9),
-            "the leftmost entry is the original client in the standard convention"
+            "the edge proxy appended 9.9.9.9; the forged 198.51.100.77 must not choose the bucket"
+        );
+    }
+
+    /// Configured for two proxies, but the request skipped the outer one and
+    /// reached the inner proxy directly: the entry where an inner proxy's
+    /// address should be is the client's own. Counting two from the right
+    /// would hand the bucket to the forged prefix; the chain is not the
+    /// configured one, so the direct peer is used instead.
+    #[test]
+    fn a_request_that_bypassed_an_outer_proxy_falls_back_to_the_peer() {
+        let proxy = ip(10, 0, 0, 1);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("198.51.100.77, 203.0.113.9"),
+        );
+        assert_eq!(
+            resolve_client_ip(proxy, &headers, &[proxy.into()], 2),
+            proxy
+        );
+    }
+
+    #[test]
+    fn a_chain_shorter_than_the_hop_count_falls_back_to_the_peer() {
+        let proxy = ip(10, 0, 0, 1);
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
+        assert_eq!(
+            resolve_client_ip(proxy, &headers, &[proxy.into()], 2),
+            proxy
+        );
+    }
+
+    #[test]
+    fn trusted_proxy_hops_parsing() {
+        // No trusted proxy: forwarded headers are never read, the count is moot.
+        assert_eq!(parse_trusted_proxy_hops(None, false), Ok(1));
+        // Trusted proxies but no count: guessing 1 silently collapses every
+        // client behind a two-proxy chain into the inner proxy's bucket.
+        assert!(
+            parse_trusted_proxy_hops(None, true).is_err(),
+            "TRUSTED_PROXY_HOPS must be explicit whenever TRUSTED_PROXY_IPS is set"
+        );
+        assert_eq!(parse_trusted_proxy_hops(Some("2"), true), Ok(2));
+        assert_eq!(parse_trusted_proxy_hops(Some(" 8 "), true), Ok(8));
+        for bad in ["0", "9", "-1", "", "two", "1.5"] {
+            assert!(
+                parse_trusted_proxy_hops(Some(bad), true).is_err(),
+                "{bad:?}"
+            );
+        }
+        assert!(parse_trusted_proxy_hops(Some("1"), false).is_err());
+    }
+
+    /// Ingress controllers rarely keep one address; a network must cover
+    /// whichever address the direct peer currently has, and only that range.
+    #[test]
+    fn proxy_cidr_covers_changing_direct_peer_addresses() {
+        let Ok(networks) = parse_trusted_proxy_networks("10.20.0.0/16, 2001:db8::/64") else {
+            panic!("valid IPv4 and IPv6 CIDRs must parse")
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
+        assert_eq!(
+            resolve_client_ip(ip(10, 20, 8, 7), &headers, &networks, 1),
+            ip(203, 0, 113, 9),
+            "a peer inside the trusted network may supply the client address"
+        );
+        assert_eq!(
+            resolve_client_ip(ip(10, 21, 8, 7), &headers, &networks, 1),
+            ip(10, 21, 8, 7),
+            "a peer outside the trusted network must not"
+        );
+    }
+
+    /// Review finding (PR #14): a trusted CIDR wide enough to contain real
+    /// clients - a VPC where the load balancer and internal callers share
+    /// 10.0.0.0/8 - must not let a client's own trusted-looking address be
+    /// skipped so that the value it forged to its left decides the bucket.
+    #[test]
+    fn client_inside_trusted_cidr_cannot_hand_the_bucket_to_its_forged_prefix() {
+        let Ok(networks) = parse_trusted_proxy_networks("10.0.0.0/8") else {
+            panic!("valid CIDR must parse")
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("198.51.100.77, 10.1.2.3"),
+        );
+        assert_eq!(
+            resolve_client_ip(ip(10, 0, 0, 1), &headers, &networks, 1),
+            ip(10, 1, 2, 3),
+            "the proxy appended 10.1.2.3; the forged 198.51.100.77 must not choose the bucket"
+        );
+    }
+
+    #[test]
+    fn malformed_empty_or_universal_proxy_entries_are_rejected() {
+        assert!(parse_trusted_proxy_networks("10.0.0.0/33").is_err());
+        assert!(parse_trusted_proxy_networks("0.0.0.0/0").is_err());
+        assert!(parse_trusted_proxy_networks("::/0").is_err());
+        assert!(parse_trusted_proxy_networks("10.0.0.1,not-an-ip").is_err());
+        assert!(parse_trusted_proxy_networks("10.0.0.1,,10.0.0.2").is_err());
+        assert_eq!(parse_trusted_proxy_networks("  "), Ok(Vec::new()));
+        assert_eq!(
+            parse_trusted_proxy_networks("10.0.0.1").map(|n| n.len()),
+            Ok(1)
+        );
+    }
+
+    /// `10.0.0.1/8` is almost certainly a typo for one host or for the
+    /// network, and taken literally it trusts every address in 10/8 at the
+    /// peer gate. A network with host bits set is ambiguous, so it is refused
+    /// instead of silently widened.
+    #[test]
+    fn proxy_networks_with_host_bits_set_are_rejected() {
+        for ambiguous in ["10.0.0.1/8", "192.168.1.7/24", "2001:db8::1/64"] {
+            assert!(
+                parse_trusted_proxy_networks(ambiguous).is_err(),
+                "{ambiguous} has host bits set and must not be accepted"
+            );
+        }
+        for exact in [
+            "10.0.0.0/8",
+            "10.0.0.1/32",
+            "10.0.0.1",
+            "2001:db8::/64",
+            "2001:db8::1",
+        ] {
+            assert!(
+                parse_trusted_proxy_networks(exact).is_ok(),
+                "{exact} is unambiguous and must be accepted"
+            );
+        }
+    }
+
+    /// The proxy appends the address it observed to whatever the client
+    /// sent. The leftmost entry is therefore client-controlled: honoring it
+    /// lets any client pick (or spread across) rate-limit buckets at will.
+    #[test]
+    fn appended_client_supplied_forwarded_address_cannot_choose_bucket() {
+        let proxy = ip(10, 0, 0, 1);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("198.51.100.77, 203.0.113.9"),
+        );
+        let resolved = resolve_client_ip(proxy, &headers, &[proxy.into()], 1);
+        assert_eq!(
+            resolved,
+            ip(203, 0, 113, 9),
+            "the client-supplied leftmost value must not override the hop the proxy observed"
+        );
+    }
+
+    /// Two `X-Forwarded-For` headers cannot be ordered against each other
+    /// reliably, so neither may choose the bucket.
+    #[test]
+    fn ambiguous_duplicate_forwarded_headers_fall_back_to_direct_peer() {
+        let proxy = ip(10, 0, 0, 1);
+        let mut headers = HeaderMap::new();
+        headers.append("x-forwarded-for", HeaderValue::from_static("198.51.100.77"));
+        headers.append("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
+        assert_eq!(
+            resolve_client_ip(proxy, &headers, &[proxy.into()], 1),
+            proxy
+        );
+    }
+
+    /// A malformed hop on the trusted right-hand path means the chain
+    /// cannot be trusted at all; skipping it would hand the bucket to
+    /// whatever the client wrote further left.
+    #[test]
+    fn malformed_nearest_hop_falls_back_to_direct_peer() {
+        let proxy = ip(10, 0, 0, 1);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("198.51.100.77, not-an-ip"),
+        );
+        assert_eq!(
+            resolve_client_ip(proxy, &headers, &[proxy.into()], 1),
+            proxy
         );
     }
 
@@ -759,7 +1159,7 @@ mod tests {
         let proxy = ip(10, 0, 0, 1);
         let mut headers = HeaderMap::new();
         headers.insert("x-forwarded-for", HeaderValue::from_static("not-an-ip"));
-        let resolved = resolve_client_ip(proxy, &headers, &[proxy]);
+        let resolved = resolve_client_ip(proxy, &headers, &[proxy.into()], 1);
         assert_eq!(
             resolved, proxy,
             "a malformed header must not panic or produce a bogus bucket key"
@@ -775,6 +1175,127 @@ mod tests {
         let a = SocketAddr::new(ip(203, 0, 113, 5), 51000);
         let b = SocketAddr::new(ip(203, 0, 113, 5), 51999);
         assert_eq!(a.ip(), b.ip());
+    }
+
+    fn mapped(a: u8, b: u8, c: u8, d: u8) -> IpAddr {
+        IpAddr::V6(Ipv4Addr::new(a, b, c, d).to_ipv6_mapped())
+    }
+
+    /// A coordinator bound to `[::]` on a dual-stack Linux socket (the kernel
+    /// default) sees IPv4 clients as `::ffff:a.b.c.d`. Every such address
+    /// shares its first 64 bits (`::`), so masking it like native IPv6
+    /// would put every IPv4 client in the world into one bucket.
+    #[test]
+    fn ipv4_mapped_clients_are_bucketed_as_ipv4() {
+        assert_eq!(ip_bucket_key(mapped(203, 0, 113, 5)), "203.0.113.5");
+        assert_ne!(
+            ip_bucket_key(mapped(203, 0, 113, 5)),
+            ip_bucket_key(mapped(198, 51, 100, 9)),
+            "two different IPv4 clients arriving as v4-mapped IPv6 must not share a bucket"
+        );
+    }
+
+    /// The trusted proxy at 10.0.0.1 arrives as ::ffff:10.0.0.1 on a
+    /// dual-stack socket; it is the same peer and must pass the peer gate.
+    #[test]
+    fn ipv4_mapped_peer_matches_its_ipv4_trust_entry() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
+        let Ok(networks) = parse_trusted_proxy_networks("10.0.0.1") else {
+            panic!("valid entry")
+        };
+        assert_eq!(
+            resolve_client_ip(mapped(10, 0, 0, 1), &headers, &networks, 1),
+            ip(203, 0, 113, 9)
+        );
+    }
+
+    /// A forwarded hop written in v4-mapped form is the same client as its
+    /// IPv4 form, and must key the same bucket.
+    #[test]
+    fn ipv4_mapped_forwarded_hop_resolves_to_ipv4() {
+        let proxy = ip(10, 0, 0, 1);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("::ffff:203.0.113.9"),
+        );
+        assert_eq!(
+            resolve_client_ip(proxy, &headers, &[proxy.into()], 1),
+            ip(203, 0, 113, 9)
+        );
+    }
+
+    /// An operator may write the proxy in the form their tooling showed them.
+    /// `::ffff:10.0.0.1` names the same host as `10.0.0.1` and must match it.
+    #[test]
+    fn ipv4_mapped_trust_entry_matches_the_ipv4_peer() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
+        let Ok(networks) = parse_trusted_proxy_networks("::ffff:10.0.0.1") else {
+            panic!("valid entry")
+        };
+        assert_eq!(
+            resolve_client_ip(ip(10, 0, 0, 1), &headers, &networks, 1),
+            ip(203, 0, 113, 9)
+        );
+    }
+
+    fn resolve_one_hop(value: &'static str) -> IpAddr {
+        let proxy = ip(10, 0, 0, 1);
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", HeaderValue::from_static(value));
+        resolve_client_ip(proxy, &headers, &[proxy.into()], 1)
+    }
+
+    /// AWS ALB with `routing.http.xff_client_port.enabled` appends
+    /// `ip:port` (IPv4) or `[ip]:port` (IPv6). The port is the client's
+    /// ephemeral source port: discarded, never part of the bucket.
+    #[test]
+    fn alb_client_port_form_resolves_to_the_address() {
+        assert_eq!(
+            resolve_one_hop("198.51.100.77, 203.0.113.7:51234"),
+            ip(203, 0, 113, 7)
+        );
+        assert_eq!(
+            resolve_one_hop("203.0.113.7:51234"),
+            resolve_one_hop("203.0.113.7:443"),
+            "two connections from one client differ only in source port: one bucket"
+        );
+        let v6: IpAddr = "2001:db8::7".parse().unwrap_or(ip(0, 0, 0, 0));
+        assert_eq!(resolve_one_hop("[2001:db8::7]:443"), v6);
+        assert_eq!(
+            resolve_one_hop("[::ffff:203.0.113.7]:443"),
+            ip(203, 0, 113, 7),
+            "a bracketed v4-mapped address with a port is still the IPv4 client"
+        );
+    }
+
+    /// The disambiguation rule's edges: a bare (unbracketed) IPv6 address is
+    /// an address, never address-plus-port; anything that is neither a bare
+    /// address, `[v6]:port` nor `v4:port` with a valid port is malformed and
+    /// falls back to the direct peer.
+    #[test]
+    fn client_port_form_edges() {
+        let v6: IpAddr = "2001:db8::7".parse().unwrap_or(ip(0, 0, 0, 0));
+        assert_eq!(resolve_one_hop("2001:db8::7"), v6);
+        let proxy = ip(10, 0, 0, 1);
+        for malformed in [
+            "203.0.113.7:",
+            "203.0.113.7:99999",
+            "203.0.113.7:80:80",
+            "[2001:db8::7]",
+            "[2001:db8::7]:",
+            "2001:db8::7]:443",
+            "[203.0.113.7]:443",
+            "[2001:db8::7]:443x",
+        ] {
+            assert_eq!(
+                resolve_one_hop(malformed),
+                proxy,
+                "{malformed:?} must be malformed"
+            );
+        }
     }
 
     #[test]

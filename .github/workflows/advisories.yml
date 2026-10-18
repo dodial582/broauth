@@ -47,13 +47,13 @@ jobs:
         with:
           toolchain: "1.98.1" # = rust-toolchain.toml (scripts/check-toolchain.sh)
       - name: install cargo-deny
-        run: cargo install cargo-deny --locked
+        run: cargo install cargo-deny --version 0.20.2 --locked
       # Only the advisories check - the time-moving one. bans/licenses/sources
       # are code-change-gated and stay in the push job.
-      - name: cargo deny check advisories
+      - name: cargo deny advisories for every committed lockfile
         run: |
           set -o pipefail
-          cargo deny check advisories 2>&1 | tee advisories.log
+          ./scripts/check-rustsec-advisories.sh 2>&1 | tee advisories.log
       - name: open or update a tracked issue on failure
         if: failure()
         env:
@@ -63,7 +63,7 @@ jobs:
           # The backticks below are Markdown code spans in the issue body, meant
           # literally - not command substitution.
           # shellcheck disable=SC2016
-          body="$(printf '`cargo deny check advisories` failed on `%s` (run %s, %s).\n\nTriage the advisory below; this issue is updated each day the scan stays red.\n\n```\n%s\n```\n' \
+          body="$(printf 'The all-lockfile RustSec advisory check failed on `%s` (run %s, %s).\n\nTriage the advisory below; this issue is updated each day the scan stays red.\n\n```\n%s\n```\n' \
             "${GITHUB_REF_NAME}" "${GITHUB_RUN_ID}" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$(tail -c 4000 advisories.log)")"
           existing="$(gh issue list --state open --search "in:title $title" --json number,title \
             -q ".[] | select(.title==\"$title\") | .number" | head -1 || true)"
